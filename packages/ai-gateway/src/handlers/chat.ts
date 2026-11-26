@@ -35,14 +35,14 @@ import { isVertexGemini4Model } from '../providers/gemini-argon';
 
 // Auto model waterfall (INTERACTIVE). All three provider credit pools are
 // represented: Anthropic (Haiku/Sonnet), OpenAI (Luna/mini) and Google
-// (Gemini 4 Hydrogen). The cheap Haiku/Luna heads stay first; the Google entry
+// (Gemini 4 Hydrogen). The cheap Luna/Haiku heads stay first; the Google entry
 // sits behind them so normal cost discipline is preserved while Google credits
 // still drain on the cascade. Exported so tests can pin that every chain entry
 // has a MODEL_PRICING match (otherwise served-model cost rows fall into the
 // unknown-model estimate).
 export const AUTO_WATERFALL = [
-  'claude-haiku-5-5',
   'gpt-6-luna',
+  'claude-haiku-5-5',
   'gemini-4-hydrogen',
   'claude-sonnet-5',
   'gpt-5.4-mini',
@@ -50,8 +50,8 @@ export const AUTO_WATERFALL = [
 
 // Vision-capable models for requests containing images
 export const AUTO_WATERFALL_VISION = [
-  'claude-haiku-5-5',
   'gpt-6-luna',
+  'claude-haiku-5-5',
   'gemini-4-hydrogen',
   'claude-sonnet-5',
   'gpt-5.4-mini',
@@ -60,8 +60,8 @@ export const AUTO_WATERFALL_VISION = [
 // Background waterfall — for pipes, summaries, and suggestions. All entries
 // support tools; the Google entry crosses providers for outage resilience.
 export const AUTO_WATERFALL_BACKGROUND = [
-  'claude-haiku-5-5',
   'gpt-6-luna',
+  'claude-haiku-5-5',
   'gemini-4-hydrogen',
   'claude-sonnet-5',
   'gpt-5.4-mini',
@@ -72,8 +72,8 @@ export const AUTO_WATERFALL_BACKGROUND = [
 // the difficulty router's premium tier heads. Keep this list and its attempt cap
 // in sync with the conservative reservation in free-chat-limit.ts.
 export const FREE_PREVIEW_WATERFALL = [
-  'claude-haiku-5-5',
   'gpt-6-luna',
+  'claude-haiku-5-5',
 ];
 export const FREE_PREVIEW_MAX_UPSTREAM_ATTEMPTS = 2;
 
@@ -1036,7 +1036,7 @@ export async function handleChatCompletions(
   // an actual provider-call ceiling, not merely a model-count ceiling.
   const flexEligible = !freePreview && isFlexEligible(latency, env);
 
-  // Chain selection is keyed on latency and image support, with Haiku leading all
+  // Chain selection is keyed on latency and image support, with Luna leading all
   // three lanes and current OpenAI/Anthropic models providing resilience.
   const useBackgroundChain = latency === 'background';
 
@@ -1067,7 +1067,7 @@ export async function handleChatCompletions(
         if (!routerEnabled) chain = chain.filter((model) => model !== TIER_HEAD.hard);
         if (routerEnabled && !efficientOnly) routerTier = pinned.tier;
       }
-      // Legacy/no-session callers stay on Haiku: never repeatedly guess frontier
+      // Legacy/no-session callers stay on Luna: never repeatedly guess frontier
       // on requests that cannot be correlated into a stable logical turn.
     }
     const result = await runChain(

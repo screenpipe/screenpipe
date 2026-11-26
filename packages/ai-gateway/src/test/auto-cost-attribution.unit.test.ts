@@ -75,8 +75,8 @@ describe('routing chains stay priceable (no silent $0.01 fallback rows)', () => 
 		expect(getModelCost('gemini-3-flash', 1_000_000, 0)).toBeCloseTo(0.10, 10);
 	});
 
-	it('uses Haiku as the current Auto primary for text, vision, and pipes', () => {
-		const luna = 'claude-haiku-5-5';
+	it('uses Luna as the current Auto primary for text, vision, and pipes', () => {
+		const luna = 'gpt-6-luna';
 		expect(AUTO_WATERFALL[0]).toBe(luna);
 		expect(AUTO_WATERFALL_VISION[0]).toBe(luna);
 		expect(AUTO_WATERFALL_BACKGROUND[0]).toBe(luna);

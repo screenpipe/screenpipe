@@ -43,7 +43,7 @@ test('real Worker switches internal inference to Experiential and rolls back acr
       if(model === 'gpt-5.6') { expect(response.headers.get('x-screenpipe-model')).toBe('gpt-5.6'); expect(harness.outboundRequests.at(-1)?.body).toMatchObject({model:'gpt-5.6-sol'}); }
       expect((await response.json() as any).choices[0].message.content).toContain('OK');
     }
-    expect(attempts).toEqual(['/v1/chat/completions','/v1/chat/completions','/v1/responses','/v1/messages']);
+    expect(attempts).toEqual(['/v1/chat/completions','/v1/chat/completions','/v1/responses','/v1/chat/completions']);
     await harness.setExperientialCanary(false);
     expect((await harness.readCostState()).dailyCostUsd).toBeGreaterThanOrEqual(0.37);
     const response=await call('gpt-5.4-mini'); expect(response.status).toBe(200);

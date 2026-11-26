@@ -50,7 +50,11 @@ test('chat survives unavailable reporting and a missing premium ledger while Clo
       ]),{headers:{'content-type':'text/event-stream'}}) : Response.json(message);
     }
     if (url.pathname.endsWith('/responses')) return Response.json({ id:'resp_native',object:'response',status:'completed',model:body.model,output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'OK'}]}],usage });
-    return Response.json({id:'chat_native',model:body.model,choices:[{index:0,message:{role:'assistant',content:'OK'},finish_reason:'stop'}],usage:{prompt_tokens:8,completion_tokens:1}});
+    return body.stream ? new Response(sse([
+      {id:'chat_native',object:'chat.completion.chunk',model:body.model,choices:[{index:0,delta:{role:'assistant',content:'OK'},finish_reason:null}]},
+      {id:'chat_native',object:'chat.completion.chunk',model:body.model,choices:[{index:0,delta:{},finish_reason:'stop'}],usage:{prompt_tokens:8,completion_tokens:1}},
+    ])+'data: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}})
+      : Response.json({id:'chat_native',model:body.model,choices:[{index:0,message:{role:'assistant',content:'OK'},finish_reason:'stop'}],usage:{prompt_tokens:8,completion_tokens:1}});
   } });
   const call = (model:string,stream=false) => harness.fetch('/chat/completions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model,stream,messages:[{role:'user',content:'Synthetic recovery check.'}]})});
   try {
