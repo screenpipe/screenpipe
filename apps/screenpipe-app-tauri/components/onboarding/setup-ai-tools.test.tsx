@@ -59,7 +59,7 @@ describe("SetupAiTools", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("surfaces auto-connected AI tools and lets users trigger MCP handoff with web fallback", async () => {
+  it("surfaces auto-connected AI tools with brand icons and triggers MCP handoff with web fallback on click", async () => {
     mocks.detectAiTools.mockResolvedValue(["claude", "cursor"]);
     mocks.isToolConfigHealthy.mockResolvedValue(true);
     mocks.openUrl
@@ -68,11 +68,11 @@ describe("SetupAiTools", () => {
 
     render(<SetupAiTools disabled={false} />);
 
-    expect(await screen.findByTestId("ai-tool-connected-claude")).toBeInTheDocument();
+    const claudeBtn = await screen.findByTestId("ai-tool-connected-claude");
+    expect(claudeBtn).toBeInTheDocument();
     expect(screen.getByTestId("ai-tool-connected-cursor")).toBeInTheDocument();
-    expect(screen.getByText("AI memory connected")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId("ai-tool-handoff-claude"));
+    fireEvent.click(claudeBtn);
 
     await waitFor(() =>
       expect(screen.getByTestId("ai-tool-handoff-hint")).toHaveTextContent(

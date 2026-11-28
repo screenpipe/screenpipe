@@ -4,8 +4,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, Loader2, Sparkles } from "lucide-react";
+import { Bot, Check, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CursorLogo } from "@/components/settings/tool-logos";
 import {
   CONNECT_ALL_TOOL_NAMES,
   connectAiTool,
@@ -15,8 +16,8 @@ import {
   type ConnectAllToolId,
 } from "@/lib/ai-tools-mcp";
 import {
+  handoffTargetById,
   performAgentHandoff,
-  pickHandoffTargets,
   type AgentHandoffTarget,
 } from "@/lib/first-run/agent-handoff";
 import { captureSetupEvent } from "@/lib/onboarding-diagnostics";
@@ -38,8 +39,6 @@ export type SetupAiToolsPreviewState = {
 
 const MAX_VISIBLE_TOOLS = 3;
 
-// Order the highest-retention MCP tools first so users see Claude/Cursor/Codex
-// immediately without overflowing the compact onboarding card.
 const DISPLAY_PRIORITY: ConnectAllToolId[] = [
   "claude",
   "claude-code",
@@ -83,6 +82,31 @@ function orderTools(ids: ConnectAllToolId[]): ConnectAllToolId[] {
     .slice(0, MAX_VISIBLE_TOOLS);
 }
 
+function ToolBrandIcon({ id }: { id: ConnectAllToolId }) {
+  const cls = "h-3.5 w-3.5 shrink-0";
+  switch (id) {
+    case "claude":
+    case "claude-code":
+      return <img src="/images/claude-ai.svg" alt="" className={cls} />;
+    case "codex":
+      return <img src="/images/codex.svg" alt="" className={`${cls} rounded`} />;
+    case "cursor":
+      return <CursorLogo className={cls} />;
+    case "gemini":
+      return <img src="/images/gemini.svg" alt="" className={cls} />;
+    case "openclaw":
+      return <img src="/images/openclaw.png" alt="" className={`${cls} rounded`} />;
+    case "hermes":
+      return <img src="/images/hermes.png" alt="" className={`${cls} rounded`} />;
+    case "opencode":
+      return <img src="/images/opencode.svg" alt="" className={`${cls} dark:invert`} />;
+    case "vscode":
+      return <img src="/images/vscode.svg" alt="" className={cls} />;
+    default:
+      return <Bot aria-hidden="true" className={cls} />;
+  }
+}
+
 export function SetupAiTools({
   disabled,
   onBusyChange,
@@ -104,7 +128,8 @@ export function SetupAiTools({
   const [handoffHint, setHandoffHint] = useState<string | null>(
     previewState?.handoffHint ?? null,
   );
-  const [testingHandoff, setTestingHandoff] = useState(false);
+  const [testingHandoffId, setTestingHandoffId] =
+    useState<ConnectAllToolId | null>(null);
   const running = useRef(false);
 
   useEffect(() => {
@@ -145,10 +170,6 @@ export function SetupAiTools({
   }, [previewState]);
 
   if (tools.length === 0) return null;
-
-  const connectedTools = tools.filter((t) => t.connected);
-  const handoffTarget: AgentHandoffTarget | null =
-    pickHandoffTargets(connectedTools.map((t) => t.id))[0] ?? null;
 
   async function handleConnect(tool: OnboardingAiToolItem) {
     if (previewState) {
@@ -204,8 +225,8 @@ export function SetupAiTools({
       setHandoffHint(target.hint);
       return;
     }
-    if (testingHandoff || disabled) return;
-    setTestingHandoff(true);
+    if (testingHandoffId !== null || disabled) return;
+    setTestingHandoffId(target.id);
     setError("");
     try {
       const result = await performAgentHandoff(target, {
@@ -247,49 +268,43 @@ export function SetupAiTools({
         clipboard_copied: result.copied,
       });
     } finally {
-      setTestingHandoff(false);
+      setTestingHandoffId(null);
     }
   }
 
   return (
-    <div
-      className="mt-3 border-t border-border pt-3"
-      data-testid="onboarding-ai-tools"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-medium text-foreground">
-          {connectedTools.length === tools.length
-            ? ui("AI memory connected")
-            : ui("Connect your AI tools")}
-        </span>
-        <span className="font-mono text-[10px] text-muted-foreground">MCP</span>
-      </div>
-      <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-        {connectedTools.length > 0
-          ? ui("Your AI tools can search your Screenpipe memory directly.")
-          : ui("Let detected AI tools query your Screenpipe memory.")}
-      </p>
-
-      <div className="mt-2 flex flex-wrap gap-2">
+    <div className="mt-2" data-testid="onboarding-ai-tools">
+      <div className="flex gap-2">
         {tools.map((tool) => {
           const isBusy = busyId === tool.id;
+          const target = tool.connected ? handoffTargetById(tool.id) : null;
+
           if (tool.connected) {
             return (
-              <div
+              <Button
                 key={tool.id}
-                className="inline-flex h-8 flex-1 min-w-[110px] items-center justify-center gap-1.5 rounded-md border border-border bg-muted/40 px-2.5 text-[10px] font-medium text-foreground"
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 flex-1 gap-1.5 border-border bg-muted/40 text-[10px] normal-case text-foreground"
+                disabled={disabled || !target || testingHandoffId !== null}
+                title={
+                  target
+                    ? ui("Connected · click to ask {value1}", {
+                        value1: tool.label,
+                      })
+                    : ui("{value1} connected", { value1: tool.label })
+                }
+                onClick={() => target && void handleTestHandoff(target)}
                 data-testid={`ai-tool-connected-${tool.id}`}
               >
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full bg-emerald-500"
-                />
-                <span>{tool.label}</span>
+                <ToolBrandIcon id={tool.id} />
+                <span className="truncate">{tool.label}</span>
                 <Check
                   aria-hidden="true"
-                  className="h-3 w-3 text-muted-foreground"
+                  className="h-3 w-3 shrink-0 text-emerald-500"
                 />
-              </div>
+              </Button>
             );
           }
 
@@ -299,54 +314,41 @@ export function SetupAiTools({
               type="button"
               variant="outline"
               size="sm"
-              className="h-8 flex-1 min-w-[110px] gap-1.5 text-[10px] normal-case"
+              className="h-8 flex-1 gap-1.5 text-[10px] normal-case"
               disabled={disabled || busyId !== null}
               aria-busy={isBusy}
               onClick={() => void handleConnect(tool)}
               data-testid={`ai-tool-connect-${tool.id}`}
             >
-              {isBusy && (
+              {isBusy ? (
                 <Loader2
                   aria-hidden="true"
-                  className="h-3 w-3 animate-spin motion-reduce:animate-none"
+                  className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none"
                 />
+              ) : (
+                <ToolBrandIcon id={tool.id} />
               )}
-              {isBusy
-                ? ui("Connecting {value1}", { value1: tool.label })
-                : ui("Connect {value1}", { value1: tool.label })}
+              <span className="truncate">
+                {isBusy
+                  ? ui("Connecting")
+                  : ui("Connect {value1}", { value1: tool.label })}
+              </span>
             </Button>
           );
         })}
       </div>
 
-      {handoffTarget && (
-        <div className="mt-2 flex items-center justify-between gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="h-7 px-2 text-[11px] normal-case text-muted-foreground hover:text-foreground"
-            disabled={disabled || testingHandoff}
-            onClick={() => void handleTestHandoff(handoffTarget)}
-            data-testid={`ai-tool-handoff-${handoffTarget.id}`}
-          >
-            <Sparkles aria-hidden="true" className="mr-1.5 h-3 w-3" />
-            {ui("Try asking {value1}", { value1: handoffTarget.label })}
-          </Button>
-        </div>
-      )}
-
       {handoffHint && (
         <p
           role="status"
-          className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground"
+          className="mt-2 text-[11px] leading-relaxed text-muted-foreground"
           data-testid="ai-tool-handoff-hint"
         >
           {handoffHint}
         </p>
       )}
       {error && (
-        <p role="alert" className="mt-1.5 text-xs text-destructive">
+        <p role="alert" className="mt-2 text-xs text-destructive">
           {error}
         </p>
       )}
