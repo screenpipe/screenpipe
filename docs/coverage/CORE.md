@@ -8,11 +8,11 @@ confidence, and criticality.
 - Manifest: `docs/coverage/core-engine-map.json`
 - Tracked crates: screenpipe-engine, screenpipe-db, screenpipe-sqlite-coordinator, screenpipe-audio, screenpipe-screen, screenpipe-a11y, screenpipe-fs
 - Mapped suites: 37
-- Mapped Rust files: 415
-- Active test blocks: 4088
+- Mapped Rust files: 416
+- Active test blocks: 4099
 - Ignored/manual test blocks: 204
-- Declared test blocks: 4292
-- Weighted coverage points: 3368.2
+- Declared test blocks: 4303
+- Weighted coverage points: 3376.8
 
 Confidence weights: strong=1.0, partial=0.7, conditional=0.4, smoke=0.3.
 Criticality weights: high=1.0, medium=0.7, low=0.4.
@@ -23,9 +23,9 @@ are explicitly enabled in a runtime lane.
 
 | Platform | Suites | Active tests | Ignored tests | Weighted points | Layers | Flows | Critical score |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| windows | 33 | 3923 | 181 | 3294.3 | 21 | 11 | 100% |
-| macos | 32 | 3968 | 165 | 3290.5 | 22 | 11 | 100% |
-| linux | 29 | 3501 | 156 | 2912.7 | 20 | 11 | 100% |
+| windows | 33 | 3934 | 181 | 3302.9 | 21 | 11 | 100% |
+| macos | 32 | 3979 | 165 | 3299.1 | 22 | 11 | 100% |
+| linux | 29 | 3512 | 156 | 2921.3 | 20 | 11 | 100% |
 
 ## Crate Summary
 
@@ -34,7 +34,7 @@ are explicitly enabled in a runtime lane.
 | screenpipe-engine | 12 | 23 | 134 | 1916 | 55 | 1474.0 | 10 |
 | screenpipe-db | 5 | 69 | 30 | 654 | 36 | 623.2 | 9 |
 | screenpipe-sqlite-coordinator | 1 | 0 | 3 | 27 | 0 | 27.0 | 2 |
-| screenpipe-audio | 8 | 29 | 54 | 710 | 56 | 621.6 | 5 |
+| screenpipe-audio | 8 | 29 | 55 | 721 | 56 | 630.2 | 5 |
 | screenpipe-screen | 6 | 9 | 27 | 371 | 14 | 323.1 | 4 |
 | screenpipe-a11y | 4 | 2 | 34 | 407 | 43 | 296.3 | 3 |
 | screenpipe-fs | 1 | 0 | 1 | 3 | 0 | 3.0 | 3 |
@@ -63,25 +63,25 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | Layer | windows | macos | linux |
 | --- | --- | --- | --- |
 | accessibility | 4 suites / 388 active / 35 ignored / 353.0 pts | 4 suites / 446 active / 19 ignored / 355.5 pts | 4 suites / 346 active / 7 ignored / 318.0 pts |
-| audio | 10 suites / 852 active / 60 ignored / 763.6 pts | 9 suites / 846 active / 60 ignored / 759.4 pts | 8 suites / 767 active / 59 ignored / 704.1 pts |
+| audio | 10 suites / 863 active / 60 ignored / 772.2 pts | 9 suites / 857 active / 60 ignored / 768.0 pts | 8 suites / 778 active / 59 ignored / 712.7 pts |
 | audio-device | 2 suites / 249 active / 10 ignored / 225.3 pts | 2 suites / 249 active / 10 ignored / 225.3 pts | 1 suites / 170 active / 9 ignored / 170.0 pts |
 | configuration | 2 suites / 155 active / 3 ignored / 140.7 pts | 2 suites / 155 active / 3 ignored / 140.7 pts | 2 suites / 155 active / 3 ignored / 140.7 pts |
 | database | 7 suites / 610 active / 32 ignored / 579.2 pts | 7 suites / 610 active / 32 ignored / 579.2 pts | 7 suites / 610 active / 32 ignored / 579.2 pts |
 | db-search | 2 suites / 125 active / 9 ignored / 125.0 pts | 2 suites / 125 active / 9 ignored / 125.0 pts | 2 suites / 125 active / 9 ignored / 125.0 pts |
 | engine-lifecycle | 6 suites / 287 active / 1 ignored / 254.5 pts | 6 suites / 287 active / 1 ignored / 254.5 pts | 6 suites / 283 active / 9 ignored / 253.6 pts |
 | local-api | 3 suites / 504 active / 12 ignored / 358.2 pts | 3 suites / 504 active / 12 ignored / 358.2 pts | 3 suites / 504 active / 12 ignored / 358.2 pts |
-| meeting | 6 suites / 1781 active / 32 ignored / 1455.2 pts | 6 suites / 1781 active / 32 ignored / 1455.2 pts | 4 suites / 1427 active / 28 ignored / 1124.9 pts |
+| meeting | 6 suites / 1784 active / 32 ignored / 1458.2 pts | 6 suites / 1784 active / 32 ignored / 1458.2 pts | 4 suites / 1430 active / 28 ignored / 1127.9 pts |
 | ocr | 4 suites / 141 active / 7 ignored / 130.8 pts | 4 suites / 134 active / 7 ignored / 128.6 pts | 3 suites / 125 active / 6 ignored / 119.6 pts |
 | os-integration | 1 suites / 6 active / 0 ignored / 1.7 pts | 1 suites / 6 active / 0 ignored / 1.7 pts | - |
-| performance | 13 suites / 1811 active / 95 ignored / 1605.4 pts | 14 suites / 1938 active / 108 ignored / 1656.2 pts | 13 suites / 1811 active / 95 ignored / 1605.4 pts |
+| performance | 13 suites / 1819 active / 95 ignored / 1611.0 pts | 14 suites / 1946 active / 108 ignored / 1661.8 pts | 13 suites / 1819 active / 95 ignored / 1611.0 pts |
 | pipes | 1 suites / 561 active / 3 ignored / 392.7 pts | 1 suites / 561 active / 3 ignored / 392.7 pts | 1 suites / 561 active / 3 ignored / 392.7 pts |
 | privacy | 5 suites / 1088 active / 45 ignored / 888.8 pts | 5 suites / 1146 active / 29 ignored / 891.3 pts | 5 suites / 1046 active / 17 ignored / 853.7 pts |
 | real-app | - | 1 suites / 127 active / 13 ignored / 50.8 pts | - |
-| speaker | 2 suites / 420 active / 18 ignored / 420.0 pts | 2 suites / 420 active / 18 ignored / 420.0 pts | 2 suites / 420 active / 18 ignored / 420.0 pts |
+| speaker | 2 suites / 423 active / 18 ignored / 423.0 pts | 2 suites / 423 active / 18 ignored / 423.0 pts | 2 suites / 423 active / 18 ignored / 423.0 pts |
 | storage | 4 suites / 722 active / 47 ignored / 602.9 pts | 4 suites / 722 active / 47 ignored / 602.9 pts | 4 suites / 722 active / 47 ignored / 602.9 pts |
 | sync | 1 suites / 561 active / 3 ignored / 392.7 pts | 1 suites / 561 active / 3 ignored / 392.7 pts | 1 suites / 561 active / 3 ignored / 392.7 pts |
 | timeline | 4 suites / 1339 active / 57 ignored / 1111.0 pts | 4 suites / 1339 active / 57 ignored / 1111.0 pts | 4 suites / 1339 active / 57 ignored / 1111.0 pts |
-| transcription | 7 suites / 907 active / 53 ignored / 708.5 pts | 6 suites / 901 active / 53 ignored / 704.3 pts | 6 suites / 901 active / 53 ignored / 704.3 pts |
+| transcription | 7 suites / 918 active / 53 ignored / 717.1 pts | 6 suites / 912 active / 53 ignored / 712.9 pts | 6 suites / 912 active / 53 ignored / 712.9 pts |
 | ui-events | 4 suites / 842 active / 34 ignored / 638.7 pts | 3 suites / 773 active / 5 ignored / 590.4 pts | 3 suites / 773 active / 5 ignored / 590.4 pts |
 | vision-capture | 6 suites / 679 active / 39 ignored / 536.9 pts | 6 suites / 672 active / 39 ignored / 534.7 pts | 5 suites / 663 active / 38 ignored / 525.7 pts |
 
@@ -124,12 +124,12 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | a11y-macos-tree | screenpipe-a11y | macos | accessibility, privacy, real-app, performance | accessibility-ui-events, privacy-and-redaction, performance-liveness | high | conditional | mixed | 11 | 127 | 13 | macOS AX unit coverage, a scored 100-case click-attribution policy eval, and real TextEdit/Finder/Obsidian probes. Click attribution and Obsidian live tests are ignored by default when they require a logged-in desktop, app install, or AX permission. |
 | a11y-windows-tree | screenpipe-a11y | windows | accessibility, privacy, ui-events | accessibility-ui-events, privacy-and-redaction | high | partial | unit | 7 | 69 | 29 | Windows UIA/accessibility parsing and privacy matching; some UIA tests are ignored where they require a live desktop. |
 | audio-device-stream-health | screenpipe-audio | windows, macos, linux | audio-device, audio, performance | audio-device-health, audio-record-transcribe, performance-liveness | high | strong | mixed | 15 | 170 | 9 | Device monitor, device manager, stream buffering, source lag, audio metrics, Bluetooth gap/hallucination regressions, and cross-platform process-tap watchdog counters (process_tap.rs split into src/core/process_tap/ modules). |
-| audio-meetings-speakers-dedup | screenpipe-audio | windows, macos, linux | audio, meeting, speaker, transcription | audio-record-transcribe, meeting-live-notes, performance-liveness | high | strong | mixed | 28 | 281 | 14 | Meeting streaming config/controller logic, speaker embedding state, cross-device dedupe simulations, and overlap cleanup coverage. |
+| audio-meetings-speakers-dedup | screenpipe-audio | windows, macos, linux | audio, meeting, speaker, transcription | audio-record-transcribe, meeting-live-notes, performance-liveness | high | strong | mixed | 28 | 284 | 14 | Meeting streaming config/controller logic, speaker embedding state, cross-device dedupe simulations, and overlap cleanup coverage. |
 | audio-min-speech-ratio-gate | screenpipe-audio | windows, macos, linux | audio, transcription | audio-record-transcribe | high | partial | integration | 1 | 1 | 0 | Synthetic VAD input verifies that a minimum speech ratio of one rejects even a fully spoken chunk and emits no segments. Does not exercise physical devices or live model inference. |
 | audio-models-filtering | screenpipe-audio | windows, macos, linux | audio, transcription, privacy | audio-record-transcribe, privacy-and-redaction | medium | partial | mixed | 6 | 20 | 10 | Model-download/TLS guards, ONNX startup smoke, and music-versus-speech filtering. |
 | audio-pipeline-benchmarks | screenpipe-audio | windows, macos, linux | audio, transcription, performance | audio-record-transcribe, meeting-live-notes, performance-liveness | medium | partial | benchmark | 9 | 31 | 13 | Benchmark-backed regression probes for VAD, smart mode, meeting audio, quality, cross-device, and end-to-end pipeline timing. Native-window continuity, valid 16 kHz fallback frames and partial-tail regression tests; optional real-model speech-fixture timing is ignored by default. |
 | audio-platform-output-capture | screenpipe-audio | windows, macos | audio-device, audio, meeting | audio-device-health, audio-record-transcribe, meeting-live-notes | high | partial | unit | 7 | 79 | 1 | OS-specific output/system-audio capture: CoreAudio process tap and SCK output watchdog plus VPIO health policy on macOS, per-process meeting audio taps on both platforms, and the Windows follow-the-audio output watchdog. Platform impl files are cfg-gated to their target OS. |
-| audio-transcription-pipeline | screenpipe-audio | windows, macos, linux | audio, transcription, performance | audio-record-transcribe, meeting-live-notes, performance-liveness | high | partial | mixed | 16 | 122 | 9 | Batch deferral, cleanup, language detection, result normalization, and real recording/transcription tests. Hardware/model-heavy tests are ignored by default. Also covers ffmpeg encode child reaping on error paths. |
+| audio-transcription-pipeline | screenpipe-audio | windows, macos, linux | audio, transcription, performance | audio-record-transcribe, meeting-live-notes, performance-liveness | high | partial | mixed | 17 | 130 | 9 | Batch deferral, cleanup, language detection, result normalization, and real recording/transcription tests. Hardware/model-heavy tests are ignored by default. Also covers ffmpeg encode child reaping on error paths. |
 | audio-windows-parakeet-provider | screenpipe-audio | windows | audio, transcription | audio-record-transcribe | high | partial | unit | 1 | 6 | 0 | Registers existing CPU override, eligible adapter selection, DXGI ordinal, error fallback and adapter determinism tests. Windows-only; manifest registration does not verify execution on physical GPU hardware. |
 | db-accessibility-ui-events | screenpipe-db | windows, macos, linux | database, configuration, accessibility, ui-events, performance | settings-to-engine-config, accessibility-ui-events, performance-liveness | medium | partial | integration | 7 | 28 | 2 | Elements bulk insert, on-screen filtering, UI event batching, DB tier config, and ignored heavy-read real-DB probes. |
 | db-audio-meetings-speakers | screenpipe-db | windows, macos, linux | database, audio, meeting, speaker | audio-record-transcribe, audio-device-health, meeting-live-notes | high | strong | integration | 19 | 139 | 4 | Audio transcript dedupe, live meeting mirroring, end-generation and open-meeting invariants, liveness, and speaker reassignment coverage. |
@@ -201,7 +201,7 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | audio-device-stream-health | screenpipe-audio | src/audio_manager/manager.rs | source | 31 | 1 | 32 |
 | audio-meetings-speakers-dedup | screenpipe-audio | src/audio_manager/meeting_piggyback.rs | source | 59 | 0 | 59 |
 | audio-meetings-speakers-dedup | screenpipe-audio | src/audio_manager/piggyback_listeners.rs | source | 2 | 0 | 2 |
-| audio-meetings-speakers-dedup | screenpipe-audio | src/audio_manager/reconciliation.rs | source | 31 | 1 | 32 |
+| audio-meetings-speakers-dedup | screenpipe-audio | src/audio_manager/reconciliation.rs | source | 34 | 1 | 35 |
 | audio-platform-output-capture | screenpipe-audio | src/audio_manager/windows_output_follow.rs | source | 15 | 0 | 15 |
 | audio-meetings-speakers-dedup | screenpipe-audio | src/audio_manager/write_retry.rs | source | 2 | 0 | 2 |
 | audio-device-stream-health | screenpipe-audio | src/core/device_detection.rs | source | 15 | 0 | 15 |
@@ -243,6 +243,7 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | audio-transcription-pipeline | screenpipe-audio | src/transcription/handle_new_transcript.rs | source | 4 | 0 | 4 |
 | audio-transcription-pipeline | screenpipe-audio | src/transcription/openai_compatible/batch.rs | source | 12 | 0 | 12 |
 | audio-windows-parakeet-provider | screenpipe-audio | src/transcription/parakeet_windows.rs | source | 6 | 0 | 6 |
+| audio-transcription-pipeline | screenpipe-audio | src/transcription/text_utils.rs | source | 8 | 0 | 8 |
 | audio-transcription-pipeline | screenpipe-audio | src/transcription/transcription_result.rs | source | 9 | 0 | 9 |
 | audio-transcription-pipeline | screenpipe-audio | src/transcription/whisper/batch.rs | source | 4 | 0 | 4 |
 | audio-transcription-pipeline | screenpipe-audio | src/transcription/whisper/detect_language.rs | source | 4 | 0 | 4 |
