@@ -162,17 +162,17 @@ describe("default onboarding setup", () => {
     ];
     const next = vi.fn(); render(<FinalSetupStep handleNextSlide={next} />);
     const expected = hasDefault ? "preferred" : "first";
-    expect(screen.getByText(text => text.includes(`Uses your local model (${expected}-model).`))).toBeVisible();
     start(); await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
     const configs = writes().filter(([path]) => path.endsWith("/config"));
     expect(configs).toHaveLength(3);
     for (const [, init] of configs) expect(JSON.parse(init.body).preset).toEqual([expected]);
   });
-  it("discloses cloud processing before consent", () => {
+  it("does not render a model selector or provider footer when a compatible preset is available", () => {
     mocks.presets = [{ id: "cloud", model: "auto", provider: "screenpipe-cloud", defaultPreset: true }];
     render(<FinalSetupStep handleNextSlide={vi.fn()} />);
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-    expect(screen.getByText(/Work context goes to screenpipe-cloud \(auto\)/)).toBeVisible(); expect(writes()).toEqual([]);
+    expect(screen.queryByText(/Work context goes to/)).not.toBeInTheDocument();
+    expect(writes()).toEqual([]);
   });
   it("bounds an unavailable engine and leaves a way to finish later", async () => {
     vi.useFakeTimers(); mocks.fetch.mockRejectedValue(new Error("offline"));

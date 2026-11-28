@@ -173,10 +173,7 @@ export default function FinalSetupStep({ userToken, handleNextSlide, aiToolsPrev
       </div>
       <SetupConnections userToken={userToken} disabled={busy} onGmailChange={setGmailConnected} onBusyChange={setConnectionBusy} />
       <SetupAiTools disabled={busy} onBusyChange={setConnectionBusy} previewState={aiToolsPreviewState} />
-      <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-        {preset ? (preset.provider === "native-ollama" ? ui("Uses your local model ({value1}).", { value1: preset.model }) : ui("Work context goes to {value1} ({value2}).", { value1: preset.provider, value2: preset.model })) : ui("No compatible AI model available.")}
-        {" "}Use your own AI provider anytime in Scheduled Tasks.
-      </p>
+      {needsModel && !preset && <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">{ui("No compatible AI model available.")}</p>}
       {error && <div role="alert" className="mt-4 text-xs leading-relaxed text-destructive">{error}</div>}
       {busy && <p role="status" className="mt-4 text-xs text-muted-foreground">{phase}</p>}
       <Button className="mt-4 w-full normal-case" onClick={() => void start()} disabled={busy || connectionBusy || checkingGmail || needsModel && !preset} aria-busy={busy}>{busy && <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" />}{busy ? ui("Setting up") : error ? ui("Retry setup") : ui("Start Screenpipe")}</Button>
