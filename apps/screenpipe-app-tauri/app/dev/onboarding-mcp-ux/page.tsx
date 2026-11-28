@@ -75,7 +75,7 @@ const PREVIEW_STATES: Record<
         { id: "claude", label: "Claude", connected: true },
         { id: "cursor", label: "Cursor", connected: true },
       ],
-      handoffHint: "Opened Claude in your browser with the prompt ready.",
+      handoffHint: "Question ready in Claude. Review and send it.",
     },
   },
   none: {

@@ -240,13 +240,7 @@ export function SetupAiTools({
         },
       });
       if (result.prefilled) {
-        setHandoffHint(
-          result.usedWebFallback
-            ? ui("Opened {value1} in your browser with the prompt ready.", {
-                value1: target.label,
-              })
-            : target.hint,
-        );
+        setHandoffHint(target.hint);
       } else if (result.copied) {
         setHandoffHint(
           ui("Prompt copied. Open {value1} and paste it.", {
@@ -264,7 +258,6 @@ export function SetupAiTools({
         agent: target.id,
         opened: result.launched,
         prefilled: result.prefilled,
-        used_web_fallback: Boolean(result.usedWebFallback),
         clipboard_copied: result.copied,
       });
     } finally {

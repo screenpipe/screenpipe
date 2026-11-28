@@ -59,12 +59,9 @@ describe("SetupAiTools", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("surfaces auto-connected AI tools with brand icons and triggers MCP handoff with web fallback on click", async () => {
+  it("surfaces auto-connected AI tools with brand icons and triggers desktop handoff on click", async () => {
     mocks.detectAiTools.mockResolvedValue(["claude", "cursor"]);
     mocks.isToolConfigHealthy.mockResolvedValue(true);
-    mocks.openUrl
-      .mockRejectedValueOnce(new Error("no claude:// handler"))
-      .mockResolvedValueOnce(undefined);
 
     render(<SetupAiTools disabled={false} />);
 
@@ -76,16 +73,11 @@ describe("SetupAiTools", () => {
 
     await waitFor(() =>
       expect(screen.getByTestId("ai-tool-handoff-hint")).toHaveTextContent(
-        "Opened Claude in your browser with the prompt ready.",
+        "Question ready in Claude. Review and send it.",
       ),
     );
-    expect(mocks.openUrl).toHaveBeenNthCalledWith(
-      1,
+    expect(mocks.openUrl).toHaveBeenCalledWith(
       expect.stringMatching(/^claude:\/\/claude\.ai\/new\?q=/),
-    );
-    expect(mocks.openUrl).toHaveBeenNthCalledWith(
-      2,
-      expect.stringMatching(/^https:\/\/claude\.ai\/new\?q=/),
     );
   });
 
