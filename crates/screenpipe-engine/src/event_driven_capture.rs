@@ -3336,6 +3336,21 @@ fn focused_window_is_on_monitor(
 }
 
 async fn monitor_hosts_focused_window(params: &CaptureParams<'_>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let bounds = tokio::task::spawn_blocking(
+            screenpipe_a11y::platform::linux::get_focused_window_bounds_fresh,
+        )
+        .await
+        .ok()
+        .flatten();
+        return match bounds {
+            Some(b) => focused_window_is_on_monitor(Some(b), params.tree_walker_config),
+            // Compositors like GNOME/Mutter on Wayland do not expose global
+            // window coordinates; allow capture rather than disabling OCR/a11y.
+            None => true,
+        };
+    }
     #[cfg(target_os = "windows")]
     {
         tokio::task::spawn_blocking(

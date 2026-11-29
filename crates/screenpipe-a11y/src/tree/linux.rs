@@ -363,6 +363,26 @@ fn get_accessible_attributes(conn: &Connection, aref: &AccessibleRef) -> HashMap
 /// Get children of an accessible object.
 /// Returns a list of (bus_name, object_path) pairs.
 fn get_accessible_children(conn: &Connection, aref: &AccessibleRef) -> Vec<AccessibleRef> {
+    // Prefer GetChildren (returns a(so) in a single D-Bus round-trip).
+    if let Ok(reply) = dbus_call(
+        conn,
+        &aref.bus_name,
+        &aref.path,
+        ATSPI_ACCESSIBLE,
+        "GetChildren",
+        &(),
+    ) {
+        if let Ok(items) = reply.body().deserialize::<Vec<(String, zbus::zvariant::OwnedObjectPath)>>() {
+            return items
+                .into_iter()
+                .map(|(bus_name, path)| AccessibleRef {
+                    bus_name,
+                    path: path.to_string(),
+                })
+                .collect();
+        }
+    }
+
     // Use the ChildCount property and GetChildAtIndex method
     let child_count: i32 = get_property(
         conn,
@@ -387,10 +407,10 @@ fn get_accessible_children(conn: &Connection, aref: &AccessibleRef) -> Vec<Acces
             "GetChildAtIndex",
             &(i,),
         ) {
-            // Return type is (so) — bus name + object path
-            let deserialized: Result<(String, zbus::zvariant::OwnedObjectPath), _> =
+            // Return type is a single D-Bus struct (so) — wrap in a 1-tuple for zbus 5
+            let deserialized: Result<((String, zbus::zvariant::OwnedObjectPath),), _> =
                 reply.body().deserialize();
-            if let Ok((bus_name, path)) = deserialized {
+            if let Ok(((bus_name, path),)) = deserialized {
                 children.push(AccessibleRef {
                     bus_name,
                     path: path.to_string(),
@@ -451,7 +471,7 @@ fn get_component_extents(conn: &Connection, aref: &AccessibleRef) -> Option<(i32
         &(0u32,),
     )
     .and_then(|reply| {
-        let extents: (i32, i32, i32, i32) = reply.body().deserialize()?;
+        let (extents,): ((i32, i32, i32, i32),) = reply.body().deserialize()?;
         Ok(extents)
     })
     .ok()
@@ -478,7 +498,8 @@ fn get_pid_for_bus_name(conn: &Connection, bus_name: &str) -> Option<u32> {
 fn extract_browser_url(conn: &Connection, window: &AccessibleRef) -> Option<String> {
     // Look for a text entry/combo box near the top of the tree that contains a URL
     let children = get_accessible_children(conn, window);
-    find_url_in_children(conn, &children, 0, 5)
+    let mut remaining_nodes = 200usize;
+    find_url_in_children(conn, &children, 0, 12, &mut remaining_nodes)
 }
 
 fn find_url_in_children(
@@ -486,12 +507,21 @@ fn find_url_in_children(
     children: &[AccessibleRef],
     depth: usize,
     max_depth: usize,
+    remaining_nodes: &mut usize,
 ) -> Option<String> {
-    if depth >= max_depth {
+    if depth >= max_depth || *remaining_nodes == 0 {
         return None;
     }
     for child in children {
+        if *remaining_nodes == 0 {
+            return None;
+        }
+        *remaining_nodes -= 1;
         let role = get_accessible_role(conn, child).unwrap_or(0);
+        // Skip web document subtrees — the address bar lives in browser chrome.
+        if is_document_role(role) {
+            continue;
+        }
         // Entry (79) or ComboBox (11) — might contain URL
         if role == 79 || role == 11 {
             if let Some(text) = get_text_content(conn, child) {
@@ -502,7 +532,13 @@ fn find_url_in_children(
         }
         // Recurse into children
         let grandchildren = get_accessible_children(conn, child);
-        if let Some(url) = find_url_in_children(conn, &grandchildren, depth + 1, max_depth) {
+        if let Some(url) = find_url_in_children(
+            conn,
+            &grandchildren,
+            depth + 1,
+            max_depth,
+            remaining_nodes,
+        ) {
             return Some(url);
         }
     }
@@ -1177,6 +1213,40 @@ fn find_focused_window(conn: &Connection) -> Option<(String, String, AccessibleR
         }
     }
     None
+}
+
+/// Query the currently focused window via AT-SPI2 (used as a Wayland/GNOME
+/// fallback when compositor IPC like Hyprland/Sway or X11 `xdotool` is unavailable).
+pub(crate) fn get_focused_window_info() -> Option<(String, String, i32)> {
+    static ATSPI_CONN: std::sync::OnceLock<std::sync::Mutex<Option<Connection>>> =
+        std::sync::OnceLock::new();
+    let mutex = ATSPI_CONN.get_or_init(|| std::sync::Mutex::new(None));
+    let mut guard = mutex.lock().ok()?;
+    if guard.is_none() {
+        if let Ok(conn) = connect_to_atspi_bus() {
+            enable_accessibility(&conn);
+            *guard = Some(conn);
+        }
+    }
+    let conn = guard.as_ref()?;
+    match find_focused_window(conn) {
+        Some((app_name, window_title, _win_ref, pid)) => Some((app_name, window_title, pid as i32)),
+        None => {
+            let bus_alive = dbus_call(
+                conn,
+                "org.a11y.atspi.Registry",
+                "/org/a11y/atspi/accessible/root",
+                DBUS_PROPERTIES,
+                "Get",
+                &(ATSPI_ACCESSIBLE, "ChildCount"),
+            )
+            .is_ok();
+            if !bus_alive {
+                *guard = None;
+            }
+            None
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

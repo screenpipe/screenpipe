@@ -1019,6 +1019,14 @@ pub fn get_active_window_info_fresh() -> Option<(String, String, i32)> {
     get_hyprland_active_window_info()
         .or_else(get_sway_active_window_info)
         .or_else(get_x11_active_window_info)
+        .or_else(crate::tree::get_focused_window_info)
+}
+
+/// Return global screen bounds for the focused window when the Linux compositor
+/// exposes them (Hyprland/Sway). Returns `None` on compositors that withhold
+/// global window coordinates (e.g. GNOME/Mutter on Wayland).
+pub fn get_focused_window_bounds_fresh() -> Option<crate::ElementBounds> {
+    get_hyprland_focused_window_bounds().or_else(get_sway_focused_window_bounds)
 }
 
 fn get_hyprland_active_window_info() -> Option<(String, String, i32)> {
@@ -1054,6 +1062,65 @@ fn get_sway_active_window_info() -> Option<(String, String, i32)> {
             .filter(|o| o.status.success())?;
 
     parse_sway_tree_focused_window_json(&output.stdout)
+}
+
+fn get_hyprland_focused_window_bounds() -> Option<crate::ElementBounds> {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none()
+        && std::env::var("XDG_CURRENT_DESKTOP").map_or(true, |desktop| {
+            !desktop.to_ascii_lowercase().contains("hyprland")
+        })
+    {
+        return None;
+    }
+
+    let output = command_output_with_timeout(
+        "hyprctl",
+        &["-j", "activewindow"],
+        Duration::from_millis(200),
+    )
+    .filter(|o| o.status.success())?;
+
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let at = value.get("at")?.as_array()?;
+    let size = value.get("size")?.as_array()?;
+    let x = at.first()?.as_f64()?;
+    let y = at.get(1)?.as_f64()?;
+    let width = size.first()?.as_f64()?;
+    let height = size.get(1)?.as_f64()?;
+    (width > 0.0 && height > 0.0).then_some(crate::ElementBounds {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+fn get_sway_focused_window_bounds() -> Option<crate::ElementBounds> {
+    let is_sway_desktop = std::env::var("XDG_CURRENT_DESKTOP")
+        .map(|desktop| desktop.to_ascii_lowercase().contains("sway"))
+        .unwrap_or(false);
+
+    if std::env::var_os("SWAYSOCK").is_none() && !is_sway_desktop {
+        return None;
+    }
+
+    let output =
+        command_output_with_timeout("swaymsg", &["-t", "get_tree"], Duration::from_millis(300))
+            .filter(|o| o.status.success())?;
+
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let node = find_focused_sway_window(&value)?;
+    let rect = node.get("rect")?;
+    let x = rect.get("x")?.as_f64()?;
+    let y = rect.get("y")?.as_f64()?;
+    let width = rect.get("width")?.as_f64()?;
+    let height = rect.get("height")?.as_f64()?;
+    (width > 0.0 && height > 0.0).then_some(crate::ElementBounds {
+        x,
+        y,
+        width,
+        height,
+    })
 }
 
 fn parse_hyprland_active_window_json(raw: &[u8]) -> Option<(String, String, i32)> {
