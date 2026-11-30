@@ -72,6 +72,7 @@ const EMPTY_POLICY: EnterprisePolicy = {
 
 const ACCOUNT_LOGIN_REQUIRED_ERROR =
   "your organization requires signing in with your screenpipe account";
+const POLICY_CONNECTION_ERROR = "could not verify enterprise access - check your connection and try again";
 const NATIVE_RECORDING_AUTH_ERROR =
   "enterprise access was verified, but recording could not be enabled - check enrollment, seat availability, and your connection, then try again";
 const RECORDING_DISABLED_BY_ADMIN_CODE = "recording_disabled_by_admin";
@@ -557,13 +558,14 @@ export function useEnterprisePolicyRuntime() {
     authorized: boolean,
     credential?: EnterpriseCredential,
     shouldApply: () => boolean = () => true,
-  ): Promise<boolean> => {
-    if (!isEnterprise) return true;
+  ): Promise<"ok" | "retryable" | "failed"> => {
+    if (!isEnterprise) return "ok";
     const deadline = Date.now() + NATIVE_AUTHORIZATION_COMMAND_TIMEOUT_MS;
     try {
       for (let attempt = 1; attempt <= MAX_NATIVE_AUTHORIZATION_ATTEMPTS; attempt += 1) {
         const remaining = deadline - Date.now();
-        if (remaining <= 0 || !shouldApply()) return false;
+        if (!shouldApply()) return "failed";
+        if (remaining <= 0) return "retryable";
         const result = await withTimeout(
           `enterprise recording authorization ${authorized ? "grant" : "revoke"}`,
           commands.setEnterpriseRecordingAuthorized(
@@ -573,7 +575,7 @@ export function useEnterprisePolicyRuntime() {
           ),
           remaining,
         );
-        if (result.status === "ok") return shouldApply();
+        if (result.status === "ok") return shouldApply() ? "ok" : "failed";
         if (authorized && result.error === POLICY_REFRESH_SUPERSEDED &&
             attempt < MAX_NATIVE_AUTHORIZATION_ATTEMPTS) {
           // Stagger retries from multiple windows competing with the native watcher.
@@ -587,8 +589,16 @@ export function useEnterprisePolicyRuntime() {
         `[enterprise] failed to ${authorized ? "grant" : "revoke"} native recording authorization:`,
         error,
       );
+      const reason = error instanceof Error ? error.message : String(error);
+      if (reason === POLICY_REFRESH_SUPERSEDED ||
+          reason.startsWith("enterprise heartbeat is unavailable:") ||
+          reason.startsWith("enterprise policy is unavailable:") ||
+          reason.startsWith("enterprise recording authorization grant timed out after ") ||
+          reason === "managed policy save failed; recording grant deferred until retry") {
+        return "retryable";
+      }
     }
-    return false;
+    return "failed";
   }, [isEnterprise]);
 
   const fetchPolicy = useCallback(async (
@@ -912,10 +922,10 @@ export function useEnterprisePolicyRuntime() {
       if (options.shouldApply && !options.shouldApply()) {
         return { authenticated: false, retryable: false };
       }
-      if (!authorized) {
+      if (authorized !== "ok") {
         setAuthenticationState(credential.type);
         setAuthenticationError(NATIVE_RECORDING_AUTH_ERROR);
-        return { authenticated: false, retryable: false };
+        return { authenticated: false, retryable: authorized === "retryable" };
       }
       setAuthenticationError(null);
       setAuthenticationState("authenticated");
@@ -952,7 +962,7 @@ export function useEnterprisePolicyRuntime() {
     // trying again.
     await setNativeRecordingAuthorized(false);
     setAuthenticationState(credential.type);
-    setAuthenticationError("could not verify enterprise access - check your connection and try again");
+    setAuthenticationError(POLICY_CONNECTION_ERROR);
     return { authenticated: false, retryable: true };
   }, [fetchPolicy, setNativeRecordingAuthorized, startPolling]);
   authenticateCredentialRef.current = authenticateCredential;
@@ -1050,7 +1060,7 @@ export function useEnterprisePolicyRuntime() {
     // Grant native recording before publishing the authenticated React state.
     // AppEntitlementGate reacts to that state by calling spawnScreenpipe; the
     // native guard must already be open when that restart reaches Rust.
-    if (!await setNativeRecordingAuthorized(true, credential)) {
+    if (await setNativeRecordingAuthorized(true, credential) !== "ok") {
       return { ok: false, error: NATIVE_RECORDING_AUTH_ERROR };
     }
 
@@ -1207,6 +1217,26 @@ export function useEnterprisePolicyRuntime() {
     stopPolling,
   ]);
 
+  const retryRecordingAuthorization = useCallback(async () => {
+    if (!accountToken || accountTokenRef.current !== accountToken) return;
+    abandonInitialCheck();
+    const generation = initialCheckGenerationRef.current;
+    const abort = new AbortController();
+    initialCheckAbortRef.current = abort;
+    setAuthenticationState("checking");
+    setAuthenticationError(null);
+    try {
+      await authenticateCredential({ type: "account", value: accountToken }, {
+        timeoutMs: initialPolicyFetchTimeoutMs(),
+        signal: abort.signal,
+        shouldApply: () => initialCheckGenerationRef.current === generation &&
+          accountTokenRef.current === accountToken,
+      });
+    } finally {
+      if (initialCheckAbortRef.current === abort) initialCheckAbortRef.current = null;
+    }
+  }, [accountToken, authenticateCredential, abandonInitialCheck]);
+
   // Consumer builds: stable no-op functions (no network calls, no re-renders)
   const noop = useCallback(() => false, []);
   const noopGet = useCallback((): undefined => undefined, []);
@@ -1233,6 +1263,8 @@ export function useEnterprisePolicyRuntime() {
     [policy.lockedSettings]
   );
 
+  const canRetryAccount = isEnterprise && Boolean(accountToken) && authenticationState === "account" &&
+    (authenticationError === NATIVE_RECORDING_AUTH_ERROR || authenticationError === POLICY_CONNECTION_ERROR);
   return {
     policy: isEnterprise ? policy : EMPTY_POLICY,
     isEnterprise,
@@ -1244,6 +1276,7 @@ export function useEnterprisePolicyRuntime() {
     isSectionHidden: isEnterprise ? checkHidden : noop,
     isSettingLocked: isEnterprise ? checkLocked : noop,
     getManagedValue: isEnterprise ? getManagedValue : noopGet,
+    retryRecordingAuthorization: canRetryAccount ? retryRecordingAuthorization : null,
     selectAuthenticationMethod,
     submitLicenseKey,
   };

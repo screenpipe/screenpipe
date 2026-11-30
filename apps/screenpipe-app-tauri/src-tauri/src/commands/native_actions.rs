@@ -877,8 +877,8 @@ pub(crate) fn dispatch_notification_action(json: String) {
             });
             if let Err(e) = app_clone.opener().open_url(&meeting_url, None::<&str>) {
                 error!(
-                    "failed to open meeting url '{}' from notification: {}",
-                    meeting_url, e
+                    "failed to open meeting link from notification: {}",
+                    e.to_string().replace(&meeting_url, "[meeting URL]")
                 );
             }
 

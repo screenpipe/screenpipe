@@ -1251,6 +1251,7 @@ async fn gcal_events(
 #[derive(Serialize)]
 struct GoogleAccountSnapshot {
     instance: Option<String>,
+    account_email: Option<String>,
     // None means failed, never deleted. An empty list is a successful refresh.
     events: Option<Vec<Value>>,
     error: Option<String>,
@@ -1293,12 +1294,13 @@ async fn gcal_account_snapshots(
                 .as_ref()
                 .err()
                 .is_some_and(|e| e.is::<GcalAuthError>());
-            let (events, error) = match result {
-                Ok(events) => (Some(events), None),
-                Err(error) => (None, Some(format!("{error:#}"))),
+            let (events, account_email, error) = match result {
+                Ok((events, account_email)) => (Some(events), account_email, None),
+                Err(error) => (None, None, Some(format!("{error:#}"))),
             };
             GoogleAccountSnapshot {
                 instance,
+                account_email,
                 events,
                 error,
                 auth_required,
@@ -1338,7 +1340,7 @@ async fn gcal_fetch_all_calendars(
     account_label: &str,
     hours_back: i64,
     hours_ahead: i64,
-) -> anyhow::Result<Vec<Value>> {
+) -> anyhow::Result<(Vec<Value>, Option<String>)> {
     let base = reqwest::Url::parse(base)?;
     let mut calendars = gcal_fetch_items(
         client
@@ -1358,6 +1360,7 @@ async fn gcal_fetch_all_calendars(
     let time_min = (now - chrono::Duration::hours(hours_back)).to_rfc3339();
     let time_max = (now + chrono::Duration::hours(hours_ahead)).to_rfc3339();
     let mut lists = Vec::new();
+    let mut account_email = None;
     for calendar in calendars {
         // Read/write access to someone else's calendar does not make its
         // meetings the connected user's. Keep this check even if a provider
@@ -1378,7 +1381,11 @@ async fn gcal_fetch_all_calendars(
             .extend(["calendars", id, "events"]);
         // Preserve the primary calendar's previous label/identity. Other calendars
         // use their stable ID rather than their mutable display title.
-        let label = if calendar["primary"].as_bool() == Some(true) {
+        let primary = calendar["primary"].as_bool() == Some(true);
+        let label = if primary {
+            // Google's primary calendar ID identifies the connected account,
+            // including older OAuth connections stored without an instance name.
+            account_email = Some(id.to_owned());
             account_label.to_string()
         } else {
             format!("{account_label} / {id}")
@@ -1394,7 +1401,7 @@ async fn gcal_fetch_all_calendars(
         let mut events = gcal_fetch_pages(request, &label)
             .await
             .map_err(|e| anyhow::anyhow!("calendar_events: {e}"))?;
-        if calendar["primary"].as_bool() != Some(true) {
+        if !primary {
             for event in &mut events {
                 if let Some(event_id) = event["id"].as_str().filter(|id| !id.is_empty()) {
                     event["id"] = json!(format!("{id}:{event_id}"));
@@ -1403,7 +1410,7 @@ async fn gcal_fetch_all_calendars(
         }
         lists.push(events);
     }
-    Ok(merge_gcal_events(lists))
+    Ok((merge_gcal_events(lists), account_email))
 }
 
 async fn gcal_fetch_pages(
@@ -4971,13 +4978,13 @@ mod tests {
             .and(query_param("showHidden", "false"))
             .and(query_param("minAccessRole", "owner"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "items": [{"id":"primary-id", "primary":true, "accessRole":"owner"}],
+                "items": [{"id":"work@example.test", "primary":true, "accessRole":"owner"}],
                 "nextPageToken":"second"
             })))
             .with_priority(2)
             .mount(&server)
             .await;
-        Mock::given(path("/calendars/primary-id/events"))
+        Mock::given(path("/calendars/work@example.test/events"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items":[]})))
             .mount(&server)
             .await;
@@ -4986,7 +4993,7 @@ mod tests {
                 "id":"secondary", "start":{"dateTime":"2026-10-02T18:00:00Z"},
                 "end":{"dateTime":"2026-10-02T18:30:00Z"}, "hangoutLink":"https://meet.google.com/abc-defg-hij"
             }]}))).mount(&server).await;
-        let events = gcal_fetch_all_calendars(
+        let (events, account_email) = gcal_fetch_all_calendars(
             &reqwest::Client::new(),
             &format!("{}/", server.uri()),
             "test-token",
@@ -4996,6 +5003,7 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(account_email.as_deref(), Some("work@example.test"));
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["id"], "secondary@example.com:secondary");
         assert_eq!(events[0]["calendarName"], "Work / secondary@example.com");
@@ -5051,7 +5059,7 @@ mod tests {
 
         // No event endpoints are mocked: querying any excluded calendar would
         // fail the snapshot instead of returning a successful empty refresh.
-        let events = gcal_fetch_all_calendars(
+        let (events, account_email) = gcal_fetch_all_calendars(
             &reqwest::Client::new(),
             &format!("{}/", server.uri()),
             "test-token",
@@ -5062,6 +5070,7 @@ mod tests {
         .await
         .unwrap();
         assert!(events.is_empty());
+        assert_eq!(account_email, None);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 

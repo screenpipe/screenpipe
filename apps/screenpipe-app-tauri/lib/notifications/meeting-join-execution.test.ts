@@ -7,7 +7,7 @@ vi.mock("@/lib/api", () => ({ localFetch: mocks.fetch, isLocalApiUrl: () => true
 vi.mock("@tauri-apps/plugin-shell", () => ({ open: mocks.open }));
 import { executeNotificationAction } from "./actions";
 
-const action = { type: "meeting_join" as const, url: "https://meet.google.com/example", screen_detail: { boundTo: "prewarm_pending" } };
+const action = { type: "meeting_join" as const, url: "https://meet.google.com/abc-defg-hij?authuser=work%40example.test", screen_detail: { boundTo: "prewarm_pending" } };
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); });
 describe("cross-platform combined join", () => {
   it("starts authenticated local capture before opening the call", async () => {
