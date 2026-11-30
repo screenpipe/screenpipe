@@ -1251,7 +1251,9 @@ impl DatabaseManager {
             ), matches AS (
                 SELECT c.id AS seg_id, MIN(a.speaker_id) AS sid
                 FROM cand c
-                JOIN audio_transcriptions a INDEXED BY idx_audio_transcriptions_timestamp
+                -- Do not use `INDEXED BY` here: hybrid/privacy connections shadow
+                -- `audio_transcriptions` with a view where SQLite rejects `INDEXED BY`.
+                JOIN audio_transcriptions a
                   ON a.timestamp >= strftime('%Y-%m-%dT%H:%M:%f+00:00', c.captured_at, printf('-%f seconds', ?2))
                  AND a.timestamp <= strftime('%Y-%m-%dT%H:%M:%f+00:00', c.captured_at, printf('+%f seconds', ?2))
                  AND julianday(a.timestamp) = julianday(c.captured_at)
