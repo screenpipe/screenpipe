@@ -11381,7 +11381,7 @@ dependencies = [
 
 [[package]]
 name = "screenpipe-app"
-version = "2.7.177"
+version = "2.7.178"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -11440,6 +11440,7 @@ dependencies = [
  "regex",
  "reqwest 0.13.4",
  "resvg",
+ "rsa",
  "rusqlite",
  "screenpipe-a11y",
  "screenpipe-audio",
