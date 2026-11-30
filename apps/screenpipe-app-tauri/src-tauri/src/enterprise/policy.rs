@@ -633,6 +633,10 @@ pub fn set_enterprise_policy(hidden_sections: Vec<String>, enforce_auto_start: b
 /// only for a transition, so concurrent grants cannot each resume capture.
 pub(crate) fn update_recording_authorized(authorized: bool) -> bool {
     let previous = RECORDING_AUTHORIZED.swap(authorized, Ordering::SeqCst);
+    #[cfg(feature = "enterprise-support")]
+    if !authorized {
+        crate::enterprise_sync::stop_raw_uploader();
+    }
     if previous != authorized {
         tracing::info!(
             "enterprise: recording authorization {}",
