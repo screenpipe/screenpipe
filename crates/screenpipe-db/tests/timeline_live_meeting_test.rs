@@ -779,10 +779,10 @@ mod timeline_live_meeting_tests {
         .unwrap();
 
         // EXPLAIN guards the core performance property without a brittle wall
-        // clock assertion: the timestamp index must be searched with two bounds.
+        // clock assertion: the timestamp index must be searched naturally with
+        // two bounds (without `INDEXED BY`, which fails on hybrid/privacy views).
         let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
             "EXPLAIN QUERY PLAN SELECT id FROM audio_transcriptions \
-             INDEXED BY idx_audio_transcriptions_timestamp \
              WHERE timestamp >= ?1 AND timestamp <= ?2 \
              ORDER BY ABS( \
                  CAST(ROUND(unixepoch(timestamp, 'subsec') * 1000.0) AS INTEGER) - \
