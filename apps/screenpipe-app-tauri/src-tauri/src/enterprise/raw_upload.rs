@@ -7,10 +7,10 @@ use anyhow::{ensure, Context, Result};
 use aws_lc_rs::{
     aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM},
     rand,
-    rsa::{OaepPublicEncryptingKey, PublicEncryptingKey, OAEP_SHA256_MGF1SHA256},
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::{Client, StatusCode, Url};
+use rsa::{pkcs8::DecodePublicKey, rand_core::OsRng, traits::PublicKeyParts, Oaep, RsaPublicKey};
 use screenpipe_core::{raw_capture_ledger as ledger, raw_capture_metrics as metrics};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -317,6 +317,10 @@ struct CompletedPart {
     etag: String,
 }
 
+// Raw uploads use the attested KMS RSA_3072 key. Check the wire width
+// independently of the local crypto provider's reported ciphertext size.
+const KMS_WRAPPED_KEY_BYTES: usize = 384;
+
 fn encrypt(
     key: &VerifiedUploadKey,
     workspace: &str,
@@ -326,16 +330,20 @@ fn encrypt(
     plaintext: Vec<u8>,
 ) -> Result<Vec<u8>> {
     let mut ciphertext = Zeroizing::new(plaintext);
-    let public = OaepPublicEncryptingKey::new(PublicEncryptingKey::from_der(&key.public_key_der)?)?;
+    // Keep DER parsing and RSA key wrapping independent of the native AWS-LC
+    // build. Decryption still runs only in KMS via the approved enclave.
+    let public = RsaPublicKey::from_public_key_der(&key.public_key_der)?;
+    ensure!(
+        public.n().bits() == KMS_WRAPPED_KEY_BYTES * 8,
+        "raw upload key must be RSA-3072"
+    );
     let mut content_key = Zeroizing::new([0u8; 32]);
     rand::fill(content_key.as_mut())?;
-    let mut wrapped = vec![0; public.ciphertext_size()];
-    let wrapped = public.encrypt(
-        &OAEP_SHA256_MGF1SHA256,
-        content_key.as_ref(),
-        &mut wrapped,
-        None,
-    )?;
+    let wrapped = public.encrypt(&mut OsRng, Oaep::new::<Sha256>(), content_key.as_ref())?;
+    let wrapped: &[u8; KMS_WRAPPED_KEY_BYTES] = wrapped
+        .as_slice()
+        .try_into()
+        .context("raw upload RSA-OAEP wrapped key must be 384 bytes")?;
     let mut nonce = [0u8; 12];
     rand::fill(&mut nonce)?;
     // Match the enclave's canonical JSON (sorted keys, no whitespace).
@@ -367,10 +375,7 @@ fn encrypt(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_lc_rs::{
-        encoding::{AsDer, PublicKeyX509Der},
-        rsa::{KeySize, OaepPrivateDecryptingKey, PrivateDecryptingKey},
-    };
+    use rsa::{pkcs8::EncodePublicKey, RsaPrivateKey};
     use wiremock::{
         matchers::{header, method, path, query_param},
         Mock, MockServer, ResponseTemplate,
@@ -398,13 +403,30 @@ mod tests {
             vec![json!({"payload": "confidential-recognition", "filler": "x".repeat(4_600_000)})],
         )
         .unwrap();
-        let private = PrivateDecryptingKey::generate(KeySize::Rsa2048).unwrap();
-        let public_der = AsDer::<PublicKeyX509Der>::as_der(&private.public_key()).unwrap();
+        let http = Client::new();
+        let short = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
+        let short_der = short.to_public_key().to_public_key_der().unwrap();
+        let error = scope
+            .send_ready(
+                &http,
+                "test-license",
+                &VerifiedUploadKey {
+                    key_arn: "test-key".into(),
+                    public_key_der: short_der.as_bytes().into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("key must be RSA-3072"));
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert_eq!(ledger::pending().unwrap().len(), 1);
+
+        let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
+        let public_der = private.to_public_key().to_public_key_der().unwrap();
         let key = VerifiedUploadKey {
             key_arn: "test-key".into(),
-            public_key_der: public_der.as_ref().into(),
+            public_key_der: public_der.as_bytes().into(),
         };
-        let http = Client::new();
 
         let action = |name: &'static str| {
             move |r: &wiremock::Request| {
@@ -479,7 +501,6 @@ mod tests {
         let requests = server.received_requests().await.unwrap();
         let uploads: Vec<_> = requests.iter().filter(|r| action("complete")(r)).collect();
         assert_eq!(uploads.len(), 2);
-        let private = OaepPrivateDecryptingKey::new(private).unwrap();
         let mut ids = Vec::new();
         for (index, request) in uploads.iter().enumerate() {
             let id = Uuid::parse_str(request.headers["x-batch-id"].to_str().unwrap()).unwrap();
@@ -504,16 +525,12 @@ mod tests {
             assert!(!String::from_utf8_lossy(&joined).contains("confidential-recognition"));
             let body: Value = serde_json::from_slice(&joined).unwrap();
             let decode = |field: &str| STANDARD.decode(body[field].as_str().unwrap()).unwrap();
-            let mut out = vec![0; private.min_output_size()];
+            let wrapped = decode("wrapped_data_key_b64");
+            assert_eq!(wrapped.len(), KMS_WRAPPED_KEY_BYTES);
             let content_key = private
-                .decrypt(
-                    &OAEP_SHA256_MGF1SHA256,
-                    &decode("wrapped_data_key_b64"),
-                    &mut out,
-                    None,
-                )
+                .decrypt_blinded(&mut OsRng, Oaep::new::<Sha256>(), &wrapped)
                 .unwrap();
-            let cipher = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, content_key).unwrap());
+            let cipher = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &content_key).unwrap());
             let nonce = Nonce::try_assume_unique_for_key(&decode("nonce_b64")).unwrap();
             let aad = format!(
                 r#"{{"batch_id":"{}","content_type":"application/jsonl","source_id":"{}","stable_device_id":"{}","workspace_id":"{}"}}"#,
