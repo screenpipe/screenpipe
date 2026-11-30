@@ -44,6 +44,9 @@ pub struct CalendarEventItem {
     pub attendees: Vec<String>,
     pub location: Option<String>,
     pub meeting_url: Option<String>,
+    /// Local join hint for reminders. Excluded from calendar API and bus payloads.
+    #[serde(skip)]
+    pub(crate) reminder_account_email: Option<String>,
     pub calendar_name: String,
     pub is_all_day: bool,
     /// Source identifier: "native" for OS calendar, "ics" for ICS feeds.
@@ -461,6 +464,7 @@ fn calendar_event_to_item(event: screenpipe_connect::calendar::CalendarEvent) ->
         attendees: event.attendees,
         location: event.location,
         meeting_url: event.meeting_url,
+        reminder_account_email: event.current_participant_email,
         calendar_name: event.calendar_name,
         is_all_day: event.is_all_day,
         source: "native".to_string(),
@@ -484,6 +488,7 @@ fn calendar_event_to_item_win(
         attendees: event.attendees,
         location: event.location,
         meeting_url: event.meeting_url,
+        reminder_account_email: None,
         calendar_name: event.calendar_name,
         is_all_day: event.is_all_day,
         source: "native".to_string(),
