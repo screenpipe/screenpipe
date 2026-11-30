@@ -19,7 +19,7 @@ use std::{collections::BTreeMap, path::Path};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Scope {
     policy: Url,
     workspace: String,

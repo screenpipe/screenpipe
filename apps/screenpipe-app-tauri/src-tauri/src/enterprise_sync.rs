@@ -2033,15 +2033,48 @@ mod imp {
         }
     }
 
-    fn configure_raw_spool(scope: &crate::enterprise::raw_upload::Scope) -> bool {
-        let root = crate::config::app_data_dir().join("raw-capture-ledger");
-        match scope.configure(&root) {
-            Ok(()) => true,
-            Err(error) => {
-                warn!(%error, "raw capture spool unavailable");
-                false
-            }
+    type RawScope = crate::enterprise::raw_upload::Scope;
+    static RAW_UPLOADER: std::sync::Mutex<Option<(RawScope, tauri::async_runtime::JoinHandle<()>)>> =
+        std::sync::Mutex::new(None);
+
+    pub(crate) fn stop_raw_uploader() {
+        let mut current = RAW_UPLOADER.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, task)) = current.take() {
+            task.abort();
         }
+        screenpipe_core::raw_capture_ledger::disable();
+    }
+
+    fn start_raw_uploader(
+        scope: RawScope,
+        root: &std::path::Path,
+        license_key: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) {
+        let mut current = RAW_UPLOADER.lock().unwrap_or_else(|e| e.into_inner());
+        if current
+            .as_ref()
+            .is_some_and(|(active, task)| *active == scope && !task.inner().is_finished())
+        {
+            return;
+        }
+        if let Some((_, task)) = current.take() {
+            task.abort();
+        }
+        if let Err(error) = scope.configure(root) {
+            warn!(%error, "raw capture spool unavailable");
+            return;
+        }
+        let worker_scope = scope.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            let http = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("raw upload client builds");
+            let attestation = crate::enterprise::raw_upload_attestation::RawUploadAttestation::default();
+            worker_scope.run(&http, &attestation, license_key).await;
+        });
+        *current = Some((scope, task));
     }
 
     fn grant_current_policy(
@@ -2072,9 +2105,13 @@ mod imp {
                     &policy_url,
                     &device_id,
                 ) {
-                    configure_raw_spool(&scope);
+                    start_raw_uploader(
+                        scope,
+                        &crate::config::app_data_dir().join("raw-capture-ledger"),
+                        license_key_from_env_or_config,
+                    );
                 } else {
-                    screenpipe_core::raw_capture_ledger::disable();
+                    stop_raw_uploader();
                 }
                 if crate::enterprise_policy::update_recording_authorized(true) {
                     app.state::<crate::recording::RecordingState>()
@@ -2330,19 +2367,9 @@ mod imp {
             if !startup_delay.is_zero() {
                 tokio::time::sleep(startup_delay).await;
             }
-            use crate::enterprise::raw_upload_attestation;
-            use screenpipe_core::raw_capture_ledger;
-            let mut raw_upload_check: Option<tokio::task::JoinHandle<()>> = None;
-            let mut raw_upload_scope = None;
-            let mut attestation = Arc::new(raw_upload_attestation::RawUploadAttestation::default());
             loop {
                 if !crate::app_mode::is_managed(&app) {
-                    if let Some(worker) = raw_upload_check.take() {
-                        worker.abort();
-                        let _ = worker.await;
-                    }
-                    raw_capture_ledger::disable();
-                    raw_upload_scope = None;
+                    stop_raw_uploader();
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                     continue;
                 }
@@ -2368,59 +2395,15 @@ mod imp {
                 // while a cached disable remains disabled.
                 crate::enterprise_policy::finish_initial_ai_tool_policy_refresh();
                 let mut next_poll = native_policy_poll_interval(&authorization);
-                if !matches!(
-                    &authorization,
-                    NativeAuthorizationResult::Authorized(_) | NativeAuthorizationResult::Unavailable(_)
-                ) {
-                    if let Some(worker) = raw_upload_check.take() {
-                        worker.abort();
-                        let _ = worker.await;
-                    }
-                    raw_capture_ledger::disable();
-                    raw_upload_scope = None;
-                }
                 match authorization {
                     NativeAuthorizationResult::Authorized(policy) => {
-                        let settings_prepared =
-                            grant_current_policy(&app, request, &policy, false).is_ok();
-                        if !settings_prepared {
-                            next_poll = NATIVE_POLICY_RETRY_INTERVAL;
-                        }
-                        let scope = settings_prepared
-                            .then(|| {
-                                raw_capture_scope(
-                                    crate::app_mode::is_managed(&app),
-                                    &policy,
-                                    &policy_url,
-                                    &device_id,
-                                )
-                            })
-                            .flatten()
-                            .map(Arc::new);
-                        if scope != raw_upload_scope {
-                            if let Some(worker) = raw_upload_check.take() {
-                                worker.abort();
-                                let _ = worker.await;
+                        match grant_current_policy(&app, request, &policy, false) {
+                            Ok(()) => crate::recording::resume_enterprise_recording(&app).await,
+                            Err(error) => {
+                                // A failed or superseded refresh is not a revocation.
+                                warn!(%error, "enterprise: recording grant refresh deferred");
+                                next_poll = NATIVE_POLICY_RETRY_INTERVAL;
                             }
-                            if scope.is_none() {
-                                raw_capture_ledger::disable();
-                            }
-                            attestation = Arc::new(raw_upload_attestation::RawUploadAttestation::default());
-                            raw_upload_scope = scope;
-                        }
-                        let spool_ready = raw_upload_scope.as_deref().is_some_and(configure_raw_spool);
-                        // Start capture without waiting for enclave verification.
-                        if settings_prepared {
-                            crate::recording::resume_enterprise_recording(&app).await;
-                        }
-                        if let Some(scope) = raw_upload_scope.clone().filter(|_| {
-                            spool_ready && raw_upload_check.as_ref().is_none_or(|task| task.is_finished())
-                        }) {
-                            let http = http.clone();
-                            let attestation = attestation.clone();
-                            raw_upload_check = Some(tokio::spawn(async move {
-                                scope.run(&http, &attestation, license_key_from_env_or_config).await;
-                            }));
                         }
                         // Hidden installs may never create the migration UI.
                         // This returns after scheduling native maintenance so
@@ -4528,6 +4511,32 @@ mod imp {
             assert!(response.into_native_policy().auto_connect_ai_tools);
         }
 
+        #[tokio::test]
+        async fn raw_capture_uploader_starts_without_watcher_and_revocation_stops_it() {
+            let root = tempfile::tempdir().unwrap();
+            let scope = super::RawScope::new(
+                "https://example.test/api/enterprise/policy",
+                "synthetic-workspace".into(),
+                "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
+            ).unwrap();
+            let started = std::sync::Arc::new(tokio::sync::Notify::new());
+            let observed = started.clone();
+            super::start_raw_uploader(scope.clone(), root.path(), move || {
+                observed.notify_one();
+                None
+            });
+            let first = super::RAW_UPLOADER.lock().unwrap().as_ref().unwrap().1.inner().id();
+            super::start_raw_uploader(scope, root.path(), || panic!("same scope must not spawn a second task"));
+            assert_eq!(first, super::RAW_UPLOADER.lock().unwrap().as_ref().unwrap().1.inner().id());
+            let observed = tokio::time::timeout(std::time::Duration::from_secs(5), started.notified()).await;
+            let enabled = screenpipe_core::raw_capture_ledger::is_enabled();
+            crate::enterprise_policy::update_recording_authorized(false);
+            observed.expect("uploader should ask for credentials without a watcher poll");
+            assert!(enabled);
+            assert!(!screenpipe_core::raw_capture_ledger::is_enabled());
+            assert!(super::RAW_UPLOADER.lock().unwrap().is_none());
+        }
+
         #[test]
         fn raw_capture_scope_requires_managed_mode_and_explicit_policy() {
             let policy_url = "https://screenpipe.com/api/enterprise/policy";
@@ -4795,7 +4804,7 @@ pub use imp::{configure_telemetry_context, spawn};
 pub(crate) use imp::device_id_tests::check_protected_upload_revocations;
 
 #[cfg(feature = "enterprise-support")]
-pub(crate) use imp::{authorize_startup, recording_stream_endpoint, verify_recording_authorization};
+pub(crate) use imp::{authorize_startup, recording_stream_endpoint, stop_raw_uploader, verify_recording_authorization};
 
 #[cfg(not(feature = "enterprise-support"))]
 pub fn configure_telemetry_context(_app: &tauri::AppHandle) {}
