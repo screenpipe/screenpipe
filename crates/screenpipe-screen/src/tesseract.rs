@@ -306,6 +306,46 @@ mod tests {
         assert_eq!(calculate_overall_confidence(&output), 90.0);
     }
 
+    #[test]
+    fn confidence_ignores_invalid_and_empty_word_rows() {
+        let row = |conf, text: &str| rusty_tesseract::Data {
+            level: 5,
+            page_num: 1,
+            block_num: 1,
+            par_num: 1,
+            line_num: 1,
+            word_num: 1,
+            left: 0,
+            top: 0,
+            width: 10,
+            height: 10,
+            conf,
+            text: text.into(),
+        };
+        let output = DataOutput {
+            output: String::new(),
+            data: vec![
+                row(-1.0, "invalid"),
+                row(f32::NAN, "invalid"),
+                row(f32::INFINITY, "invalid"),
+                row(101.0, "invalid"),
+                row(100.0, "  "),
+                row(0.0, "uncertain"),
+                row(80.0, "hello"),
+            ],
+        };
+        assert_eq!(calculate_overall_confidence(&output), 40.0);
+    }
+
+    #[test]
+    fn confidence_is_zero_without_words() {
+        let output = DataOutput {
+            output: String::new(),
+            data: Vec::new(),
+        };
+        assert_eq!(calculate_overall_confidence(&output), 0.0);
+    }
+
     fn touch(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"x").unwrap();
