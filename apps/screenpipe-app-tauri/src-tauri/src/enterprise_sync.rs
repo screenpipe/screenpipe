@@ -2782,7 +2782,7 @@ mod imp {
             choose_device_id, classify_failed_enterprise_response, credential_authorizes_policy,
             enterprise_license_hash, exact_frame_url, explicitly_rejects_authorization,
             image_uploads_allowed, locked_setting_enforces_auto_start, native_policy_poll_interval,
-            native_policy_startup_delay, sibling_heartbeat_url, EnterprisePolicyCredentialKind,
+            native_policy_startup_delay, raw_capture_scope, sibling_heartbeat_url, EnterprisePolicyCredentialKind,
             NativeAuthorizationResult, NativePolicyFetchError, NativePolicyResponse,
             NativeSyncStreams, NATIVE_POLICY_POLL_INTERVAL, NATIVE_POLICY_RETRY_INTERVAL,
             NATIVE_POLICY_STARTUP_DELAY, RECORDING_DISABLED_BY_ADMIN_CODE,

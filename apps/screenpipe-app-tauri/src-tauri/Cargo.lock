@@ -11440,6 +11440,7 @@ dependencies = [
  "regex",
  "reqwest 0.13.4",
  "resvg",
+ "rsa",
  "rusqlite",
  "screenpipe-a11y",
  "screenpipe-audio",
