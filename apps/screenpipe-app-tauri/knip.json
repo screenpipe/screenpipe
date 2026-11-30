@@ -17,6 +17,7 @@
     "scripts/eval-glm-compaction.ts",
     "scripts/eval-pi-extensions.ts",
     "scripts/eval-pi-answer-recovery.ts",
+    "scripts/eval-ai-search-pi.ts",
     "scripts/eval-workflow-assistant.ts",
     "scripts/eval-workflow-discovery.ts",
     "scripts/eval-workflow-guide.ts",
