@@ -63,7 +63,7 @@ export default function searchCaptures(pi: ExtensionAPI) {
   pi.registerTool({
     name: "search_captures",
     label: "Search captures",
-    description: "Find recorded screen text or audio transcripts on this device. Choose concise keywords, vary them if needed, and narrow with ISO 8601 start_time and end_time when the question refers to a date. With no times, searches the last seven days. Each result has a ref you can cite. The user's selected filters are enforced automatically.",
+    description: "Find recorded screen text or audio transcripts on this device. Keywords are literal. Try one term at a time, vary it after misses, or omit query to browse a relevant time window. The times, if supplied, must be ISO 8601. With no times, searches the last seven days. Each result has a ref you can cite. The user's selected filters are enforced automatically.",
     parameters: {
       type: "object",
       properties: {
@@ -123,7 +123,10 @@ export default function searchCaptures(pi: ExtensionAPI) {
           text: text.slice(0, 480) });
       }
       return {
-        content: [{ type: "text" as const, text: JSON.stringify({ results: visible, start: params.get("start_time"), end: params.get("end_time") }) }],
+        content: [{ type: "text" as const, text: JSON.stringify({
+          results: visible, start: params.get("start_time"), end: params.get("end_time"),
+          ...(!visible.length && query && { hint: "No literal matches. Try one different term, or omit query and inspect a relevant time window." }),
+        }) }],
         details: { hits, searched: true },
       };
     },

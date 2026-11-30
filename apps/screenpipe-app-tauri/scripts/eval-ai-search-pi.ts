@@ -114,6 +114,7 @@ async function evaluate(scenario: Scenario) {
       }
       if (scenario === "mixed" && requests.length === 2) {
         assert.equal(seenHits(body).length, 0, "the assistant saw that download returned no hits");
+        assert(body.messages.some(message => message.role === "tool" && String(message.content).includes("No literal matches")));
         return toolReply(["screen", "audio"].map(kind => ({ name: "search_captures", args: { kind, query: "export" } })));
       }
       if (scenario === "scoped" && requests.length === 1) {
