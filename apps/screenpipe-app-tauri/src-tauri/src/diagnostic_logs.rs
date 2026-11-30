@@ -85,17 +85,25 @@ fn owned_log_files(files: Vec<LogFile>) -> Vec<LogFile> {
         .into_iter()
         .filter(|file| is_screenpipe_owned_log_name(&file.name))
         .collect();
-    // Keep the retained failure visible when newer rolling files fill the bundle.
+    let newest_app_log = files
+        .iter()
+        .filter(|file| file.name == "screenpipe-app.log" || is_dated_rolling_log(&file.name, "screenpipe-app."))
+        .max_by_key(|file| file.modified_at)
+        .map(|file| file.path.clone());
+    // Keep the latest app log in the bounded bundle alongside the retained
+    // recovery failure; the uploader's startup diagnostics live there.
     files.sort_by_key(|file| {
-        if is_enterprise_recovery_log(&file.name) {
+        if newest_app_log.as_deref() == Some(file.path.as_str()) {
             0
+        } else if is_enterprise_recovery_log(&file.name) {
+            1
         } else if matches!(
             file.name.as_str(),
             "enterprise-sync-error.log" | "enterprise-screenshot-delivery.log"
         ) {
-            1
-        } else {
             2
+        } else {
+            3
         }
     });
     files
@@ -1860,6 +1868,28 @@ mod tests {
             path: path.to_string_lossy().to_string(),
             modified_at,
         }
+    }
+
+    #[tokio::test]
+    async fn current_app_log_survives_a_full_enterprise_support_bundle() {
+        let dir = tempdir().unwrap();
+        let mut files = Vec::new();
+        for day in 1..=MAX_FILES {
+            let root = dir.path().join(day.to_string());
+            std::fs::create_dir(&root).unwrap();
+            let path = root.join("enterprise-sync-error.log");
+            std::fs::write(&path, "retained sync failure").unwrap();
+            files.push(log_file(&path, day as u64));
+        }
+        for (date, marker, modified) in [("29", "previous app log", 100), ("30", "raw upload startup verification failed", 101)] {
+            let path = dir.path().join(format!("screenpipe-app.2026-11-{date}.log"));
+            std::fs::write(&path, marker).unwrap();
+            files.push(log_file(&path, modified));
+        }
+        let report = build_bundle(&owned_log_files(files)).await;
+        assert!(report.contains("raw upload startup verification failed"));
+        assert!(report.contains("retained sync failure"));
+        assert!(!report.contains("previous app log"));
     }
 
     #[tokio::test]
