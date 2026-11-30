@@ -2218,7 +2218,13 @@ async fn main() {
                                 owned_browser.clone(),
                             );
 
-                            // Phase 1: Start server core
+                            let raw_shutdown = crate::recording::start_raw_capture_before_database(
+                                &app_for_owned,
+                                &config,
+                                &capture_arc,
+                                &wants_recording,
+                            )
+                            .await;
                             let (runtime_lifetime, runtime_finished) = tokio::sync::oneshot::channel();
                             let server = match server_core::ServerCore::start(
                                 &config,
@@ -2239,6 +2245,13 @@ async fn main() {
                                         let _ = crate::storage_migration::finish_startup(
                                             &app_for_owned, resumed, Err(e.to_string()),
                                         ).await;
+                                    }
+                                    if let Some(shutdown) = raw_shutdown {
+                                        info!("Raw capture continues without the derived database");
+                                        is_starting_clone.store(false, std::sync::atomic::Ordering::SeqCst);
+                                        drop(lifecycle_guard);
+                                        let _ = shutdown.await;
+                                        return;
                                     }
                                     crate::db_relaunch::note_respawn_failure(&app_for_db_wedge, &e).await;
                                     if crate::port_conflict::is_error(&e, config.port) {
@@ -2268,6 +2281,11 @@ async fn main() {
                             // value from app launch. Hold the slot across
                             // check/start/assign so a racing stop_capture wins.
                             let mut capture_guard = capture_arc.lock().await;
+                            if capture_guard.as_ref().is_some_and(capture_session::CaptureSession::runs_without_database) {
+                                if let Some(capture) = capture_guard.take() {
+                                    capture.stop_with_reason("derived_database_ready").await;
+                                }
+                            }
                             let capture = if wants_recording
                                 .load(std::sync::atomic::Ordering::SeqCst)
                             {
