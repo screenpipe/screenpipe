@@ -264,10 +264,21 @@ fn data_output_to_json(data_output: &DataOutput, img_w: u32, img_h: u32) -> Stri
 }
 
 fn calculate_overall_confidence(data_output: &DataOutput) -> f64 {
-    let total_conf: f32 = data_output.data.iter().map(|record| record.conf).sum();
-    let count = data_output.data.len();
+    // TSV layout rows use -1; only recognized words carry confidence.
+    let (total_conf, count) = data_output
+        .data
+        .iter()
+        .filter(|record| {
+            record.level == 5
+                && !record.text.trim().is_empty()
+                && record.conf.is_finite()
+                && (0.0..=100.0).contains(&record.conf)
+        })
+        .fold((0.0_f64, 0_usize), |(sum, count), record| {
+            (sum + f64::from(record.conf), count + 1)
+        });
     if count > 0 {
-        (total_conf / count as f32) as f64
+        total_conf / count as f64
     } else {
         0.0
     }
