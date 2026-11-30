@@ -945,9 +945,19 @@ fn hd_menu_state(hd: &HighFpsCacheEntry) -> HdMenuState {
 
 fn hd_stop_menu_label(hd: &HighFpsCacheEntry) -> String {
     let fps = (hd.interval_ms > 0).then(|| 1000 / hd.interval_ms);
+    if hd.session_kind == "meeting" {
+        // This deadline caps HD if call-end detection fails. It is not a call ETA.
+        return match fps {
+            Some(fps) => ui_format(
+                "Stop HD recording (~{fps} fps, until call ends)",
+                &[("fps", fps.to_string())],
+            ),
+            None => ui_text("Stop HD recording (until call ends)"),
+        };
+    }
+
     let remaining = format_remaining_secs(hd.remaining_secs);
     let why = match hd.session_kind.as_str() {
-        "meeting" => ui_text("until call ends"),
         "prewarm_pending" => ui_text("awaiting call"),
         _ => ui_text("left"),
     };
@@ -2874,24 +2884,46 @@ mod tests {
     }
 
     #[test]
-    fn hd_countdown_label_still_tracks_remaining_time() {
+    fn hd_meeting_label_omits_the_safety_countdown() {
         let mut hd = HighFpsCacheEntry {
             active: true,
-            interval_ms: 33,
+            interval_ms: 100,
             session_kind: "meeting".to_string(),
-            remaining_secs: 90 * 60,
+            remaining_secs: 3 * 3600 + 19 * 60,
         };
-        let initial = hd_stop_menu_label(&hd);
-        hd.remaining_secs = 45 * 60;
+        let label = hd_stop_menu_label(&hd);
+        assert_eq!(label, "Stop HD recording (~10 fps, until call ends)");
 
-        assert_ne!(hd_stop_menu_label(&hd), initial);
+        hd.remaining_secs = 60;
+        assert_eq!(hd_stop_menu_label(&hd), label);
+
+        hd.interval_ms = 0;
         assert_eq!(
-            hd_menu_state(&hd),
-            hd_menu_state(&HighFpsCacheEntry {
-                remaining_secs: 90 * 60,
-                ..hd.clone()
-            })
+            hd_stop_menu_label(&hd),
+            "Stop HD recording (until call ends)"
         );
+    }
+
+    #[test]
+    fn hd_countdown_label_tracks_timed_and_prewarm_sessions() {
+        for (kind, reason) in [("timer", "left"), ("prewarm_pending", "awaiting call")] {
+            let mut hd = HighFpsCacheEntry {
+                active: true,
+                interval_ms: 100,
+                session_kind: kind.to_string(),
+                remaining_secs: 120,
+            };
+            assert_eq!(
+                hd_stop_menu_label(&hd),
+                format!("Stop HD recording (~10 fps, 2m {reason})")
+            );
+
+            hd.remaining_secs = 60;
+            assert_eq!(
+                hd_stop_menu_label(&hd),
+                format!("Stop HD recording (~10 fps, 1m {reason})")
+            );
+        }
     }
 
     /// Business Max and Ultra were absent from `plan_display_name`, so a
