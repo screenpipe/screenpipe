@@ -36,9 +36,15 @@ export type SearchMoment = {
   title: string;
   excerpt: string;
 } & (
-  | { kind: "screen"; frameId: number }
+  | { kind: "screen"; frameId: number; url?: string }
   | { kind: "audio"; filePath: string; start: number; end?: number }
 );
+
+export type MomentSearchState = {
+  phase: "finding" | "ranking" | "ranked" | "related" | "fallback" | "error";
+  moments: SearchMoment[];
+  partial?: boolean;
+};
 
 export interface MomentSearchScope {
   screenOnly: boolean;
@@ -77,7 +83,7 @@ function momentFromRow(row: SearchRow, scope: MomentSearchScope): SearchMoment |
     const { frame_id, timestamp, text, app_name, window_name, browser_url } = row.content;
     if (!Number.isSafeInteger(frame_id) || frame_id < 1 || !text?.trim()) return;
     if ((scope.app && scope.app !== app_name) || (scope.domain && !matchesDomain(browser_url, scope.domain))) return;
-    return { id: `screen-${frame_id}`, kind: "screen", frameId: frame_id, timestamp,
+    return { id: `screen-${frame_id}`, kind: "screen", frameId: frame_id, timestamp, url: browser_url,
       source: app_name || "Screen", title: window_name || app_name || "Screen capture", excerpt: text };
   }
   if (row.type === "Audio" && !scope.screenOnly && !scope.app && !scope.domain) {
