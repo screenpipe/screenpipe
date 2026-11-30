@@ -157,7 +157,7 @@ describe("meeting join notification delivery", () => {
   const meeting = {
     ...payload, type: "meeting", title: "meeting starting in 1 min",
     actions: [
-      { type: "meeting_join", id: "join", label: "join and take notes", url: "https://meet.google.com/example", primary: true },
+      { type: "meeting_join", id: "join", label: "join and take notes", url: "https://meet.google.com/abc-defg-hij?authuser=work%40example.test", primary: true },
       { type: "api", id: "hd", label: "+ HD", url: "/capture/hd/start", method: "POST", body: { boundTo: "prewarm_pending" } },
     ],
   };

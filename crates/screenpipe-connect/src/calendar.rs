@@ -48,6 +48,7 @@ pub struct CalendarEvent {
     pub attendees: Vec<String>,
     pub location: Option<String>,
     pub meeting_url: Option<String>,
+    pub current_participant_email: Option<String>,
     pub calendar_name: String,
     pub is_all_day: bool,
 }
@@ -224,6 +225,20 @@ impl ScreenpipeCalendar {
                     .or_else(|| extract_meeting_url(event.location.as_deref()))
                     .or_else(|| extract_meeting_url(event.notes.as_deref()));
 
+                let current_participant_email = event
+                    .attendees
+                    .iter()
+                    .chain(event.organizer.iter())
+                    .filter(|participant| participant.is_current_user)
+                    .filter_map(|participant| participant.URL.as_deref())
+                    .filter_map(|url| url.strip_prefix("mailto:"))
+                    .find_map(|address| {
+                        percent_encoding::percent_decode_str(address)
+                            .decode_utf8()
+                            .ok()
+                            .map(|email| email.into_owned())
+                    });
+
                 CalendarEvent {
                     id: event.identifier,
                     title: event.title,
@@ -234,6 +249,7 @@ impl ScreenpipeCalendar {
                     attendees: event.attendees.into_iter().filter_map(|a| a.name).collect(),
                     location: event.location,
                     meeting_url,
+                    current_participant_email,
                     calendar_name: event.calendar_title.unwrap_or_default(),
                     is_all_day: event.all_day,
                 }
