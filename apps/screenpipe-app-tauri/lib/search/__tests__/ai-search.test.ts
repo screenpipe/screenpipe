@@ -1,0 +1,148 @@
+// screenpipe — AI that knows everything you've seen, said, or heard
+// https://screenpipe.com
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { findSearchMoments, momentSearchTerms, searchWithScreenpipeAuto } from "../ai-search";
+
+const { localFetch, runAgent } = vi.hoisted(() => ({ localFetch: vi.fn(), runAgent: vi.fn() }));
+vi.mock("@/lib/api", () => ({ localFetch }));
+vi.mock("@/lib/workflows/agent-runner", () => ({ runWorkflowAgent: runAgent }));
+
+const timestamp = "2026-11-30T18:42:00.000Z";
+const scope = { screenOnly: false, app: null, domain: null, date: null };
+const screen = { type: "OCR", content: {
+  frame_id: 42, timestamp, text: "Export moved to the toolbar.", app_name: "Linear",
+  window_name: "Design review", browser_url: "https://linear.app/screenpipe",
+} };
+const audio = { type: "Audio", content: {
+  chunk_id: 15, timestamp, transcription: "Place Export next to Filters.", file_path: "/local/only.mp4",
+  device_name: "System audio", start_time: 2, end_time: 4,
+} };
+const signal = () => new AbortController().signal;
+
+describe("desktop moment search", () => {
+  beforeEach(() => { localFetch.mockReset(); runAgent.mockReset(); });
+
+  it("extracts a bounded set of terms, including Unicode", () => {
+    expect(momentSearchTerms("Where did we put the Export export button?")).toEqual(["put", "export", "button"]);
+    expect(momentSearchTerms("请找导出按钮")).toEqual(["请找导出按钮"]);
+    expect(momentSearchTerms("?!")).toEqual([]);
+  });
+
+  it("collects and deduplicates exact frame IDs and uses the audio segment timestamp", async () => {
+    localFetch.mockImplementation(async (url: string) => {
+      const params = new URL(url, "http://localhost").searchParams;
+      return Response.json({ data: params.get("content_type") === "ocr" ? [screen] : [
+        audio, { ...audio, content: { ...audio.content, chunk_id: -16, source: "live", file_path: "live://meeting/1/transcript/16", start_time: 6, end_time: 7 } },
+      ] });
+    });
+    const result = await findSearchMoments("export button", scope, signal());
+    expect(result.moments.map(({ id, timestamp }) => [id, timestamp])).toEqual([
+      ["screen-42", timestamp], ["audio-15-2", "2026-11-30T18:42:02.000Z"], ["audio--16-6", timestamp],
+    ]);
+    expect(localFetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("carries filters and keeps audio outside app-filtered searches", async () => {
+    localFetch.mockResolvedValue(Response.json({ data: [screen, audio, {
+      ...screen, content: { ...screen.content, frame_id: 43, browser_url: "https://linear.app.example/" },
+    }] }));
+    const result = await findSearchMoments("export", { ...scope, app: "Linear", domain: "linear.app", date: "2026-11-30" }, signal());
+    expect(result.moments.map(({ id }) => id)).toEqual(["screen-42"]);
+    expect(localFetch).toHaveBeenCalledWith(expect.stringContaining("content_type=ocr"), expect.anything());
+    expect(localFetch).toHaveBeenCalledWith(expect.stringContaining("app_name=Linear"), expect.anything());
+    expect(localFetch).toHaveBeenCalledWith(expect.stringContaining("start_time="), expect.anything());
+  });
+
+  it("keeps successful results when one source is unavailable", async () => {
+    localFetch.mockResolvedValueOnce(Response.json({ data: [screen] })).mockRejectedValueOnce(new Error("offline"));
+    const result = await findSearchMoments("export", scope, signal());
+    expect(result.partial).toBe(true);
+    expect(result.moments.map(({ id }) => id)).toEqual(["screen-42"]);
+  });
+
+  const toolResult = (hits: unknown[], options: { toolName?: string; isError?: boolean } = {}) => ({
+    type: "tool_execution_end", toolName: "search_captures",
+    result: { details: { hits, searched: true } }, ...options,
+  });
+
+  it("uses Auto and opens only references from its capture search tool", async () => {
+    runAgent.mockImplementation(async ({ onEvent }) => {
+      onEvent(toolResult([{ ref: "other-tool", row: screen }], { toolName: "read" }));
+      onEvent(toolResult([{ ref: "errored", row: screen }], { isError: true }));
+      onEvent(toolResult([{ ref: "1", row: screen }, { ref: "2", row: audio }]));
+      return '{"refs":["other-tool","errored","2","2","missing","1"]}';
+    });
+    const onHits = vi.fn();
+    const result = await searchWithScreenpipeAuto("Where did we settle on export?", scope, signal(), onHits);
+    expect(result.phase).toBe("complete");
+    expect(result.moments.map(moment => moment.id)).toEqual(["audio-15-2", "screen-42"]);
+    expect(onHits).toHaveBeenCalledTimes(1);
+    const launch = runAgent.mock.calls[0][0];
+    expect(launch).toMatchObject({
+      name: "search", config: { provider: "screenpipe-cloud", model: "auto", allowedTools: ["search_captures"] },
+    });
+    expect(JSON.parse(launch.prompt)).toMatchObject({
+      query: "Where did we settle on export?",
+      scope: { screenOnly: false, app: null, domain: null, start: null, end: null },
+    });
+    expect(localFetch).not.toHaveBeenCalled();
+  });
+
+  it("passes bounded filters to Pi and discards out-of-scope hits", async () => {
+    runAgent.mockImplementation(async ({ onEvent }) => {
+      onEvent(toolResult([{ ref: "1", row: screen }, { ref: "2", row: audio }]));
+      return '{"refs":["1","2"]}';
+    });
+    const scoped = { ...scope, app: "Linear", domain: "linear.app", date: "2026-11-30" };
+    const result = await searchWithScreenpipeAuto("export", scoped, signal(), vi.fn());
+    expect(result.moments.map(moment => moment.id)).toEqual(["screen-42"]);
+    expect(JSON.parse(runAgent.mock.calls[0][0].prompt).scope).toEqual({
+      app: "Linear", domain: "linear.app", screenOnly: false,
+      start: new Date("2026-11-30T00:00:00").toISOString(),
+      end: new Date("2026-11-30T23:59:59.999").toISOString(),
+    });
+  });
+
+  it.each(["credits_exhausted", "offline", "sign in"])("uses related matches when Auto fails (%s)", async error => {
+    runAgent.mockRejectedValue(new Error(error));
+    localFetch.mockResolvedValueOnce(Response.json({ data: [screen] })).mockResolvedValueOnce(Response.json({ data: [audio] }));
+    const result = await searchWithScreenpipeAuto("export", scope, signal(), vi.fn());
+    expect(result).toMatchObject({ phase: "fallback", quotaReached: error === "credits_exhausted" });
+    expect(result.moments.map(moment => moment.id)).toEqual(["screen-42", "audio-15-2"]);
+  });
+
+  it.each(['{"refs":["invented"]}', "plain answer"])("keeps verified hits after a bad answer (%s)", async output => {
+    runAgent.mockImplementation(async ({ onEvent }) => {
+      onEvent(toolResult([{ ref: "1", row: screen }]));
+      return output;
+    });
+    const result = await searchWithScreenpipeAuto("export", scope, signal(), vi.fn());
+    expect(result.phase).toBe("fallback");
+    expect(result.moments.map(moment => moment.id)).toEqual(["screen-42"]);
+    expect(localFetch).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes verified no-results from replies without a search", async () => {
+    runAgent.mockImplementationOnce(async ({ onEvent }) => {
+      onEvent(toolResult([]));
+      return '{"refs":[]}';
+    }).mockResolvedValueOnce('{"refs":[]}');
+    await expect(searchWithScreenpipeAuto("export", scope, signal(), vi.fn())).resolves.toEqual({ phase: "complete", moments: [] });
+    localFetch.mockResolvedValueOnce(Response.json({ data: [screen] })).mockResolvedValueOnce(Response.json({ data: [] }));
+    await expect(searchWithScreenpipeAuto("export", scope, signal(), vi.fn())).resolves.toMatchObject({ phase: "fallback" });
+  });
+
+  it("drops late tool events and skips fallback when cancelled", async () => {
+    const controller = new AbortController();
+    const onHits = vi.fn();
+    runAgent.mockImplementation(async ({ onEvent }) => {
+      controller.abort(new Error("cancelled"));
+      onEvent(toolResult([{ ref: "1", row: screen }]));
+      return '{"refs":["1"]}';
+    });
+    await expect(searchWithScreenpipeAuto("export", scope, controller.signal, onHits)).rejects.toThrow("cancelled");
+    expect(onHits).not.toHaveBeenCalled();
+    expect(localFetch).not.toHaveBeenCalled();
+  });
+});
