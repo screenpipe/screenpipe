@@ -955,13 +955,13 @@ mod tests {
             );
         }
 
-        // Guard query plan: outer scan must use idx_audio_transcriptions_speaker_id_timestamp
-        // and never do a full SCAN of audio_chunks.
+        // Guard query plan: outer scan must naturally use idx_audio_transcriptions_speaker_id_timestamp
+        // (without `INDEXED BY`, which fails on hybrid/privacy views) and never full-scan audio_chunks.
         let plan_rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
             "EXPLAIN QUERY PLAN \
              WITH recent_rows AS ( \
                  SELECT at.audio_chunk_id, at.timestamp \
-                 FROM audio_transcriptions at INDEXED BY idx_audio_transcriptions_speaker_id_timestamp \
+                 FROM audio_transcriptions at \
                  WHERE at.speaker_id IS NULL AND at.timestamp >= ?1 \
                  ORDER BY at.timestamp DESC LIMIT 400 \
              ), candidate_chunks AS ( \
@@ -988,6 +988,50 @@ mod tests {
             !plan_text.contains("SCAN ac") && !plan_text.contains("SCAN audio_chunks"),
             "must never full-scan audio_chunks:\n{plan_text}"
         );
+    }
+
+    #[tokio::test]
+    async fn test_speaker_backfill_queries_succeed_on_hybrid_storage() {
+        let root = tempfile::tempdir().unwrap();
+        let db = DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let since = now - Duration::hours(1);
+
+        let chunk_id = db
+            .insert_audio_chunk("/tmp/hybrid_backfill_test.mp4", Some(now))
+            .await
+            .unwrap();
+        db.insert_audio_transcription(
+            chunk_id,
+            "hybrid storage speaker backfill regression check",
+            0,
+            "Deepgram",
+            &test_device(),
+            None,
+            Some(0.0),
+            Some(2.5),
+            Some(now),
+        )
+        .await
+        .unwrap();
+
+        // Must succeed on hybrid storage where `audio_transcriptions` is backed by a
+        // logical view (previously failed with `no such index: idx_audio_transcriptions_speaker_id_timestamp`).
+        let rows = db
+            .get_recent_transcriptions_without_speaker(since, 10)
+            .await
+            .expect("get_recent_transcriptions_without_speaker must work on hybrid storage");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, chunk_id);
+
+        // Also verify `backfill_meeting_segment_speakers` succeeds on hybrid storage.
+        let updated = db
+            .backfill_meeting_segment_speakers(since, 15.0)
+            .await
+            .expect("backfill_meeting_segment_speakers must work on hybrid storage");
+        assert_eq!(updated, 0);
     }
 
     #[tokio::test]

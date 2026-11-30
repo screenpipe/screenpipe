@@ -269,11 +269,16 @@ impl DatabaseManager {
         // or filtered-out chunks still leave enough unique eligible chunks to
         // fill `limit` without scanning the full 24h table.
         let scan_limit = (bounded_limit * 40).min(4_000);
+        // Do not force `INDEXED BY` on `audio_transcriptions`: hybrid-storage
+        // and privacy-release connections shadow it with a logical/temp view,
+        // and SQLite rejects `INDEXED BY` on views with `no such index`.
+        // SQLite naturally selects `idx_audio_transcriptions_speaker_id_timestamp`
+        // for `WHERE speaker_id IS NULL AND timestamp >= ? ORDER BY timestamp DESC`.
         let rows = sqlx::query_as::<_, UntranscribedChunk>(
             r#"
             WITH recent_rows AS (
                 SELECT at.audio_chunk_id, at.timestamp
-                FROM audio_transcriptions at INDEXED BY idx_audio_transcriptions_speaker_id_timestamp
+                FROM audio_transcriptions at
                 WHERE at.speaker_id IS NULL
                   AND at.timestamp >= ?1
                 ORDER BY at.timestamp DESC

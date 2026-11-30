@@ -43,11 +43,15 @@ vi.mock("@/lib/onboarding-diagnostics", () => ({
   captureSetupEvent: mocks.captureSetupEvent,
 }));
 
-import { SetupAiTools } from "./setup-ai-tools";
+import {
+  SetupAiTools,
+  _resetOnboardingAiToolsShownTrackingForTests,
+} from "./setup-ai-tools";
 
 describe("SetupAiTools", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    _resetOnboardingAiToolsShownTrackingForTests();
     mocks.copyTextToClipboard.mockResolvedValue({ status: "ok", data: null });
     mocks.openUrl.mockResolvedValue(undefined);
   });
@@ -97,5 +101,26 @@ describe("SetupAiTools", () => {
 
     fireEvent.click(screen.getByTestId("ai-tool-connect-claude"));
     expect(await screen.findByTestId("ai-tool-connected-claude")).toBeInTheDocument();
+  });
+
+  it("emits onboarding_ai_tools_shown only once across remounts in the same session", async () => {
+    mocks.detectAiTools.mockResolvedValue(["claude", "codex"]);
+    mocks.isToolConfigHealthy.mockResolvedValue(true);
+
+    const first = render(<SetupAiTools disabled={false} />);
+    expect(await screen.findByTestId("ai-tool-connected-claude")).toBeInTheDocument();
+    first.unmount();
+
+    render(<SetupAiTools disabled={false} />);
+    expect(await screen.findByTestId("ai-tool-connected-codex")).toBeInTheDocument();
+
+    const shownCalls = mocks.captureSetupEvent.mock.calls.filter(
+      ([event]) => event === "onboarding_ai_tools_shown",
+    );
+    expect(shownCalls).toHaveLength(1);
+    expect(shownCalls[0][1]).toEqual({
+      detected_tools: ["claude", "codex"],
+      connected_tools: ["claude", "codex"],
+    });
   });
 });
