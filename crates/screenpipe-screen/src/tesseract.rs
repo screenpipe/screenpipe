@@ -278,6 +278,34 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    #[test]
+    fn confidence_excludes_layout_rows() {
+        let row = |level, conf, text: &str| rusty_tesseract::Data {
+            level,
+            page_num: 1,
+            block_num: 1,
+            par_num: 1,
+            line_num: 1,
+            word_num: if level == 5 { 1 } else { 0 },
+            left: 0,
+            top: 0,
+            width: 10,
+            height: 10,
+            conf,
+            text: text.into(),
+        };
+        let output = DataOutput {
+            output: String::new(),
+            data: vec![
+                row(1, -1.0, ""),
+                row(4, -1.0, ""),
+                row(5, 80.0, "hello"),
+                row(5, 100.0, "world"),
+            ],
+        };
+        assert_eq!(calculate_overall_confidence(&output), 90.0);
+    }
+
     fn touch(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"x").unwrap();
