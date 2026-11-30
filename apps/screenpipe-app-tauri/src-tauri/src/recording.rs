@@ -429,6 +429,34 @@ fn capture_intended_now(wants_recording: &AtomicBool) -> bool {
     wants_recording.load(Ordering::SeqCst)
 }
 
+/// The verified cloud-processing grant enables the ledger, regardless of
+/// installer identity. Hold the slot while checking intent and starting capture.
+pub(crate) async fn start_raw_capture_before_database(
+    app: &tauri::AppHandle,
+    config: &RecordingConfig,
+    capture: &Mutex<Option<CaptureSession>>,
+    wants_recording: &AtomicBool,
+) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    let mut slot = capture.lock().await;
+    if !screenpipe_core::raw_capture_ledger::is_enabled()
+        || !capture_intended_now(wants_recording)
+        || slot.is_some()
+    {
+        return None;
+    }
+    match CaptureSession::start_without_database(app, config).await {
+        Ok(mut session) => {
+            let shutdown = session.hold_runtime_until_stopped();
+            install_capture_session(&mut slot, session);
+            Some(shutdown)
+        }
+        Err(error) => {
+            warn!(%error, "could not start capture before SQLite");
+            None
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Device listing (unchanged)
 // ---------------------------------------------------------------------------
@@ -1784,23 +1812,13 @@ async fn spawn_screenpipe_after_migration(
 
             server_runtime.block_on(async move {
                 let (runtime_lifetime, runtime_finished) = tokio::sync::oneshot::channel();
-                // Enterprise source capture precedes the derived database. It
-                // uses the normal recording intent and native permissions.
-                let mut early_shutdown = None;
-                if crate::app_mode::is_enterprise_package()
-                    && crate::app_mode::is_managed(&app_for_capture)
-                {
-                    let mut slot = capture_arc.lock().await;
-                    if capture_intended_now(&wants_recording) && slot.is_none() {
-                        match CaptureSession::start_without_database(&app_for_capture, &recording_config).await {
-                            Ok(mut capture) => {
-                                early_shutdown = Some(capture.hold_runtime_until_stopped());
-                                install_capture_session(&mut slot, capture);
-                            }
-                            Err(error) => warn!(%error, "could not start capture before SQLite"),
-                        }
-                    }
-                }
+                let early_shutdown = start_raw_capture_before_database(
+                    &app_for_capture,
+                    &recording_config,
+                    &capture_arc,
+                    &wants_recording,
+                )
+                .await;
 
                 // The history reserve does not apply to the raw spool. Do not
                 // open or reattach history while an authorized raw session is running below it.
