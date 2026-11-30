@@ -4,7 +4,7 @@
 "use client";
 
 import { useEffect, useState, useRef, useCallback, useMemo, useLayoutEffect } from "react";
-import { Search, X, Loader2, Clock, MessageSquare, User, ArrowLeft, Mic, Volume2, Hash, Tag, Monitor, Keyboard, ClipboardCopy, AppWindow } from "lucide-react";
+import { Search, X, Loader2, Clock, MessageSquare, User, ArrowLeft, Mic, Volume2, Hash, Tag, Monitor, Keyboard, ClipboardCopy, AppWindow, Sparkles } from "lucide-react";
 import {
   useKeywordSearchStore,
   SearchMatch,
@@ -13,6 +13,10 @@ import {
   type SearchAnalyticsSurface,
 } from "@/lib/hooks/use-keyword-search-store";
 import { buildResultTimeRanges } from "@/lib/search/result-facets";
+import { findSearchMoments, localSearchModelEndpoint, momentSearchTerms, rankSearchMoments, type SearchMoment } from "@/lib/search/ai-search";
+import { useOptionalSettings } from "@/lib/hooks/use-settings";
+import { SearchMoments, type MomentSearchState } from "./search-moments";
+
 import {
   APP_ENTITY_SQL,
   filterAppEntities,
@@ -599,6 +603,21 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
       : "modal";
   const { isMac } = usePlatform();
   const [query, setQuery] = useState("");
+  const aiPresets = useOptionalSettings()?.settings.aiPresets;
+  const [momentSearch, setMomentSearch] = useState<MomentSearchState | null>(null);
+  const [selectedMomentId, setSelectedMomentId] = useState<string>();
+  const momentRequest = useRef<AbortController | null>(null);
+  const cancelMomentSearch = useCallback(() => {
+    momentRequest.current?.abort();
+    momentRequest.current = null;
+    setMomentSearch(null);
+    setSelectedMomentId(undefined);
+  }, []);
+  useEffect(() => {
+    if (!isOpen) cancelMomentSearch();
+    return () => momentRequest.current?.abort();
+  }, [isOpen, cancelMomentSearch]);
+
   // Index into `navItems` — the single selection shared by every section
   const [navIndex, setNavIndex] = useState(0);
   // Exact Search thumbnails prove that a card can display its own frame rather
@@ -773,6 +792,41 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   // day headings in the Screen scope group what is already loaded and do not
   // replace it.
   const [timeFilter, setTimeFilter] = useState<string | null>(null);
+  const canSearchMoments = standalone && !isTagSearch && !isEntitySearch && !selectedSpeaker
+    && !selectedApp && (contentFilter === "all" || contentFilter === "screen")
+    && momentSearchTerms(query).length > 0;
+  const selectedMoment = momentSearch?.moments.find(moment => moment.id === selectedMomentId) ?? momentSearch?.moments[0];
+  const startMomentSearch = useCallback(async () => {
+    if (!canSearchMoments || momentRequest.current) return;
+    const controller = new AbortController();
+    momentRequest.current = controller;
+    setSelectedMomentId(undefined);
+    setMomentSearch({ phase: "finding", moments: [] });
+    const model = aiPresets?.find(p => p.provider === "native-ollama" && p.defaultPreset && localSearchModelEndpoint(p))
+      ?? aiPresets?.find(p => p.provider === "native-ollama" && localSearchModelEndpoint(p));
+    const scope = { screenOnly: contentFilter === "screen", app: appFilter, domain: domainFilter, date: timeFilter };
+    try {
+      const { moments, partial } = await findSearchMoments(query, scope, controller.signal);
+      if (controller.signal.aborted) return;
+      const first = moments.slice(0, 6);
+      if (!model || !moments.length) {
+        setMomentSearch({ phase: "related", moments: first, partial });
+        return;
+      }
+      setMomentSearch({ phase: "ranking", moments: first, partial });
+      try {
+        const ranked = await rankSearchMoments(query, moments, model, controller.signal);
+        if (!controller.signal.aborted) setMomentSearch({ phase: "ranked", moments: ranked, partial });
+      } catch {
+        if (!controller.signal.aborted) setMomentSearch({ phase: "fallback", moments: first, partial });
+      }
+    } catch {
+      if (!controller.signal.aborted) setMomentSearch({ phase: "error", moments: [] });
+    } finally {
+      if (momentRequest.current === controller) momentRequest.current = null;
+    }
+  }, [aiPresets, appFilter, canSearchMoments, contentFilter, domainFilter, query, timeFilter]);
+
   const [speakerTimeFilter, setSpeakerTimeFilter] = useState<string | null>(null);
 
   // Pagination
@@ -1978,12 +2032,50 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     );
   }, [navigateToResult, queryTokens, setHighlight, query, setCurrentResultIndex, trackSearchResultSelected]);
 
+  const backToKeywordSearch = useCallback(() => {
+    cancelMomentSearch();
+    gridNavModeRef.current = false;
+    focusInput();
+  }, [cancelMomentSearch, focusInput]);
+  const openMoment = useCallback((moment: SearchMoment) => {
+    void navigateToResult(moment.timestamp, moment.kind === "screen" ? moment.frameId : undefined);
+  }, [navigateToResult]);
+
   // Keyboard navigation — uses refs for data arrays to avoid re-mounting when results change
   useEffect(() => {
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const inputFocused = document.activeElement === inputElRef.current;
+      const commandEnter = e.key === "Enter" && (e.metaKey || e.ctrlKey);
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (standalone && (e.isComposing || (e.key === "Enter" && target?.closest("[data-find-moments]")))) return;
+      if (momentSearch) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          backToKeywordSearch();
+        } else if (inputFocused || target?.getAttribute("role") === "option") {
+          if (commandEnter) {
+            e.preventDefault();
+            void startMomentSearch();
+          } else if (e.key === "Enter" && selectedMoment) {
+            e.preventDefault();
+            openMoment(selectedMoment);
+          } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            const index = momentSearch.moments.findIndex(moment => moment.id === selectedMoment?.id);
+            const next = Math.max(0, Math.min(momentSearch.moments.length - 1, index + (e.key === "ArrowDown" ? 1 : -1)));
+            setSelectedMomentId(momentSearch.moments[next]?.id);
+          }
+        }
+        return;
+      }
+      if (commandEnter && canSearchMoments && inputFocused && !gridNavModeRef.current) {
+        e.preventDefault();
+        void startMomentSearch();
+        return;
+      }
+
 
       // Speaker drill-down mode
       if (selectedSpeaker) {
@@ -2135,7 +2227,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
       window.removeEventListener("keydown", handleKeyDown);
       document.removeEventListener("keydown", captureEscape, true);
     };
-  }, [isOpen, selectedSpeaker, selectedApp, handleBackFromApp, onClose, navigateToResult, handleSelectResult, handleSendToAI, handleBackFromSpeaker, handleOpenChatResult, trackSearchResultSelected, embedded, frameColumns]);
+  }, [isOpen, selectedSpeaker, selectedApp, handleBackFromApp, onClose, navigateToResult, handleSelectResult, handleSendToAI, handleBackFromSpeaker, handleOpenChatResult, trackSearchResultSelected, embedded, frameColumns, standalone, momentSearch, selectedMoment, startMomentSearch, backToKeywordSearch, openMoment, canSearchMoments]);
 
   // Scroll selected row into view (only on arrow-key navigation, not on new page load)
   const prevNavIndex = useRef(navIndex);
@@ -2397,7 +2489,8 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
               aria-pressed={isActive}
               onClick={() => { setContentFilter(key); setNavIndex(0); }}
               className={cn(
-                "inline-flex h-7 min-w-[58px] items-center justify-center gap-1.5 rounded-md px-2.5 text-xs capitalize transition-colors",
+                "inline-flex h-7 items-center justify-center gap-1.5 rounded-md text-xs capitalize transition-colors",
+                canSearchMoments ? "min-w-[43px] px-2" : "min-w-[58px] px-2.5",
                 isActive
                   ? "bg-background text-foreground shadow-sm"
                   : "text-muted-foreground hover:text-foreground",
@@ -3478,6 +3571,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
         <div className={cn(
           "flex items-center gap-3 px-5 border-b border-border/50",
           standalone ? "py-3.5" : "py-3 px-4",
+          canSearchMoments && !momentSearch && "gap-2 px-4",
         )}
         data-tauri-drag-region={standalone ? true : undefined}
         >
@@ -3490,6 +3584,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             type="text"
             value={query}
             onChange={(e) => {
+              if (momentSearch) cancelMomentSearch();
               setQuery(e.target.value);
               setSearchEpoch((epoch) => epoch + 1);
               if (selectedSpeaker) {
@@ -3500,17 +3595,23 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
                 setHasMoreTranscriptions(true);
               }
             }}
+            onPointerDown={() => { gridNavModeRef.current = false; }}
+            role={selectedMoment ? "combobox" : undefined}
+            aria-expanded={selectedMoment ? true : undefined}
+            aria-controls={selectedMoment ? "search-moment-listbox" : undefined}
+            aria-activedescendant={selectedMoment ? `search-moment-${selectedMoment.id}` : undefined}
             placeholder={ui("Search memory & chats... (# tags, @ apps & people)")}
             className={cn(
               "min-w-[120px] flex-1 bg-transparent text-foreground placeholder:text-muted-foreground/60 outline-none",
-              standalone ? "text-base" : "text-sm",
+              standalone && (!canSearchMoments || momentSearch) ? "text-base" : "text-sm",
             )}
             {...searchInputBehaviorProps}
           />
-          {(isSearching || isSearchingTags) && <Loader2 className="w-4 h-4 text-muted-foreground animate-spin" />}
+          {!momentSearch && (isSearching || isSearchingTags) && <Loader2 className="w-4 h-4 text-muted-foreground animate-spin" />}
           {query && (
             <button
               onClick={() => {
+                cancelMomentSearch();
                 setQuery("");
                 setSearchEpoch((epoch) => epoch + 1);
               }}
@@ -3519,11 +3620,15 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
               <X className="w-4 h-4 text-muted-foreground" />
             </button>
           )}
-          {renderScopeSwitcher()}
+          {!momentSearch && renderScopeSwitcher()}
         </div>
 
         {/* Results area — also hosts the empty state (recent chats + suggestions) */}
-        <div
+        {momentSearch ? (
+          <SearchMoments state={momentSearch} selected={selectedMoment} onSelect={setSelectedMomentId}
+            scope={[contentFilter === "screen" ? ui("Screen") : null, appFilter, domainFilter, timeFilter].filter((item): item is string => Boolean(item))}
+            onBack={backToKeywordSearch} onOpen={openMoment}/>
+        ) : <div
           key={contentFilter}
           ref={gridRef}
           data-testid="search-results"
@@ -3547,7 +3652,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
           onScroll={handleScroll}
         >
           {renderResults()}
-        </div>
+        </div>}
 
         {/* Footer — compact keyboard hints */}
         <div className={cn(
@@ -3555,9 +3660,18 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
           standalone ? "bg-muted/20" : "bg-muted/30 py-2",
         )}>
           <div className="flex items-center gap-4">
-            {renderFooterHints()}
+            {momentSearch ? selectedMoment && <><span>↑↓ {ui("navigate")}</span><span>↵ {ui("go to timeline")}</span></>
+              : canSearchMoments && !activeNavItem ? <span>{ui("Keyword search")}</span> : renderFooterHints()}
           </div>
-          <span>Esc close</span>
+          <div className="flex shrink-0 items-center gap-3">
+            {canSearchMoments && !momentSearch && (
+              <button type="button" data-find-moments onClick={() => void startMomentSearch()}
+                className="inline-flex items-center gap-1.5 rounded border border-border px-2 py-1.5 text-foreground hover:bg-muted">
+                <Sparkles size={12}/>{ui("Find with AI")} <kbd className="rounded bg-muted px-1">{isMac ? "⌘↵" : "Ctrl+↵"}</kbd>
+              </button>
+            )}
+            <span>Esc {momentSearch ? ui("back") : ui("close")}</span>
+          </div>
         </div>
       </div>
     );
