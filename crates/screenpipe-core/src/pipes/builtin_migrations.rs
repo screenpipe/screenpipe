@@ -791,6 +791,8 @@ fn migrate_staged_workflow_prompt(name: &str, original: &str) -> Option<String> 
             "a769acb2f48eb6c3",
             "3fd301c337d95126",
             "75da536f6510aa25",
+            // v2.7.61 shipped maintain prompt (intermediate timing-enrichment copy)
+            "152823de2f0041cc",
         ],
         "workflow-discovery" => &["9e7b057416c5e119", "57b754f5d27ad27d", "3cb46a10a341de9b"],
         "workflow-activity" => &[
@@ -1023,6 +1025,25 @@ mod tests {
             )
             .is_none());
         }
+
+        // Regression: v2.7.61 shipped workflow-maintain body (hash 152823de2f0041cc)
+        // must migrate off `every 5m` polling while preserving `enabled: true`.
+        let v2_7_61_maintain = include_str!(
+            "../../assets/pipes/legacy-workflow-prompts/before-detail-enrichment-workflow-maintain.md"
+        )
+        .replace("enabled: false", "enabled: true")
+        .replace(
+            "Missing time per run is maintenance work, even when the wording is accurate. Use the index's timing coverage and source dates to select a promising unmeasured workflow, read it in full, and investigate its original recorded interval. Do not finish solely because the latest cycle contains no new occurrence; earlier sources inside historyStart remain available for timing research.",
+            "Missing time per run is also an evidence gap worth investigating, even when the wording is accurate.",
+        );
+        let migrated_maintain =
+            super::migrate_builtin_pipe_text("workflow-maintain", &v2_7_61_maintain)
+                .expect("v2.7.61 workflow-maintain prompt must migrate off every 5m");
+        assert!(migrated_maintain.contains("schedule: manual"));
+        assert!(migrated_maintain.contains("enabled: true"));
+        assert!(
+            super::migrate_builtin_pipe_text("workflow-maintain", &migrated_maintain).is_none()
+        );
     }
     #[test]
     fn all_staged_workflow_prompts_upgrade_without_changing_user_configuration() {

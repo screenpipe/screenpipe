@@ -107,6 +107,13 @@ function ToolBrandIcon({ id }: { id: ConnectAllToolId }) {
   }
 }
 
+let onboardingAiToolsShownTracked = false;
+
+/** @internal Reset module-level impression dedup state between unit tests. */
+export function _resetOnboardingAiToolsShownTrackingForTests() {
+  onboardingAiToolsShownTracked = false;
+}
+
 export function SetupAiTools({
   disabled,
   onBusyChange,
@@ -155,10 +162,13 @@ export function SetupAiTools({
         );
         if (cancelled) return;
         setTools(checked);
-        captureSetupEvent("onboarding_ai_tools_shown", {
-          detected_tools: checked.map((t) => t.id),
-          connected_tools: checked.filter((t) => t.connected).map((t) => t.id),
-        });
+        if (!onboardingAiToolsShownTracked) {
+          onboardingAiToolsShownTracked = true;
+          captureSetupEvent("onboarding_ai_tools_shown", {
+            detected_tools: checked.map((t) => t.id),
+            connected_tools: checked.filter((t) => t.connected).map((t) => t.id),
+          });
+        }
       } catch {
         // Optional discovery must never block onboarding completion.
       }
