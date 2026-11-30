@@ -80,6 +80,7 @@ const TEXT_DELTA_EMIT_BATCH_CHARS: usize = 1_200;
 /// text-delta batching so titles stream visibly token-by-token.
 /// Keep in sync with TypeScript: lib/utils/internal-session.ts → INTERNAL_TITLE_PREFIX
 const TITLE_SESSION_PREFIX: &str = "__title:";
+const AI_SEARCH_SESSION_PREFIX: &str = "__title:search-";
 /// Reserved namespace for temporary side chats. Keep in sync with
 /// `lib/chat/ephemeral-side-conversation.ts`.
 const EPHEMERAL_SIDE_CONVERSATION_PREFIX: &str = "temporary-side-chat-";
@@ -111,7 +112,7 @@ fn is_ephemeral_side_conversation_id(session_id: &str) -> bool {
 }
 
 fn apply_pi_session_persistence(command: &mut Command, session_id: &str) {
-    if is_ephemeral_side_conversation_id(session_id) {
+    if is_ephemeral_side_conversation_id(session_id) || session_id.starts_with(AI_SEARCH_SESSION_PREFIX) {
         command.arg("--no-session");
     }
 }
@@ -298,6 +299,21 @@ fn managed_pi_extension_paths(project_dir: &str) -> Vec<PathBuf> {
         .map(|name| extension_dir.join(name))
         .filter(|path| path.exists())
         .collect()
+}
+
+fn ai_search_extension_path(project_dir: &str) -> PathBuf {
+    Path::new(project_dir).join("search-captures.ts")
+}
+
+fn apply_ai_search_resources(command: &mut Command, project_dir: &str) {
+    command.args([
+        "--no-extensions",
+        "--no-skills",
+        "--no-context-files",
+        "--no-prompt-templates",
+        "--extension",
+    ]);
+    command.arg(ai_search_extension_path(project_dir));
 }
 
 fn apply_pi_extension_safe_mode(command: &mut Command, project_dir: &str) {
@@ -2949,7 +2965,19 @@ pub async fn pi_start_inner(
         .map_err(|e| format!("Failed to create project directory: {}", e))?;
 
     let use_acp = uses_acp_backend(provider_config.as_ref());
+    let ai_search = session_id.starts_with(AI_SEARCH_SESSION_PREFIX);
     ensure_ephemeral_side_chat_backend_supported(session_id, use_acp)?;
+    if ai_search
+        && (use_acp || !provider_config.as_ref().is_some_and(|config| {
+            config.provider == "screenpipe-cloud"
+                && config.model == "auto"
+                && config.allowed_tools.as_deref().is_some_and(|tools| {
+                    tools.len() == 1 && tools[0] == "search_captures"
+                })
+        }))
+    {
+        return Err("AI Search requires Screenpipe Auto and the capture search tool".into());
+    }
 
     if use_acp {
         let acp = provider_config
@@ -2980,9 +3008,12 @@ pub async fn pi_start_inner(
         }
     }
 
-    // Ensure screenpipe skills exist in project
-    ensure_screenpipe_skill(&project_dir)?;
-    let enterprise_team_skill = ensure_enterprise_team_skill(&project_dir)?;
+    let enterprise_team_skill = if ai_search {
+        None
+    } else {
+        ensure_screenpipe_skill(&project_dir)?;
+        ensure_enterprise_team_skill(&project_dir)?
+    };
 
     // The pi-acp ACP agent wraps the SAME @earendil-works/pi-coding-agent we run
     // natively, in the same project dir and PI_CODING_AGENT_DIR — but it drops
@@ -2996,7 +3027,7 @@ pub async fn pi_start_inner(
             .map(|agent| agent.id.as_str())
             == Some("pi-acp");
 
-    if !use_acp || is_pi_acp {
+    if !ai_search && (!use_acp || is_pi_acp) {
         if provider_config.as_ref().and_then(|config| config.allowed_tools.as_ref())
             .is_some_and(|tools| tools.iter().any(|tool| tool == "refine_workflow")) {
             ensure_workflow_feedback_extension(&project_dir)?;
@@ -3019,7 +3050,14 @@ pub async fn pi_start_inner(
     // ACP agents receive Screenpipe via MCP during session/new. Pi-only
     // extensions and packages must not be installed or required there — except
     // pi-acp, which is pi and can't consume the MCP servers.
-    if !use_acp {
+    if ai_search {
+        std::fs::write(
+            ai_search_extension_path(&project_dir),
+            include_str!("../assets/extensions/search-captures.ts"),
+        )
+        .map_err(|error| format!("Failed to install capture search: {error}"))?;
+        ensure_pi_config(user_token.as_deref(), provider_config.as_ref()).await?;
+    } else if !use_acp {
         ensure_shared_pi_extensions(&project_dir)?;
 
         // Install web-search extension only for screenpipe-cloud presets
@@ -3256,7 +3294,9 @@ pub async fn pi_start_inner(
         let mut command = build_command_for_path(&pi_path);
         command.args(["--mode", "rpc"]);
         apply_pi_session_persistence(&mut command, session_id);
-        if coding_workspace.is_some() {
+        if ai_search {
+            apply_ai_search_resources(&mut command, &project_dir);
+        } else if coding_workspace.is_some() {
             // Never trust executable .pi resources from the selected repository.
             // Screenpipe-managed resources live in the separate runtime directory
             // and are loaded explicitly so changing cwd cannot change this trust
@@ -3277,7 +3317,7 @@ pub async fn pi_start_inner(
                 skill_path
             );
         }
-        if extension_safe_mode {
+        if extension_safe_mode && !ai_search {
             warn!(
                 "Starting Pi in extension safe mode for '{}'; third-party extension packages are disabled",
                 project_dir
@@ -3291,7 +3331,7 @@ pub async fn pi_start_inner(
         workspace.revalidate()?;
     }
     cmd.current_dir(&launch_dir);
-    if !use_acp && extension_safe_mode {
+    if !use_acp && extension_safe_mode && !ai_search {
         warn!(
             "Starting Pi in extension safe mode for '{}'; third-party extension packages are disabled",
             project_dir
@@ -6210,6 +6250,20 @@ mod tests {
     fn managed_pi_installs_disable_dependency_lifecycle_scripts() {
         assert!(super::PI_INSTALL_ARGS.contains(&"--ignore-scripts"));
         assert!(super::NPM_INSTALL_ARGS.contains(&"--ignore-scripts"));
+    }
+
+    #[test]
+    fn ai_search_pi_loads_only_its_tool_and_disables_session_history() {
+        let mut command = Command::new("pi");
+        super::apply_pi_session_persistence(&mut command, "__title:search-test");
+        super::apply_ai_search_resources(&mut command, "test-dir");
+        let args = command.get_args().collect::<Vec<_>>();
+        assert_eq!(&args[..6], &[
+            "--no-session", "--no-extensions", "--no-skills", "--no-context-files",
+            "--no-prompt-templates", "--extension",
+        ]);
+        assert_eq!(args[6], super::ai_search_extension_path("test-dir").as_os_str());
+        assert_eq!(args.len(), 7);
     }
 
     #[test]

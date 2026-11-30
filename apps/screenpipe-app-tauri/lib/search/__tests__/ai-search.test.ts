@@ -2,11 +2,11 @@
 // https://screenpipe.com
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { findSearchMoments, localSearchModelEndpoint, momentSearchTerms, rankSearchMoments, type SearchMoment } from "../ai-search";
+import { findSearchMoments, momentSearchTerms, searchWithScreenpipeAuto } from "../ai-search";
 
-const { localFetch, modelFetch } = vi.hoisted(() => ({ localFetch: vi.fn(), modelFetch: vi.fn() }));
+const { localFetch, runAgent } = vi.hoisted(() => ({ localFetch: vi.fn(), runAgent: vi.fn() }));
 vi.mock("@/lib/api", () => ({ localFetch }));
-vi.mock("@/lib/http/tauri-fetch", () => ({ tauriFetchWithDeadline: modelFetch }));
+vi.mock("@/lib/workflows/agent-runner", () => ({ runWorkflowAgent: runAgent }));
 
 const timestamp = "2026-11-30T18:42:00.000Z";
 const scope = { screenOnly: false, app: null, domain: null, date: null };
@@ -21,7 +21,7 @@ const audio = { type: "Audio", content: {
 const signal = () => new AbortController().signal;
 
 describe("desktop moment search", () => {
-  beforeEach(() => { localFetch.mockReset(); modelFetch.mockReset(); });
+  beforeEach(() => { localFetch.mockReset(); runAgent.mockReset(); });
 
   it("extracts a bounded set of terms, including Unicode", () => {
     expect(momentSearchTerms("Where did we put the Export export button?")).toEqual(["put", "export", "button"]);
@@ -61,23 +61,88 @@ describe("desktop moment search", () => {
     expect(result.moments.map(({ id }) => id)).toEqual(["screen-42"]);
   });
 
-  it("keeps excerpts on loopback, limits model input to evidence, and validates ranked IDs", async () => {
-    const preset = { url: "http://127.0.0.1:11434/v1", model: "local-model" };
-    expect(localSearchModelEndpoint(preset)).toBe("http://127.0.0.1:11434/v1/chat/completions");
-    for (const url of ["https://example.com/v1", "http://192.168.1.10/v1", "http://localhost@elsewhere.test/v1"]) {
-      await expect(rankSearchMoments("export", [], { ...preset, url }, signal())).rejects.toThrow();
-    }
-    expect(modelFetch).not.toHaveBeenCalled();
-    const moments: SearchMoment[] = [{ id: "audio-15-2", kind: "audio", filePath: "/local/only.mp4", start: 2,
-      timestamp, source: "Private microphone name", title: "Audio clip", excerpt: "Place Export next to Filters." }];
-    modelFetch.mockResolvedValue(Response.json({ choices: [{ message: {
-      content: JSON.stringify({ ids: ["odd-id", moments[0].id, moments[0].id] }),
-    } }] }));
-    await expect(rankSearchMoments("export", moments, preset, signal())).resolves.toEqual(moments);
-    const [endpoint, init] = modelFetch.mock.calls[0];
-    expect(endpoint).toBe(localSearchModelEndpoint(preset));
-    expect(init.maxRedirections).toBe(0);
-    expect(init.body).not.toContain("/local/only.mp4");
-    expect(init.body).not.toContain("Private microphone name");
+  const toolResult = (hits: unknown[], options: { toolName?: string; isError?: boolean } = {}) => ({
+    type: "tool_execution_end", toolName: "search_captures",
+    result: { details: { hits, searched: true } }, ...options,
+  });
+
+  it("uses Auto and opens only references from its capture search tool", async () => {
+    runAgent.mockImplementation(async ({ onEvent }) => {
+      onEvent(toolResult([{ ref: "other-tool", row: screen }], { toolName: "read" }));
+      onEvent(toolResult([{ ref: "errored", row: screen }], { isError: true }));
+      onEvent(toolResult([{ ref: "1", row: screen }, { ref: "2", row: audio }]));
+      return '{"refs":["other-tool","errored","2","2","missing","1"]}';
+    });
+    const onHits = vi.fn();
+    const result = await searchWithScreenpipeAuto("Where did we settle on export?", scope, signal(), onHits);
+    expect(result.phase).toBe("complete");
+    expect(result.moments.map(moment => moment.id)).toEqual(["audio-15-2", "screen-42"]);
+    expect(onHits).toHaveBeenCalledTimes(1);
+    const launch = runAgent.mock.calls[0][0];
+    expect(launch).toMatchObject({
+      name: "search", config: { provider: "screenpipe-cloud", model: "auto", allowedTools: ["search_captures"] },
+    });
+    expect(JSON.parse(launch.prompt)).toMatchObject({
+      query: "Where did we settle on export?",
+      scope: { screenOnly: false, app: null, domain: null, start: null, end: null },
+    });
+    expect(localFetch).not.toHaveBeenCalled();
+  });
+
+  it("passes bounded filters to Pi and discards out-of-scope hits", async () => {
+    runAgent.mockImplementation(async ({ onEvent }) => {
+      onEvent(toolResult([{ ref: "1", row: screen }, { ref: "2", row: audio }]));
+      return '{"refs":["1","2"]}';
+    });
+    const scoped = { ...scope, app: "Linear", domain: "linear.app", date: "2026-11-30" };
+    const result = await searchWithScreenpipeAuto("export", scoped, signal(), vi.fn());
+    expect(result.moments.map(moment => moment.id)).toEqual(["screen-42"]);
+    expect(JSON.parse(runAgent.mock.calls[0][0].prompt).scope).toEqual({
+      app: "Linear", domain: "linear.app", screenOnly: false,
+      start: new Date("2026-11-30T00:00:00").toISOString(),
+      end: new Date("2026-11-30T23:59:59.999").toISOString(),
+    });
+  });
+
+  it.each(["credits_exhausted", "offline", "sign in"])("uses related matches when Auto fails (%s)", async error => {
+    runAgent.mockRejectedValue(new Error(error));
+    localFetch.mockResolvedValueOnce(Response.json({ data: [screen] })).mockResolvedValueOnce(Response.json({ data: [audio] }));
+    const result = await searchWithScreenpipeAuto("export", scope, signal(), vi.fn());
+    expect(result).toMatchObject({ phase: "fallback", quotaReached: error === "credits_exhausted" });
+    expect(result.moments.map(moment => moment.id)).toEqual(["screen-42", "audio-15-2"]);
+  });
+
+  it.each(['{"refs":["invented"]}', "plain answer"])("keeps verified hits after a bad answer (%s)", async output => {
+    runAgent.mockImplementation(async ({ onEvent }) => {
+      onEvent(toolResult([{ ref: "1", row: screen }]));
+      return output;
+    });
+    const result = await searchWithScreenpipeAuto("export", scope, signal(), vi.fn());
+    expect(result.phase).toBe("fallback");
+    expect(result.moments.map(moment => moment.id)).toEqual(["screen-42"]);
+    expect(localFetch).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes verified no-results from replies without a search", async () => {
+    runAgent.mockImplementationOnce(async ({ onEvent }) => {
+      onEvent(toolResult([]));
+      return '{"refs":[]}';
+    }).mockResolvedValueOnce('{"refs":[]}');
+    await expect(searchWithScreenpipeAuto("export", scope, signal(), vi.fn())).resolves.toEqual({ phase: "complete", moments: [] });
+    localFetch.mockResolvedValueOnce(Response.json({ data: [screen] })).mockResolvedValueOnce(Response.json({ data: [] }));
+    await expect(searchWithScreenpipeAuto("export", scope, signal(), vi.fn())).resolves.toMatchObject({ phase: "fallback" });
+  });
+
+  it("drops late tool events and skips fallback when cancelled", async () => {
+    const controller = new AbortController();
+    const onHits = vi.fn();
+    runAgent.mockImplementation(async ({ onEvent }) => {
+      controller.abort(new Error("cancelled"));
+      onEvent(toolResult([{ ref: "1", row: screen }]));
+      return '{"refs":["1"]}';
+    });
+    await expect(searchWithScreenpipeAuto("export", scope, controller.signal, onHits)).rejects.toThrow("cancelled");
+    expect(onHits).not.toHaveBeenCalled();
+    expect(localFetch).not.toHaveBeenCalled();
   });
 });

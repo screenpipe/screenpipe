@@ -14,8 +14,7 @@ import {
   type SearchMatchGroup,
 } from "@/lib/hooks/use-keyword-search-store";
 import { buildResultTimeRanges, type ResultTimeRange } from "@/lib/search/result-facets";
-import { findSearchMoments, localSearchModelEndpoint, momentSearchTerms, rankSearchMoments, type MomentSearchScope, type MomentSearchState, type SearchMoment } from "@/lib/search/ai-search";
-import { useOptionalSettings } from "@/lib/hooks/use-settings";
+import { momentSearchTerms, searchWithScreenpipeAuto, type MomentSearchScope, type MomentSearchState, type SearchMoment } from "@/lib/search/ai-search";
 import { SearchAudioResult } from "./search-audio-result";
 
 import {
@@ -607,7 +606,6 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
       : "modal";
   const { isMac } = usePlatform();
   const [query, setQuery] = useState("");
-  const aiPresets = useOptionalSettings()?.settings.aiPresets;
   const [momentSearch, setMomentSearch] = useState<MomentSearchState | null>(null);
   const [selectedMomentId, setSelectedMomentId] = useState<string>();
   const [expandedAudioId, setExpandedAudioId] = useState<string>();
@@ -821,30 +819,18 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     setExpandedAudioId(undefined);
     setMomentSearch({ phase: "finding", moments: [] });
     focusInput();
-    const model = aiPresets?.find(p => p.provider === "native-ollama" && p.defaultPreset && localSearchModelEndpoint(p))
-      ?? aiPresets?.find(p => p.provider === "native-ollama" && localSearchModelEndpoint(p));
     const scope = { screenOnly: contentFilter === "screen", app: appFilter, domain: domainFilter, date: timeFilter, ...filters };
     try {
-      const { moments, partial } = await findSearchMoments(query, scope, controller.signal);
-      if (controller.signal.aborted) return;
-      const first = moments.slice(0, 6);
-      if (!model || !moments.length) {
-        setMomentSearch({ phase: "related", moments: first, partial });
-        return;
-      }
-      setMomentSearch({ phase: "ranking", moments: first, partial });
-      try {
-        const ranked = await rankSearchMoments(query, moments, model, controller.signal);
-        if (!controller.signal.aborted) setMomentSearch({ phase: "ranked", moments: ranked, partial });
-      } catch {
-        if (!controller.signal.aborted) setMomentSearch({ phase: "fallback", moments: first, partial });
-      }
+      const result = await searchWithScreenpipeAuto(query, scope, controller.signal, moments => {
+        if (!controller.signal.aborted) setMomentSearch({ phase: "searching", moments });
+      });
+      if (!controller.signal.aborted) setMomentSearch(result);
     } catch {
       if (!controller.signal.aborted) setMomentSearch({ phase: "error", moments: [] });
     } finally {
       if (momentRequest.current === controller) momentRequest.current = null;
     }
-  }, [aiPresets, appFilter, canSearchMoments, contentFilter, domainFilter, focusInput, query, timeFilter]);
+  }, [appFilter, canSearchMoments, contentFilter, domainFilter, focusInput, query, timeFilter]);
 
   const [speakerTimeFilter, setSpeakerTimeFilter] = useState<string | null>(null);
 
@@ -2792,7 +2778,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   };
 
   const renderMomentResults = (state: MomentSearchState) => {
-    const busy = state.phase === "finding" || state.phase === "ranking";
+    const busy = state.phase === "finding" || state.phase === "searching";
     return (
       <>
         {state.partial && <p role="status" className="px-2 pt-2 text-xs text-muted-foreground">{ui("Some captures could not be searched")}</p>}
@@ -3793,12 +3779,13 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             {momentSearch && (
               <>
                 <span role="status" className="flex items-center gap-1.5">
-                  {(momentSearch.phase === "finding" || momentSearch.phase === "ranking") && (
-                    <Loader2 size={12} className={cn("motion-safe:animate-spin", momentSearch.phase === "ranking" && "text-[hsl(var(--phosphor-mark))]")} />
+                  {(momentSearch.phase === "finding" || momentSearch.phase === "searching") && (
+                    <Loader2 size={12} className={cn("motion-safe:animate-spin", momentSearch.phase === "searching" && "text-[hsl(var(--phosphor-mark))]")} />
                   )}
                   {{
-                    finding: ui("Finding moments…"), ranking: ui("Ranking on device…"), ranked: ui("AI results"),
-                    related: ui("Related matches"), fallback: ui("Local ranking unavailable"), error: ui("Search unavailable"),
+                    finding: ui("Screenpipe Auto is searching…"), searching: ui("Screenpipe Auto is searching…"), complete: ui("AI results"),
+                    fallback: momentSearch.quotaReached ? ui("AI limit reached · Related matches") : ui("Related matches"),
+                    error: ui("Search unavailable"),
                   }[momentSearch.phase]}
                 </span>
                 <button type="button" onClick={backToKeywordSearch}
@@ -3809,6 +3796,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             )}
             {canSearchMoments && !momentSearch && (
               <button type="button" data-find-moments onClick={() => void startMomentSearch()}
+                title={ui("Search with Screenpipe Auto using relevant text from your captures")}
                 className="inline-flex items-center gap-1.5 rounded border border-border px-2 py-1.5 text-foreground hover:bg-muted">
                 <Sparkles size={12}/>{ui("Find with AI")} <kbd className="rounded bg-muted px-1">{isMac ? "⌘↵" : "Ctrl+↵"}</kbd>
               </button>

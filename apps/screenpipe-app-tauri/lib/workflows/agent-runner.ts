@@ -11,7 +11,7 @@ import { INTERNAL_TITLE_PREFIX } from "@/lib/utils/internal-session";
 import type { WorkflowsAssistantPlatform } from "@screenpipe/workflows-ui";
 
 export async function runWorkflowAgent({ name, prompt, config, signal, onProgress, onEvent, allowEmpty = false, timeoutMs = 180000, projectPath }: {
-  name: "assistant" | "context" | "guide";
+  name: "assistant" | "context" | "guide" | "search";
   prompt: string;
   config: PiProviderConfig;
   signal: AbortSignal;
@@ -21,7 +21,7 @@ export async function runWorkflowAgent({ name, prompt, config, signal, onProgres
   timeoutMs?: number;
   projectPath?: string;
 }) {
-    const sessionId = `${INTERNAL_TITLE_PREFIX}workflow-${name}-${crypto.randomUUID()}`;
+    const sessionId = `${INTERNAL_TITLE_PREFIX}${name === "search" ? "search" : `workflow-${name}`}-${crypto.randomUUID()}`;
     let stream = emptyStreamState();
     const toolCalls: NonNullable<import("@screenpipe/workflows-ui").AssistantProgress["toolCalls"]> = [];
     let settled = false;
@@ -46,8 +46,10 @@ export async function runWorkflowAgent({ name, prompt, config, signal, onProgres
       if (base.status === "error") throw new Error("Couldn’t open your local workspace.");
       // Use the same encrypted account token that hydrates normal chat's
       // settings.user.token. Read it for each run so login/logout is current.
-      const choice = await workflowModelPreference.load(); assertActive();
-      config = await resolveWorkflowProvider(choice, config); assertActive();
+      if (name !== "search") {
+        const choice = await workflowModelPreference.load(); assertActive();
+        config = await resolveWorkflowProvider(choice, config); assertActive();
+      }
       const userToken = await commands.getCloudToken(); assertActive();
       if (config.provider === "screenpipe-cloud" && !userToken) {
         throw new Error("Sign in to Screenpipe in Settings to continue.");
@@ -72,13 +74,21 @@ export async function runWorkflowAgent({ name, prompt, config, signal, onProgres
         }
         onProgress?.({ toolCalls: toolCalls.map(tool => ({...tool})), text: stream.text, activity: envelope.event.type?.startsWith("tool_execution") ? "searching" : stream.text ? "writing" : "starting" });
         if (stream.done) {
-          if (!allowEmpty && !stream.text.trim()) { fail(new Error("No answer came back. Try again.")); return; }
-          settled = true; resolve(stream.text);
+          let text = stream.text;
+          if (name === "search" && !text.trim()) {
+            const content = event.messages?.findLast(message => message.role === "assistant")?.content;
+            if (typeof content === "string") text = content;
+            else if (Array.isArray(content)) {
+              text = content.flatMap(part => part?.type === "text" && typeof part.text === "string" ? [part.text] : []).join("");
+            }
+          }
+          if (!allowEmpty && !text.trim()) { fail(new Error("No answer came back. Try again.")); return; }
+          settled = true; resolve(text);
         }
       }));
       unregister.push(onTerminated((event) => { if (event.sessionId === sessionId) fail(new Error("The conversation was interrupted. Try again.")); }));
       unregister.push(onEvicted((event) => { if (event.sessionId === sessionId) fail(new Error("The conversation was interrupted. Try again.")); }));
-      const started = await commands.piStart(sessionId, projectPath ?? `${base.data}/pi-workflows-${name}`, userToken, config);
+      const started = await commands.piStart(sessionId, projectPath ?? `${base.data}/${name === "search" ? "pi-search" : `pi-workflows-${name}`}`, userToken, config);
       assertActive();
       if (started.status === "error" || !started.data.running) throw new Error(started.status === "error" ? started.error : "Couldn’t start the assistant.");
       const prompted = await commands.piPrompt(sessionId, prompt, null, null);
@@ -93,6 +103,9 @@ export async function runWorkflowAgent({ name, prompt, config, signal, onProgres
       clearTimeout(timer);
       unregister.forEach((off) => off());
       signal.removeEventListener("abort", abort);
-      await commands.piStop(sessionId).catch(() => {});
+      const stopped = commands.piStop(sessionId).catch(() => {});
+      // Search can restore usable results while a slow native launch unwinds.
+      // The startup guard still stops a process that appears after cancellation.
+      if (name !== "search") await stopped;
     }
 }
