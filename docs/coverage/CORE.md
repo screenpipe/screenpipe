@@ -9,10 +9,10 @@ confidence, and criticality.
 - Tracked crates: screenpipe-engine, screenpipe-db, screenpipe-sqlite-coordinator, screenpipe-audio, screenpipe-screen, screenpipe-a11y, screenpipe-fs
 - Mapped suites: 37
 - Mapped Rust files: 416
-- Active test blocks: 4099
+- Active test blocks: 4089
 - Ignored/manual test blocks: 204
-- Declared test blocks: 4303
-- Weighted coverage points: 3376.8
+- Declared test blocks: 4293
+- Weighted coverage points: 3370.1
 
 Confidence weights: strong=1.0, partial=0.7, conditional=0.4, smoke=0.3.
 Criticality weights: high=1.0, medium=0.7, low=0.4.
@@ -23,16 +23,16 @@ are explicitly enabled in a runtime lane.
 
 | Platform | Suites | Active tests | Ignored tests | Weighted points | Layers | Flows | Critical score |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| windows | 33 | 3934 | 181 | 3302.9 | 21 | 11 | 100% |
-| macos | 32 | 3979 | 165 | 3299.1 | 22 | 11 | 100% |
-| linux | 29 | 3512 | 156 | 2921.3 | 20 | 11 | 100% |
+| windows | 33 | 3924 | 181 | 3296.2 | 21 | 11 | 100% |
+| macos | 32 | 3969 | 165 | 3292.3 | 22 | 11 | 100% |
+| linux | 29 | 3502 | 156 | 2914.6 | 20 | 11 | 100% |
 
 ## Crate Summary
 
 | Crate | Suites | Integration files | Source unit files | Active tests | Ignored tests | Weighted points | Flows |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| screenpipe-engine | 12 | 23 | 134 | 1916 | 55 | 1474.0 | 10 |
-| screenpipe-db | 5 | 69 | 30 | 654 | 36 | 623.2 | 9 |
+| screenpipe-engine | 12 | 23 | 134 | 1905 | 55 | 1466.3 | 10 |
+| screenpipe-db | 5 | 69 | 30 | 655 | 36 | 624.2 | 9 |
 | screenpipe-sqlite-coordinator | 1 | 0 | 3 | 27 | 0 | 27.0 | 2 |
 | screenpipe-audio | 8 | 29 | 55 | 721 | 56 | 630.2 | 5 |
 | screenpipe-screen | 6 | 9 | 27 | 371 | 14 | 323.1 | 4 |
@@ -63,26 +63,26 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | Layer | windows | macos | linux |
 | --- | --- | --- | --- |
 | accessibility | 4 suites / 388 active / 35 ignored / 353.0 pts | 4 suites / 446 active / 19 ignored / 355.5 pts | 4 suites / 346 active / 7 ignored / 318.0 pts |
-| audio | 10 suites / 863 active / 60 ignored / 772.2 pts | 9 suites / 857 active / 60 ignored / 768.0 pts | 8 suites / 778 active / 59 ignored / 712.7 pts |
+| audio | 10 suites / 864 active / 60 ignored / 773.2 pts | 9 suites / 858 active / 60 ignored / 769.0 pts | 8 suites / 779 active / 59 ignored / 713.7 pts |
 | audio-device | 2 suites / 249 active / 10 ignored / 225.3 pts | 2 suites / 249 active / 10 ignored / 225.3 pts | 1 suites / 170 active / 9 ignored / 170.0 pts |
 | configuration | 2 suites / 155 active / 3 ignored / 140.7 pts | 2 suites / 155 active / 3 ignored / 140.7 pts | 2 suites / 155 active / 3 ignored / 140.7 pts |
-| database | 7 suites / 610 active / 32 ignored / 579.2 pts | 7 suites / 610 active / 32 ignored / 579.2 pts | 7 suites / 610 active / 32 ignored / 579.2 pts |
+| database | 7 suites / 611 active / 32 ignored / 580.2 pts | 7 suites / 611 active / 32 ignored / 580.2 pts | 7 suites / 611 active / 32 ignored / 580.2 pts |
 | db-search | 2 suites / 125 active / 9 ignored / 125.0 pts | 2 suites / 125 active / 9 ignored / 125.0 pts | 2 suites / 125 active / 9 ignored / 125.0 pts |
-| engine-lifecycle | 6 suites / 287 active / 1 ignored / 254.5 pts | 6 suites / 287 active / 1 ignored / 254.5 pts | 6 suites / 283 active / 9 ignored / 253.6 pts |
-| local-api | 3 suites / 504 active / 12 ignored / 358.2 pts | 3 suites / 504 active / 12 ignored / 358.2 pts | 3 suites / 504 active / 12 ignored / 358.2 pts |
-| meeting | 6 suites / 1784 active / 32 ignored / 1458.2 pts | 6 suites / 1784 active / 32 ignored / 1458.2 pts | 4 suites / 1430 active / 28 ignored / 1127.9 pts |
+| engine-lifecycle | 6 suites / 281 active / 1 ignored / 250.3 pts | 6 suites / 281 active / 1 ignored / 250.3 pts | 6 suites / 277 active / 9 ignored / 249.4 pts |
+| local-api | 3 suites / 503 active / 12 ignored / 357.5 pts | 3 suites / 503 active / 12 ignored / 357.5 pts | 3 suites / 503 active / 12 ignored / 357.5 pts |
+| meeting | 6 suites / 1780 active / 32 ignored / 1455.7 pts | 6 suites / 1780 active / 32 ignored / 1455.7 pts | 4 suites / 1426 active / 28 ignored / 1125.4 pts |
 | ocr | 4 suites / 141 active / 7 ignored / 130.8 pts | 4 suites / 134 active / 7 ignored / 128.6 pts | 3 suites / 125 active / 6 ignored / 119.6 pts |
 | os-integration | 1 suites / 6 active / 0 ignored / 1.7 pts | 1 suites / 6 active / 0 ignored / 1.7 pts | - |
-| performance | 13 suites / 1819 active / 95 ignored / 1611.0 pts | 14 suites / 1946 active / 108 ignored / 1661.8 pts | 13 suites / 1819 active / 95 ignored / 1611.0 pts |
-| pipes | 1 suites / 561 active / 3 ignored / 392.7 pts | 1 suites / 561 active / 3 ignored / 392.7 pts | 1 suites / 561 active / 3 ignored / 392.7 pts |
-| privacy | 5 suites / 1088 active / 45 ignored / 888.8 pts | 5 suites / 1146 active / 29 ignored / 891.3 pts | 5 suites / 1046 active / 17 ignored / 853.7 pts |
+| performance | 13 suites / 1813 active / 95 ignored / 1606.8 pts | 14 suites / 1940 active / 108 ignored / 1657.6 pts | 13 suites / 1813 active / 95 ignored / 1606.8 pts |
+| pipes | 1 suites / 557 active / 3 ignored / 389.9 pts | 1 suites / 557 active / 3 ignored / 389.9 pts | 1 suites / 557 active / 3 ignored / 389.9 pts |
+| privacy | 5 suites / 1084 active / 45 ignored / 886.0 pts | 5 suites / 1142 active / 29 ignored / 888.5 pts | 5 suites / 1042 active / 17 ignored / 850.9 pts |
 | real-app | - | 1 suites / 127 active / 13 ignored / 50.8 pts | - |
-| speaker | 2 suites / 423 active / 18 ignored / 423.0 pts | 2 suites / 423 active / 18 ignored / 423.0 pts | 2 suites / 423 active / 18 ignored / 423.0 pts |
+| speaker | 2 suites / 424 active / 18 ignored / 424.0 pts | 2 suites / 424 active / 18 ignored / 424.0 pts | 2 suites / 424 active / 18 ignored / 424.0 pts |
 | storage | 4 suites / 722 active / 47 ignored / 602.9 pts | 4 suites / 722 active / 47 ignored / 602.9 pts | 4 suites / 722 active / 47 ignored / 602.9 pts |
-| sync | 1 suites / 561 active / 3 ignored / 392.7 pts | 1 suites / 561 active / 3 ignored / 392.7 pts | 1 suites / 561 active / 3 ignored / 392.7 pts |
-| timeline | 4 suites / 1339 active / 57 ignored / 1111.0 pts | 4 suites / 1339 active / 57 ignored / 1111.0 pts | 4 suites / 1339 active / 57 ignored / 1111.0 pts |
-| transcription | 7 suites / 918 active / 53 ignored / 717.1 pts | 6 suites / 912 active / 53 ignored / 712.9 pts | 6 suites / 912 active / 53 ignored / 712.9 pts |
-| ui-events | 4 suites / 842 active / 34 ignored / 638.7 pts | 3 suites / 773 active / 5 ignored / 590.4 pts | 3 suites / 773 active / 5 ignored / 590.4 pts |
+| sync | 1 suites / 557 active / 3 ignored / 389.9 pts | 1 suites / 557 active / 3 ignored / 389.9 pts | 1 suites / 557 active / 3 ignored / 389.9 pts |
+| timeline | 4 suites / 1338 active / 57 ignored / 1110.3 pts | 4 suites / 1338 active / 57 ignored / 1110.3 pts | 4 suites / 1338 active / 57 ignored / 1110.3 pts |
+| transcription | 7 suites / 917 active / 53 ignored / 716.4 pts | 6 suites / 911 active / 53 ignored / 712.2 pts | 6 suites / 911 active / 53 ignored / 712.2 pts |
+| ui-events | 4 suites / 838 active / 34 ignored / 635.9 pts | 3 suites / 769 active / 5 ignored / 587.6 pts | 3 suites / 769 active / 5 ignored / 587.6 pts |
 | vision-capture | 6 suites / 679 active / 39 ignored / 536.9 pts | 6 suites / 672 active / 39 ignored / 534.7 pts | 5 suites / 663 active / 38 ignored / 525.7 pts |
 
 ## Critical Flow Matrix
@@ -90,7 +90,7 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | Flow | Required layers | windows | macos | linux |
 | --- | --- | --- | --- | --- |
 | Settings to engine recording config | configuration | covered (strong; engine-config-lifecycle, db-accessibility-ui-events) | covered (strong; engine-config-lifecycle, db-accessibility-ui-events) | covered (strong; engine-config-lifecycle, db-accessibility-ui-events) |
-| Engine health, sleep, and lifecycle | engine-lifecycle | covered (strong; engine-config-lifecycle, engine-telemetry-observability) | covered (strong; engine-config-lifecycle, engine-telemetry-observability) | covered (strong; engine-config-lifecycle, engine-telemetry-observability) |
+| Engine health, sleep, and lifecycle | engine-lifecycle | covered (strong; engine-config-lifecycle, engine-db-recovery-cli) | covered (strong; engine-config-lifecycle, engine-db-recovery-cli) | covered (strong; engine-config-lifecycle, engine-db-recovery-cli) |
 | Capture, OCR, and frame persistence | vision-capture, ocr | covered (partial; screen-capture-ocr-contract, screen-windows-ocr) | covered (strong; screen-capture-ocr-contract, screen-macos-ocr) | covered (partial; screen-capture-ocr-contract) |
 | Timeline frame and stream delivery | timeline | covered (strong; db-timeline-frames, engine-api-routes) | covered (strong; db-timeline-frames, engine-api-routes) | covered (strong; db-timeline-frames, engine-api-routes) |
 | Local API search and indexing | local-api, db-search | covered (strong; engine-local-api-search-integration) | covered (strong; engine-local-api-search-integration) | covered (strong; engine-local-api-search-integration) |
@@ -132,21 +132,21 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | audio-transcription-pipeline | screenpipe-audio | windows, macos, linux | audio, transcription, performance | audio-record-transcribe, meeting-live-notes, performance-liveness | high | partial | mixed | 17 | 130 | 9 | Batch deferral, cleanup, language detection, result normalization, and real recording/transcription tests. Hardware/model-heavy tests are ignored by default. Also covers ffmpeg encode child reaping on error paths. |
 | audio-windows-parakeet-provider | screenpipe-audio | windows | audio, transcription | audio-record-transcribe | high | partial | unit | 1 | 6 | 0 | Registers existing CPU override, eligible adapter selection, DXGI ordinal, error fallback and adapter determinism tests. Windows-only; manifest registration does not verify execution on physical GPU hardware. |
 | db-accessibility-ui-events | screenpipe-db | windows, macos, linux | database, configuration, accessibility, ui-events, performance | settings-to-engine-config, accessibility-ui-events, performance-liveness | medium | partial | integration | 7 | 28 | 2 | Elements bulk insert, on-screen filtering, UI event batching, DB tier config, and ignored heavy-read real-DB probes. |
-| db-audio-meetings-speakers | screenpipe-db | windows, macos, linux | database, audio, meeting, speaker | audio-record-transcribe, audio-device-health, meeting-live-notes | high | strong | integration | 19 | 139 | 4 | Audio transcript dedupe, live meeting mirroring, end-generation and open-meeting invariants, liveness, and speaker reassignment coverage. |
+| db-audio-meetings-speakers | screenpipe-db | windows, macos, linux | database, audio, meeting, speaker | audio-record-transcribe, audio-device-health, meeting-live-notes | high | strong | integration | 19 | 140 | 4 | Audio transcript dedupe, live meeting mirroring, end-generation and open-meeting invariants, liveness, and speaker reassignment coverage. |
 | db-runtime-reliability | screenpipe-db | windows, macos, linux | database, performance | performance-liveness | high | partial | mixed | 18 | 55 | 7 | SQLite hard-fault classification, failpoint VFS injection, fresh-identity recovery verification with integrity/FK/write canaries, query cancellation, close-severs-connections regressions, multi-pool WAL parity, runtime version pinning, and WAL chaos plus memory-pressure probes, plus read-only quarantine self-heal verification for transient IOERR faults. |
 | db-search-indexing | screenpipe-db | windows, macos, linux | db-search, ocr, accessibility, performance | local-api-search, capture-ocr-pipeline, accessibility-ui-events, performance-liveness | high | strong | mixed | 14 | 107 | 4 | FTS, tokenizer, OCR snapshot search, query planning, ordering, accessibility search, and contention coverage. |
 | db-timeline-frames | screenpipe-db | windows, macos, linux | database, timeline, storage, performance | timeline-streaming, performance-liveness | high | strong | mixed | 41 | 325 | 19 | Frame/audio joins, timeline query shape, suggestions frames, write queue, DB primitives (src/db.rs split into src/db/ modules), feedback record upserts, media eviction anti-join regressions, SAF output registry, semantic storage, and timeline performance. |
-| engine-api-routes | screenpipe-engine | windows, macos, linux | local-api, timeline, meeting, transcription | local-api-search, timeline-streaming, meeting-live-notes, audio-record-transcribe | high | partial | mixed | 48 | 446 | 7 | Route/unit coverage for search, health, streaming, meetings, time/timezone, and transcription. Legacy endpoint/websocket tests require local data and remain ignored. |
+| engine-api-routes | screenpipe-engine | windows, macos, linux | local-api, timeline, meeting, transcription | local-api-search, timeline-streaming, meeting-live-notes, audio-record-transcribe | high | partial | mixed | 48 | 445 | 7 | Route/unit coverage for search, health, streaming, meetings, time/timezone, and transcription. Legacy endpoint/websocket tests require local data and remain ignored. |
 | engine-capture-timeline | screenpipe-engine | windows, macos, linux | vision-capture, timeline, storage, performance | capture-ocr-pipeline, timeline-streaming, performance-liveness | high | partial | mixed | 25 | 314 | 28 | Covers capture trigger logic, frame/audio linking, hot cache, timeline refresh regressions, fragmented MP4 extraction, and HD-mode control. Several real-data tests are intentionally ignored by default. |
 | engine-config-lifecycle | screenpipe-engine | windows, macos, linux | configuration, engine-lifecycle, performance | settings-to-engine-config, engine-health-lifecycle, performance-liveness | high | strong | mixed | 13 | 127 | 1 | Fast logic coverage for the config bridge, health-endpoint identity, tray health debounce, sleep/power policies, and queue backpressure. |
 | engine-db-recovery-cli | screenpipe-engine | windows, macos, linux | database, engine-lifecycle | engine-health-lifecycle, performance-liveness | high | strong | unit | 1 | 33 | 0 | Exact DB/WAL/SHM working-copy preservation, rollback on archive failure, and restart repair for crashes during the multi-file generation swap. |
 | engine-focus-os | screenpipe-engine | windows, macos | engine-lifecycle, os-integration | engine-health-lifecycle, performance-liveness | medium | conditional | unit | 3 | 6 | 0 | Platform focus-tracker parsing/helpers. These files are cfg-gated and only execute on their target OS. The separately invoked harness=false tests/native_multi_monitor.rs acceptance is documented in scripts/native-test-fixtures/macos/README.md and is not counted as an automatic Rust test block. |
 | engine-linux-keep-awake | screenpipe-engine | linux | engine-lifecycle | engine-health-lifecycle | high | conditional | mixed | 1 | 2 | 8 | Existing isolated-process missing/stalled bus regressions plus ignored live logind inhibitor tests. Live tests require logind and explicit execution. |
 | engine-local-api-search-integration | screenpipe-engine | windows, macos, linux | local-api, db-search | local-api-search | high | strong | integration | 2 | 18 | 5 | Active /search route tests seed captured-screen-shaped OCR data into an in-memory DB and assert the HTTP response and pagination. CLI tests search sealed hybrid and legacy histories in text and JSON, and verify missing-history and descriptor diagnostics. |
-| engine-meeting-privacy-sync | screenpipe-engine | windows, macos, linux | meeting, privacy, ui-events, pipes, sync | meeting-live-notes, privacy-and-redaction, accessibility-ui-events, performance-liveness | medium | strong | unit | 33 | 561 | 3 | Unit-heavy coverage for privacy filter policy, capture exclusions, UI recorder safety, pipes/live-view/structured-output helpers, sync helpers, and CLI parsing. Meeting detection moved to the engine-meeting-watcher suite. |
+| engine-meeting-privacy-sync | screenpipe-engine | windows, macos, linux | meeting, privacy, ui-events, pipes, sync | meeting-live-notes, privacy-and-redaction, accessibility-ui-events, performance-liveness | medium | strong | unit | 33 | 557 | 3 | Unit-heavy coverage for privacy filter policy, capture exclusions, UI recorder safety, pipes/live-view/structured-output helpers, sync helpers, and CLI parsing. Meeting detection moved to the engine-meeting-watcher suite. |
 | engine-meeting-watcher | screenpipe-engine | windows, macos | meeting | meeting-live-notes | high | strong | mixed | 10 | 275 | 3 | Successor of src/meeting_detector.rs and src/meeting_telemetry.rs. Audio-process and UI-scan backend state machines, candidate resolution, shared telemetry, and a scored trajectory eval. ui_scan/macos.rs and ui_scan/windows.rs are cfg-gated and only execute on their target OS; both backends are null on Linux. |
 | engine-retention-storage | screenpipe-engine | windows, macos, linux | storage, engine-lifecycle, performance | engine-health-lifecycle, performance-liveness | medium | strong | mixed | 5 | 43 | 0 | Local retention deletion (including lean-mode heavy-text stripping), cloud archive watermarking, atomic state-file replacement, and the low-disk capture monitor. |
-| engine-telemetry-observability | screenpipe-engine | windows, macos, linux | engine-lifecycle, performance | engine-health-lifecycle, performance-liveness | medium | strong | unit | 9 | 51 | 0 | PostHog capture gating, telemetry context shaping, piggyback telemetry forwarding, crash-log helpers, resource monitoring, and the recording-coverage reliability metric. |
+| engine-telemetry-observability | screenpipe-engine | windows, macos, linux | engine-lifecycle, performance | engine-health-lifecycle, performance-liveness | medium | strong | unit | 9 | 45 | 0 | PostHog capture gating, telemetry context shaping, piggyback telemetry forwarding, crash-log helpers, resource monitoring, and the recording-coverage reliability metric. |
 | engine-workflows | screenpipe-engine | windows, macos, linux | local-api, storage | local-api-search | high | partial | mixed | 7 | 40 | 0 | Catalog identity and persistence, revision-scoped feedback, workflow evidence and pipeline contracts, and denial of agent-granted rollout access. Does not assert live cloud discovery quality. Workflow publication orchestration deadlines and nested query backpressure are covered with virtual-time router tests. |
 | filesystem-durable-sync | screenpipe-fs | macos, linux, windows | database, vision-capture, audio | capture-ocr-pipeline, audio-record-transcribe, engine-health-lifecycle | high | strong | unit | 1 | 3 | 0 | Durable flushes preserve local full-sync behavior, fall back to fsync only for macOS ENOTSUP, and propagate real I/O or fallback failures. Real SMB migration and continued recording are covered by the marked-volume integration test. |
 | screen-capture-ocr-contract | screenpipe-screen | windows, macos, linux | vision-capture, ocr | capture-ocr-pipeline | high | partial | unit | 3 | 18 | 0 | Cross-platform cached-OCR unit coverage for RawCaptureResult to CaptureResult metadata, browser URL, focus state, window-to-screen OCR coordinate transformation, Tesseract output parsing, and contour-based text-region detection for the meeting OCR gate. |
@@ -378,13 +378,13 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | db-timeline-frames | screenpipe-db | tests/timeline_parquet_test.rs | integration | 1 | 0 | 1 |
 | db-timeline-frames | screenpipe-db | tests/timeline_performance_test.rs | integration | 11 | 1 | 12 |
 | db-accessibility-ui-events | screenpipe-db | tests/ui_events_batch_test.rs | integration | 5 | 0 | 5 |
-| db-audio-meetings-speakers | screenpipe-db | tests/untranscribed_chunks_test.rs | integration | 15 | 0 | 15 |
+| db-audio-meetings-speakers | screenpipe-db | tests/untranscribed_chunks_test.rs | integration | 16 | 0 | 16 |
 | db-runtime-reliability | screenpipe-db | tests/wal_chaos_e2e_test.rs | integration | 1 | 3 | 4 |
 | engine-api-routes | screenpipe-engine | src/activity_ledger.rs | source | 6 | 0 | 6 |
 | engine-api-routes | screenpipe-engine | src/agent_chats.rs | source | 3 | 0 | 3 |
 | engine-api-routes | screenpipe-engine | src/agent_profile.rs | source | 4 | 0 | 4 |
 | engine-api-routes | screenpipe-engine | src/agent_skills.rs | source | 4 | 0 | 4 |
-| engine-telemetry-observability | screenpipe-engine | src/analytics.rs | source | 11 | 0 | 11 |
+| engine-telemetry-observability | screenpipe-engine | src/analytics.rs | source | 5 | 0 | 5 |
 | engine-retention-storage | screenpipe-engine | src/archive.rs | source | 14 | 0 | 14 |
 | engine-retention-storage | screenpipe-engine | src/atomic_file.rs | source | 4 | 0 | 4 |
 | engine-api-routes | screenpipe-engine | src/auth_key.rs | source | 8 | 0 | 8 |
@@ -454,7 +454,7 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | engine-config-lifecycle | screenpipe-engine | src/power/profile.rs | source | 24 | 0 | 24 |
 | engine-meeting-privacy-sync | screenpipe-engine | src/privacy_filter.rs | source | 3 | 0 | 3 |
 | engine-focus-os | screenpipe-engine | src/process_priority.rs | source | 2 | 0 | 2 |
-| engine-meeting-privacy-sync | screenpipe-engine | src/qualified_value.rs | source | 5 | 0 | 5 |
+| engine-meeting-privacy-sync | screenpipe-engine | src/qualified_value.rs | source | 1 | 0 | 1 |
 | engine-config-lifecycle | screenpipe-engine | src/recording_config.rs | source | 19 | 0 | 19 |
 | engine-telemetry-observability | screenpipe-engine | src/recording_coverage.rs | source | 5 | 0 | 5 |
 | engine-config-lifecycle | screenpipe-engine | src/recording_detail.rs | source | 6 | 0 | 6 |
@@ -479,7 +479,7 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | engine-api-routes | screenpipe-engine | src/routes/memories.rs | source | 5 | 0 | 5 |
 | engine-api-routes | screenpipe-engine | src/routes/pipe_store.rs | source | 4 | 0 | 4 |
 | engine-api-routes | screenpipe-engine | src/routes/privacy_release.rs | source | 2 | 0 | 2 |
-| engine-api-routes | screenpipe-engine | src/routes/request_origin.rs | source | 3 | 0 | 3 |
+| engine-api-routes | screenpipe-engine | src/routes/request_origin.rs | source | 2 | 0 | 2 |
 | engine-api-routes | screenpipe-engine | src/routes/response_format.rs | source | 6 | 0 | 6 |
 | engine-api-routes | screenpipe-engine | src/routes/retranscribe.rs | source | 4 | 0 | 4 |
 | engine-api-routes | screenpipe-engine | src/routes/search.rs | source | 29 | 0 | 29 |

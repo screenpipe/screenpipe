@@ -13,7 +13,7 @@ use screenpipe_engine::meeting_watcher::meeting_url_identity;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
@@ -173,8 +173,20 @@ impl Ledger {
                     && occurrence.start - now <= lead
                     && !self.suppressed(&occurrence)
                 {
-                    due.entry(occurrence.room_key.clone())
-                        .or_insert((occurrence, event.clone()));
+                    match due.entry(occurrence.room_key.clone()) {
+                        Entry::Vacant(entry) => {
+                            entry.insert((occurrence, event.clone()));
+                        }
+                        // A native or ICS copy can lack the account known by a
+                        // connected Google calendar for the same occurrence.
+                        Entry::Occupied(mut entry)
+                            if account_scoped_meet_url(&entry.get().1).is_none()
+                                && account_scoped_meet_url(event).is_some() =>
+                        {
+                            entry.insert((occurrence, event.clone()));
+                        }
+                        Entry::Occupied(_) => {}
+                    }
                 }
             }
         }
@@ -363,14 +375,40 @@ async fn run(
     }
 }
 
+/// Google session indexes depend on the browser's sign-in order. Use the
+/// calendar account itself, and disclose it only to Google's HTTPS Meet host.
+fn account_scoped_meet_url(event: &CalendarEventItem) -> Option<String> {
+    let email = event.reminder_account_email.as_deref()?.trim();
+    let (local, domain) = email.split_once('@')?;
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || email.contains(['/', '?', '#', ',', ';'])
+        || email.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+
+    let mut url = url::Url::parse(event.meeting_url.as_deref()?).ok()?;
+    if url.scheme() != "https" || url.host_str() != Some("meet.google.com") {
+        return None;
+    }
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.extend_pairs(url.query_pairs().filter(|(key, _)| key != "authuser"));
+    query.append_pair("authuser", email);
+    url.set_query(Some(&query.finish()));
+    Some(url.into())
+}
+
 fn publish_reminder(event: CalendarEventItem, seconds_until_start: i64) -> anyhow::Result<()> {
+    let meeting_url = account_scoped_meet_url(&event).or(event.meeting_url);
     screenpipe_events::send_event(
         "meeting_about_to_start",
         MeetingPrewarmEvent {
             title: event.title,
             start: event.start,
             end: event.end,
-            meeting_url: event.meeting_url,
+            meeting_url,
             seconds_until_start,
         },
     )

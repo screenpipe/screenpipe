@@ -21,6 +21,7 @@ fn event(id: &str, starts_in: i64) -> CalendarEventItem {
         attendees: vec!["private@example.com".into()],
         location: None,
         meeting_url: Some("https://example.zoom.us/j/123?pwd=secret".into()),
+        reminder_account_email: None,
         calendar_name: "Private calendar".into(),
         is_all_day: false,
         source: "google".into(),
@@ -226,10 +227,22 @@ fn reminder_preferences_keep_opt_out_and_bound_lead_time() {
 }
 
 #[tokio::test]
-async fn reminder_event_reaches_the_existing_bus_with_camel_case_join_fields() {
+async fn reminder_event_reaches_the_existing_bus_with_calendar_account_join_link() {
     use futures::StreamExt;
+    let mut native = event("native", 30);
+    native.meeting_url = Some("https://meet.google.com/abc-defg-hij?hs=122&authuser=0#room".into());
+    let mut google = native.clone();
+    google.id = "google".into();
+    google.reminder_account_email = Some("work+calendar@example.test".into());
+    let mut snapshot = snapshot(vec![google]);
+    snapshot.sources.insert(CalendarSource::Native, vec![native]);
+    let mut due = Ledger::default().due(&snapshot, NOW, 30);
+    assert_eq!(due.len(), 1);
+    let (occurrence, event) = due.pop().unwrap();
+    assert_eq!(event.id, "google");
+
     let mut subscriber = screenpipe_events::subscribe_to_event::<Value>("meeting_about_to_start");
-    publish_reminder(event("bus", 30), 30).unwrap();
+    publish_reminder(event, occurrence.start - NOW).unwrap();
     let payload = tokio::time::timeout(Duration::from_secs(1), subscriber.next())
         .await
         .unwrap()
@@ -238,10 +251,27 @@ async fn reminder_event_reaches_the_existing_bus_with_camel_case_join_fields() {
     assert_eq!(payload["secondsUntilStart"], 30);
     assert_eq!(
         payload["meetingUrl"],
-        "https://example.zoom.us/j/123?pwd=secret"
+        "https://meet.google.com/abc-defg-hij?hs=122&authuser=work%2Bcalendar%40example.test#room"
     );
     let consumer: MeetingPrewarmEvent = serde_json::from_value(payload).unwrap();
     assert_eq!(consumer.seconds_until_start, 30);
+}
+
+#[test]
+fn reminder_account_hint_is_only_used_for_google_meet() {
+    let mut event = event("url", 30);
+    event.reminder_account_email = Some("work@example.test".into());
+    for url in [
+        "https://example.zoom.us/j/123?pwd=secret",
+        "https://meet.google.com.example.test/abc-defg-hij",
+        "http://meet.google.com/abc-defg-hij",
+    ] {
+        event.meeting_url = Some(url.into());
+        assert!(account_scoped_meet_url(&event).is_none());
+    }
+    event.meeting_url = Some("https://meet.google.com/abc-defg-hij?authuser=1".into());
+    event.reminder_account_email = None;
+    assert!(account_scoped_meet_url(&event).is_none());
 }
 
 #[tokio::test]

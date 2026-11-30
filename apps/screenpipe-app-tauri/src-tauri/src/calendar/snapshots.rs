@@ -107,6 +107,7 @@ mod tests {
             attendees: vec!["person@example.test".into()],
             location: None,
             meeting_url: Some("https://teams.microsoft.com/l/meetup-join/example".into()),
+            reminder_account_email: None,
             calendar_name: "Work".into(),
             is_all_day: false,
             source: source.into(),
