@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
     authenticationError: null as string | null,
     isManagedAuthenticated: true,
   },
+  retryRecordingAuthorization: null as (() => void) | null,
   selectAuthenticationMethod: vi.fn(),
   submitLicenseKey: vi.fn(async () => ({ ok: true })),
 }));
@@ -70,6 +71,7 @@ vi.mock("@/lib/hooks/use-managed-policy", () => ({
     authenticationState: mocks.enterprise.authenticationState,
     authenticationError: mocks.enterprise.authenticationError,
     isManagedAuthenticated: mocks.enterprise.isManagedAuthenticated,
+    retryRecordingAuthorization: mocks.retryRecordingAuthorization,
     selectAuthenticationMethod: mocks.selectAuthenticationMethod,
     submitLicenseKey: mocks.submitLicenseKey,
   }),
@@ -130,6 +132,7 @@ describe("AppEntitlementGate", () => {
     vi.stubEnv("NEXT_PUBLIC_SCREENPIPE_DEV_BILLING_BYPASS", "false");
     vi.stubEnv("NEXT_PUBLIC_SCREENPIPE_DEV_LOGIN_SKIP", "false");
     mocks.state = { isSettingsLoaded: true, user: null };
+    mocks.retryRecordingAuthorization = null;
     mocks.enterpriseResolutionError = false;
     mocks.windowLabel = "home";
     mocks.enterprise = {
@@ -499,6 +502,25 @@ describe("AppEntitlementGate", () => {
     );
     expect(mocks.selectAuthenticationMethod).toHaveBeenCalledWith("account");
     expect(mocks.openLoginWindow).toHaveBeenCalled();
+  });
+
+  it("offers recording recovery without signing the employee out or opening the app", () => {
+    mocks.state.user = baseUser();
+    mocks.enterprise = {
+      isManagedDeployment: true,
+      isManagedDeploymentResolved: true,
+      authenticationState: "account",
+      authenticationError: "enterprise access was verified, but recording could not be enabled",
+      isManagedAuthenticated: false,
+    };
+    mocks.retryRecordingAuthorization = vi.fn();
+    render(<AppEntitlementGate>{protectedApp}</AppEntitlementGate>);
+
+    expect(screen.queryByText("Account not authorized")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry recording setup" }));
+    expect(mocks.retryRecordingAuthorization).toHaveBeenCalledOnce();
+    expect(mocks.openLoginWindow).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("protected-app")).not.toBeInTheDocument();
   });
 
   it("keeps the selected account route gated until the account is accepted", async () => {

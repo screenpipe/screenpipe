@@ -701,6 +701,41 @@ describe("enterprise policy runtime manual activation", () => {
     ]);
   });
 
+  it("recovers a verified account after a temporary native heartbeat failure", async () => {
+    vi.useFakeTimers();
+    Object.assign(mocks.settings, { user: { token: "account-token" } });
+    mockEnterpriseApi({});
+    mocks.commands.setEnterpriseRecordingAuthorized.mockResolvedValueOnce({
+      status: "error",
+      error: "enterprise heartbeat is unavailable: heartbeat HTTP 503",
+    } as never);
+
+    const { result } = await renderEnterprisePolicy();
+    expect(result.current.isEnterpriseAuthenticated).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(FIRST_RETRY_DELAY_MS + 1); });
+    expect(result.current.isEnterpriseAuthenticated).toBe(true);
+    expect(mocks.commands.setEnterpriseRecordingAuthorized.mock.calls).toEqual([
+      [true, "account", "account-token"],
+      [true, "account", "account-token"],
+    ]);
+  });
+
+  it("lets a verified employee recheck enrollment using the same account", async () => {
+    Object.assign(mocks.settings, { user: { token: "account-token" } });
+    mockEnterpriseApi({});
+    mocks.commands.setEnterpriseRecordingAuthorized.mockResolvedValueOnce({
+      status: "error",
+      error: "enterprise enrollment was rejected",
+    } as never);
+
+    const { result } = await renderEnterprisePolicy();
+    expect(result.current.isEnterpriseAuthenticated).toBe(false);
+    expect(result.current.retryRecordingAuthorization).toBeTypeOf("function");
+    await act(async () => { await result.current.retryRecordingAuthorization?.(); });
+    expect(result.current.isEnterpriseAuthenticated).toBe(true);
+    expect(result.current.retryRecordingAuthorization).toBeNull();
+  });
+
   it("does not retry a native seat rejection", async () => {
     Object.assign(mocks.settings, { user: { token: "account-token" } });
     mockEnterpriseApi({});

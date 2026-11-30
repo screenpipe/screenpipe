@@ -103,6 +103,7 @@ export function AppEntitlementGate({
     authenticationError,
     isManagedAuthenticated,
     selectAuthenticationMethod,
+    retryRecordingAuthorization,
   } = useManagedPolicy();
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -820,16 +821,24 @@ export function AppEntitlementGate({
 
   if (isManagedDeployment && shouldGateForEnterpriseLogin) {
     const signedIn = Boolean(user?.token);
+    const retry = signedIn ? retryRecordingAuthorization : null;
     return (
       <EntitlementShell
-        title={signedIn ? ui("Account not authorized") : ui("Sign in required")}
+        title={retry ? ui("Couldn’t enable recording") : signedIn ? ui("Account not authorized") : ui("Sign in required")}
         description={
           authenticationError ||
           ui("Sign in with an account associated with the enterprise organization.")
         }
       >
         <div className="flex flex-col gap-3">
+          {retry && (
+            <Button onClick={retry} className="w-full gap-2">
+              <RefreshCw className="h-4 w-4" />
+              {ui("Retry recording setup")}
+            </Button>
+          )}
           <Button
+            variant={retry ? "outline" : "default"}
             onClick={signedIn ? useDifferentAccount : openLogin}
             className="w-full gap-2"
           >
