@@ -3779,11 +3779,13 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             {momentSearch && (
               <>
                 <span role="status" className="flex items-center gap-1.5">
-                  {(momentSearch.phase === "finding" || momentSearch.phase === "searching") && (
-                    <Loader2 size={12} className={cn("motion-safe:animate-spin", momentSearch.phase === "searching" && "text-[hsl(var(--phosphor-mark))]")} />
-                  )}
-                  {{
-                    finding: ui("Screenpipe Auto is searching…"), searching: ui("Screenpipe Auto is searching…"), complete: ui("AI results"),
+                  {momentSearch.phase === "finding" || momentSearch.phase === "searching" ? (
+                    <>
+                      <Loader2 aria-hidden="true" size={12} className="shrink-0 motion-safe:animate-spin" />
+                      {ui("Searching…")}
+                    </>
+                  ) : {
+                    complete: ui("AI results"),
                     fallback: momentSearch.quotaReached ? ui("AI limit reached · Related matches") : ui("Related matches"),
                     error: ui("Search unavailable"),
                   }[momentSearch.phase]}
