@@ -327,9 +327,10 @@ function HomeContent() {
   // recovery and the first-run guide must never compete (#5407). The guide
   // isn't lost: `firstRunGuidePending` is React state, so it appears once
   // health recovers.
-  const { health, isServerDown, fetchHealth } = useHealthCheck();
+  const { health, isServerStarting, isServerDown, fetchHealth } = useHealthCheck();
+  const waitingForRecorder = isServerStarting === null || isServerStarting === true;
   const captureUnhealthy =
-    isServerDown || health?.status === "unhealthy" || health?.status === "error";
+    waitingForRecorder || isServerDown || health?.status === "unhealthy" || health?.status === "error";
   const showFirstRunGuide = shouldShowFirstRunGuide({
     isSettingsLoaded,
     e2eSeedFlags,
@@ -1109,6 +1110,7 @@ function HomeContent() {
             <StarredTimeline showStrip />
             <div className="min-h-0 flex-1">
               <NativeTimeline
+                waitingForRecorder={waitingForRecorder}
                 fallback={
                   <Timeline embedded onDismiss={() => { void setActiveSection("home"); }} />
                 }
@@ -1127,7 +1129,8 @@ function HomeContent() {
       case "activity":
         return (
           <ActivityLedger
-            recorderConnected={Boolean(health) && !isServerDown && health?.status !== "error" && health?.status !== "degraded"}
+            waitingForRecorder={waitingForRecorder}
+            recorderConnected={Boolean(health) && !waitingForRecorder && !isServerDown && health?.status !== "error" && health?.status !== "degraded"}
             onOpenArtifact={() => setActivityReturnVisible(true)}
           />
         );
@@ -1210,7 +1213,8 @@ function HomeContent() {
   // Chat and Workflows share the same recorder state, events and controls.
   const recordingStorage = useRecordingStorage(isCapturePaused);
   let recordingAttention: RecordingAttention | undefined;
-  if (isServerDown) recordingAttention = "disconnected";
+  if (isServerStarting) recordingAttention = "connecting";
+  else if (isServerDown) recordingAttention = "disconnected";
   else if (!health || health.status === "error") recordingAttention = "connecting";
   else if (health.status === "degraded") recordingAttention = "unavailable";
   else if (health.vision_reason === "permission_denied") recordingAttention = "screen-permission";
@@ -1253,6 +1257,7 @@ function HomeContent() {
   const memoryStatusNotice = !workflowsActive && isSettingsLoaded && !trialActivationLocked && (
     <MemoryStatusNotice
       state={memoryNoticeState}
+      recorderStarting={isServerStarting === true}
       onCheck={checkRecorder}
       onOpenRecording={openRecordingSettings}
       onOpenPermission={openScreenPermission}
@@ -1753,7 +1758,9 @@ function HomeContent() {
             )}
 
             {/* Non-chat sections render on top when active. */}
-            {activeSection !== "home" && memoryStatusNotice}
+            {activeSection !== "home" &&
+              !(activeSection === "timeline" && waitingForRecorder && memoryNoticeState === "connecting") &&
+              memoryStatusNotice}
             {activeSection !== "home" && (
               isFullHeight ? (
                 <div className="flex-1 min-h-0 overflow-hidden">

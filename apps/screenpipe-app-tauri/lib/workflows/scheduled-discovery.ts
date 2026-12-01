@@ -5,6 +5,7 @@ import { RETIRED_WORKFLOW_TASKS, WORKFLOW_TASKS } from "./task-names";
 import { trackWorkflowOutcome } from "./notification";
 import { requireWorkflowsRollout, syncWorkflowsRollout } from "./rollout";
 import { localFetch } from "@/lib/api";
+import { isRecorderStarting } from "@/lib/recorder-startup";
 import type { WorkflowAnalysis, WorkflowAnalysisErrorCode, WorkflowAnalysisJob, WorkflowMap } from "@screenpipe/workflows-ui";
 
 function workflowError(message: string, errorCode: WorkflowAnalysisErrorCode) {
@@ -100,6 +101,14 @@ export async function disableWorkflowTasks() {
 }
 
 export async function loadScheduledCatalog(signal?: AbortSignal): Promise<WorkflowAnalysis | null> {
+  // The HTTP port opens after startup. Use the native phase so recovery
+  // cannot depend on the webview's wording for a failed connection.
+  const starting = await isRecorderStarting();
+  signal?.throwIfAborted();
+  if (starting) {
+    throw Object.assign(new Error("Screenpipe is starting"), { status: 503 });
+  }
+
   const controller = new AbortController();
   const cancel = () => controller.abort();
   if (signal?.aborted) cancel();

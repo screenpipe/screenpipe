@@ -10,7 +10,7 @@ const mockOnboardingTasks = new Map([
 let mockLearningEnabled = false;
 let mockLearningPreset: string[] = [];
 
-export type BrowserDevScenario = "ready" | "empty" | "backend-error";
+export type BrowserDevScenario = "ready" | "empty" | "backend-error" | "recorder-startup";
 
 type MockCloudAgentProvider = "codex" | "claude" | "cursor";
 
@@ -1002,7 +1002,19 @@ function installMockWebSocket(apiPort: number, scenario: BrowserDevScenario) {
       });
     }
 
-    send(_data: string | ArrayBufferLike | Blob | ArrayBufferView) {}
+    send(data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+      if (scenario !== "recorder-startup" || typeof data !== "string" ||
+          new URL(this.url).pathname !== "/stream/frames") return;
+      const { start_time, end_time } = JSON.parse(data);
+      queueMicrotask(() => {
+        if (this.readyState !== BrowserDevWebSocket.OPEN) return;
+        const event = new MessageEvent("message", {
+          data: JSON.stringify({ type: "stream_complete", start_time, end_time }),
+        });
+        this.onmessage?.call(this as unknown as WebSocket, event);
+        this.dispatchEvent(event);
+      });
+    }
 
     close(code = 1000, reason = "browser dev mock closed") {
       if (this.delegate) return this.delegate.close(code, reason);

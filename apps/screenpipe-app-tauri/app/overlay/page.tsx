@@ -112,7 +112,8 @@ export default function OverlayPage() {
   const openFeedback = useFeedbackStore((s) => s.openFeedback);
   const { onboardingData } = useOnboarding();
   const { isManagedDeployment } = useManagedPolicy();
-  const { isServerDown, isLoading: isHealthLoading } = useHealthCheck();
+  const { isServerDown, isServerStarting, isLoading: isHealthLoading } = useHealthCheck();
+  const waitingForRecorder = isServerStarting === null || isServerStarting === true;
   const { isMac } = usePlatform();
   const [isRestarting, setIsRestarting] = useState(false);
   const [isSendingLogs, setIsSendingLogs] = useState(false);
@@ -381,8 +382,8 @@ export default function OverlayPage() {
   // 1. If user has data (cached or live) -> always show timeline, even if server is down
   // 2. If no data AND server is down -> show server error screen
   // 3. If no data AND server is starting -> show loading
-  const showTimeline = hasAnyData || !isServerDown;
-  const showServerError = !hasAnyData && isServerDown;
+  const showTimeline = hasAnyData || waitingForRecorder || !isServerDown;
+  const showServerError = !showTimeline;
 
   return (
     <div className="flex flex-col items-center flex-1 mx-auto relative scrollbar-hide">
@@ -412,7 +413,7 @@ export default function OverlayPage() {
               )}
 
               {/* Show connecting overlay only if NO data and still loading */}
-              {!hasAnyData && isHealthLoading && (
+              {!hasAnyData && isHealthLoading && !waitingForRecorder && (
                 <div className="absolute inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
                   <div className="flex flex-col items-center gap-3">
                     <RefreshCw className="h-6 w-6 animate-spin text-muted-foreground" />
@@ -422,6 +423,7 @@ export default function OverlayPage() {
               )}
               <TimelineErrorBoundary>
                 <NativeTimeline
+                  waitingForRecorder={waitingForRecorder}
                   fallback={<Timeline />}
                   transparentHost
                   closeOnEscape
