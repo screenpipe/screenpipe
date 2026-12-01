@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   open: vi.fn().mockResolvedValue(undefined),
   stopScreenpipe: vi.fn().mockResolvedValue(undefined),
   spawnScreenpipe: vi.fn().mockResolvedValue(undefined),
+  showWindow: vi.fn().mockResolvedValue({ status: "ok" }),
   openLoginWindow: vi.fn().mockResolvedValue(undefined),
   setCloudToken: vi.fn().mockResolvedValue(undefined),
   getCloudToken: vi.fn().mockResolvedValue(null),
@@ -54,6 +55,7 @@ vi.mock("@/lib/hooks/use-settings", () => ({
 
 vi.mock("@/lib/utils/tauri", () => ({
   commands: {
+    showWindow: mocks.showWindow,
     stopScreenpipe: mocks.stopScreenpipe,
     spawnScreenpipe: mocks.spawnScreenpipe,
     openLoginWindow: mocks.openLoginWindow,
@@ -550,6 +552,32 @@ describe("AppEntitlementGate", () => {
     expect(mocks.retryRecordingAuthorization).toHaveBeenCalledOnce();
     expect(mocks.openLoginWindow).not.toHaveBeenCalled();
     expect(screen.queryByTestId("protected-app")).not.toBeInTheDocument();
+  });
+
+  it("keeps blocked star controls gated and sends recovery to the main window", async () => {
+    const previousPath = window.location.href;
+    window.history.replaceState({}, "", "/starred-sessions");
+    try {
+      mocks.state.user = baseUser();
+      mocks.enterprise = {
+        isManagedDeployment: true,
+        isManagedDeploymentResolved: true,
+        authenticationState: "account",
+        authenticationError: "enterprise access was verified, but recording could not be enabled",
+        isManagedAuthenticated: false,
+      };
+      mocks.retryRecordingAuthorization = vi.fn();
+      render(<AppEntitlementGate>{protectedApp}</AppEntitlementGate>);
+      expect(screen.queryByTestId("protected-app")).not.toBeInTheDocument();
+      expect(screen.queryByText("Use different account")).not.toBeInTheDocument();
+      mocks.showWindow.mockResolvedValueOnce({ status: "error" });
+      fireEvent.click(screen.getByRole("button", { name: "Open Screenpipe" }));
+      expect(await screen.findByText("Open Screenpipe from the tray to check recording setup.")).toBeVisible();
+      expect(mocks.showWindow).toHaveBeenCalledWith({ Home: { page: null } });
+      expect(mocks.retryRecordingAuthorization).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState({}, "", previousPath);
+    }
   });
 
   it("keeps the selected account route gated until the account is accepted", async () => {

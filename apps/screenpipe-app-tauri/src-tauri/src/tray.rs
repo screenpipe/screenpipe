@@ -1538,7 +1538,7 @@ fn create_dynamic_menu(
 
     if crate::enterprise_policy::is_simplified_ui() {
         menu_builder = menu_builder.item(
-            &MenuItemBuilder::with_id("star_session", ui_text("Star / end work session")).build(app)?
+            &MenuItemBuilder::with_id("star_session", ui_text("Toggle work session star")).build(app)?
         ).item(&PredefinedMenuItem::separator(app)?);
     }
 

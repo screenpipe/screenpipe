@@ -160,7 +160,8 @@ static TOGGLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn toggle_body(
     rows: &[serde_json::Value],
     now: chrono::DateTime<chrono::Utc>,
-) -> serde_json::Value {
+    can_start: bool,
+) -> Option<serde_json::Value> {
     let active = rows.iter().find(|row| {
         let start = row["start"]
             .as_str()
@@ -176,12 +177,14 @@ fn toggle_body(
         row["end"] = serde_json::json!(
             now.max(start.with_timezone(&chrono::Utc) + chrono::Duration::milliseconds(1))
         );
-        row
-    } else {
-        serde_json::json!({
+        Some(row)
+    } else if can_start {
+        Some(serde_json::json!({
             "id": uuid::Uuid::new_v4().to_string(), "start": now,
             "end": now + chrono::Duration::minutes(60), "hd_requested": false, "revision": 0
-        })
+        }))
+    } else {
+        None
     }
 }
 
@@ -210,7 +213,8 @@ fn toggle_saved_session(app: &tauri::AppHandle) -> Result<(), String> {
     let rows = result["data"]
         .as_array()
         .ok_or("Could not read starred sessions")?;
-    let body = toggle_body(rows, now);
+    let body = toggle_body(rows, now, can_start_session(app))
+        .ok_or("Recording is stopped. Start recording before starring a work session.")?;
     api.apply_auth_blocking(client.post(api.url("/starred-sessions")).json(&body))
         .send()
         .map_err(|e| e.to_string())?
@@ -226,9 +230,22 @@ fn toggle_saved_session(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn can_start_session(app: &tauri::AppHandle) -> bool {
+    !crate::app_mode::is_managed(app)
+        || crate::health::get_recording_status() == crate::health::RecordingStatus::Recording
+}
+
 /// Both the global shortcut and overlay button start/stop the saved session.
 /// HTTP stays off the UI thread, and every press reads the latest persisted state.
 pub(crate) fn toggle(app: &tauri::AppHandle) -> Result<(), String> {
+    if crate::app_mode::is_managed(app) && !crate::enterprise_policy::recording_authorized() {
+        // Recovery needs the full app window. Do not write a star or open the
+        // small session panel before the recorder has its enterprise grant.
+        crate::window::ShowRewindWindow::Home { page: None }
+            .show(app)
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
     let app = app.clone();
     std::thread::Builder::new()
         .name("starred-session-toggle".into())
@@ -237,7 +254,11 @@ pub(crate) fn toggle(app: &tauri::AppHandle) -> Result<(), String> {
                 tracing::warn!("could not toggle starred session: {error}");
                 crate::notifications::client::send(
                     "Could not update starred session",
-                    "Try again. Your saved sessions have not been removed.",
+                    if can_start_session(&app) {
+                        "Try again. Your saved sessions have not been removed."
+                    } else {
+                        "Check the recording status in Screenpipe before starring a work session."
+                    },
                 );
                 return;
             }
@@ -369,7 +390,8 @@ mod tests {
         let now = chrono::DateTime::parse_from_rfc3339("2026-10-07T17:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
-        let mut first = toggle_body(&[], now);
+        assert!(toggle_body(&[], now, false).is_none());
+        let mut first = toggle_body(&[], now, true).unwrap();
         assert_eq!(first["revision"], 0);
         assert_eq!(first["hd_requested"], false);
         assert_eq!(
@@ -377,16 +399,16 @@ mod tests {
             now + chrono::Duration::minutes(60)
         );
         first["revision"] = serde_json::json!(1);
-        let stopped = toggle_body(&[first.clone()], now + chrono::Duration::minutes(1));
+        let stopped = toggle_body(&[first.clone()], now + chrono::Duration::minutes(1), false).unwrap();
         assert_eq!(stopped["id"], first["id"]);
         assert_eq!(stopped["revision"], 1);
         assert_eq!(
             chrono::DateTime::parse_from_rfc3339(stopped["end"].as_str().unwrap()).unwrap(),
             now + chrono::Duration::minutes(1)
         );
-        let next = toggle_body(&[stopped], now + chrono::Duration::minutes(2));
+        let next = toggle_body(&[stopped], now + chrono::Duration::minutes(2), true).unwrap();
         assert_ne!(next["id"], first["id"]);
-        let immediate = toggle_body(&[first], now);
+        let immediate = toggle_body(&[first], now, true).unwrap();
         assert_eq!(
             chrono::DateTime::parse_from_rfc3339(immediate["end"].as_str().unwrap()).unwrap(),
             now + chrono::Duration::milliseconds(1)

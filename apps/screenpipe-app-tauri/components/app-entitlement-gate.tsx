@@ -86,6 +86,27 @@ function EntitlementShell({
   );
 }
 
+function StarredSessionSetup() {
+  const ui = useGT();
+  const [openFailed, setOpenFailed] = useState(false);
+  const openSetup = async () => {
+    try {
+      const result = await commands.showWindow({ Home: { page: null } });
+      setOpenFailed(result.status !== "ok");
+    } catch {
+      setOpenFailed(true);
+    }
+  };
+  return (
+    <section className="flex flex-col gap-2 rounded-lg border bg-background p-3 text-sm text-foreground">
+      <p>{openFailed
+        ? ui("Open Screenpipe from the tray to check recording setup.")
+        : ui("Finish recording setup in Screenpipe to star a work session.")}</p>
+      <Button size="sm" onClick={openSetup}>{ui("Open Screenpipe")}</Button>
+    </section>
+  );
+}
+
 export function AppEntitlementGate({
   children,
   authenticationStatus = "authenticated",
@@ -845,6 +866,9 @@ export function AppEntitlementGate({
   if (isManagedDeployment && shouldGateForEnterpriseLogin) {
     const signedIn = Boolean(user?.token);
     const retry = signedIn ? retryRecordingAuthorization : null;
+    if (typeof window !== "undefined" && window.location.pathname === "/starred-sessions") {
+      return <StarredSessionSetup />;
+    }
     return (
       <EntitlementShell
         title={retry ? ui("Couldn’t enable recording") : signedIn ? ui("Account not authorized") : ui("Sign in required")}
