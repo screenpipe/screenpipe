@@ -28,14 +28,14 @@
 //!   failure (network down, measurement mismatch) therefore blocks the
 //!   filter rather than falling back to plain TLS.
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use moka::future::Cache;
 use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::OnceCell as AsyncOnceCell;
+use tokio::sync::RwLock as AsyncRwLock;
 
 /// Minimum text length worth sending through the filter. Below this we
 /// assume the text can't contain meaningful PII and skip the round-trip.
@@ -59,6 +59,7 @@ pub enum FilterError {
     Request(reqwest::Error),
     Status(reqwest::StatusCode),
     Attestation(String),
+    Local(String),
 }
 
 impl std::fmt::Display for FilterError {
@@ -67,6 +68,7 @@ impl std::fmt::Display for FilterError {
             FilterError::Request(e) => write!(f, "privacy filter request failed: {}", e),
             FilterError::Status(s) => write!(f, "privacy filter returned status: {}", s),
             FilterError::Attestation(e) => write!(f, "privacy filter attestation failed: {}", e),
+            FilterError::Local(e) => write!(f, "local privacy filter failed: {}", e),
         }
     }
 }
@@ -93,10 +95,17 @@ struct FilterResponse {
 pub struct PrivacyFilter {
     enclave: String,
     repo: String,
-    /// Built lazily on first `filter()` call so attestation cost (~1-2s
+    /// Optional in-process redactor (`v52_multilingual_sensitive_int8_onnx` /
+    /// regex+AI `Pipeline`) registered when `pii_backend == "local"`. Keeps
+    /// `/search?filter_pii=true` and `privacy_filter: true` pipes 100% local
+    /// and immune to sleep/wake network drops.
+    local_redactor: RwLock<Option<Arc<dyn screenpipe_redact::Redactor>>>,
+    /// Built lazily on first remote `filter()` call so attestation cost (~1-2s
     /// hardware-attestation + Sigstore + cert-pinning) doesn't fire at
-    /// engine startup for users who never enable PII filtering.
-    client: AsyncOnceCell<tinfoil::Client>,
+    /// engine startup for users who never enable cloud PII filtering.
+    /// Wrapped in `AsyncRwLock` so stale pooled sockets after OS sleep/wake
+    /// can be evicted and re-attested once on transport failure.
+    client: AsyncRwLock<Option<Arc<tinfoil::Client>>>,
     cache: Cache<[u8; 32], Arc<String>>,
 }
 
@@ -110,31 +119,80 @@ impl PrivacyFilter {
         Self {
             enclave,
             repo,
-            client: AsyncOnceCell::new(),
+            local_redactor: RwLock::new(None),
+            client: AsyncRwLock::new(None),
             cache,
         }
     }
 
-    /// Verify the enclave + return its attested HTTP client. The Tinfoil SDK
+    /// Register (or clear) an in-process local [`screenpipe_redact::Redactor`]
+    /// for `/search?filter_pii=true`.
+    pub fn set_local_redactor(&self, redactor: Option<Arc<dyn screenpipe_redact::Redactor>>) {
+        if let Ok(mut slot) = self.local_redactor.write() {
+            *slot = redactor;
+        }
+        self.cache.invalidate_all();
+    }
+
+    fn current_local_redactor(&self) -> Option<Arc<dyn screenpipe_redact::Redactor>> {
+        self.local_redactor.read().ok().and_then(|g| g.clone())
+    }
+
+    /// Verify the enclave + return its attested client. The Tinfoil SDK
     /// does the AMD SEV-SNP attestation, Sigstore signature check, and
     /// measurement comparison all inside `Client::new`; we cache the result
     /// so subsequent calls reuse the verified connection pool.
-    async fn http(&self) -> Result<&reqwest::Client, FilterError> {
-        let client = self
-            .client
-            .get_or_try_init(|| async {
-                // The privacy-filter container itself doesn't enforce a
-                // bearer token (its /filter endpoint is open inside the
-                // attested enclave), so the api_key here is just a
-                // placeholder for the SDK constructor.
-                tinfoil::Client::new(&self.enclave, &self.repo, "")
-                    .await
-                    .map_err(|e| FilterError::Attestation(e.to_string()))
-            })
-            .await?;
-        client
+    async fn attested_client(&self) -> Result<Arc<tinfoil::Client>, FilterError> {
+        {
+            let guard = self.client.read().await;
+            if let Some(existing) = guard.as_ref() {
+                return Ok(Arc::clone(existing));
+            }
+        }
+        let mut guard = self.client.write().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let fresh = Arc::new(
+            tinfoil::Client::new(&self.enclave, &self.repo, "")
+                .await
+                .map_err(|e| FilterError::Attestation(e.to_string()))?,
+        );
+        *guard = Some(Arc::clone(&fresh));
+        Ok(fresh)
+    }
+
+    async fn evict_attested_client(&self, stale: &Arc<tinfoil::Client>) {
+        let mut guard = self.client.write().await;
+        if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, stale)) {
+            *guard = None;
+        }
+    }
+
+    async fn send_enclave_once(
+        &self,
+        client: &tinfoil::Client,
+        text: &str,
+    ) -> Result<String, FilterError> {
+        let http = client
             .http_client()
-            .map_err(|e| FilterError::Attestation(e.to_string()))
+            .map_err(|e| FilterError::Attestation(e.to_string()))?;
+        let resp = http
+            .post(format!("https://{}/filter", self.enclave))
+            .timeout(Duration::from_secs(5))
+            .json(&FilterRequest {
+                text,
+                include_spans: false,
+            })
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            return Err(FilterError::Status(resp.status()));
+        }
+
+        let parsed: FilterResponse = resp.json().await?;
+        Ok(parsed.redacted)
     }
 
     /// Redact a single text. Returns the original unchanged if it's shorter
@@ -152,23 +210,29 @@ impl PrivacyFilter {
             return Ok((*cached).clone());
         }
 
-        let http = self.http().await?;
-        let resp = http
-            .post(format!("https://{}/filter", self.enclave))
-            .timeout(Duration::from_secs(5))
-            .json(&FilterRequest {
-                text,
-                include_spans: false,
-            })
-            .send()
-            .await?;
-
-        if !resp.status().is_success() {
-            return Err(FilterError::Status(resp.status()));
+        if let Some(local) = self.current_local_redactor() {
+            let out = local
+                .redact_complete(text)
+                .await
+                .map_err(|e| FilterError::Local(e.to_string()))?;
+            let redacted = Arc::new(out.redacted);
+            self.cache.insert(key, redacted.clone()).await;
+            return Ok((*redacted).clone());
         }
 
-        let parsed: FilterResponse = resp.json().await?;
-        let redacted = Arc::new(parsed.redacted);
+        let client = self.attested_client().await?;
+        let raw_redacted = match self.send_enclave_once(&client, text).await {
+            Ok(r) => r,
+            Err(FilterError::Request(_)) => {
+                // Pooled HTTP/2 sockets inside `tinfoil::Client` go stale across
+                // macOS sleep/wake; evict once and retry on a fresh session.
+                self.evict_attested_client(&client).await;
+                let fresh = self.attested_client().await?;
+                self.send_enclave_once(&fresh, text).await?
+            }
+            Err(other) => return Err(other),
+        };
+        let redacted = Arc::new(raw_redacted);
         self.cache.insert(key, redacted.clone()).await;
         Ok((*redacted).clone())
     }
@@ -186,6 +250,11 @@ impl PrivacyFilter {
 }
 
 static INSTANCE: OnceCell<Arc<PrivacyFilter>> = OnceCell::new();
+
+/// Register (or clear) the process-wide local redactor used by `/search?filter_pii=true`.
+pub fn set_global_local_redactor(redactor: Option<Arc<dyn screenpipe_redact::Redactor>>) {
+    global().set_local_redactor(redactor);
+}
 
 /// Global handle. Enclave host + repo come from
 /// `SCREENPIPE_PRIVACY_FILTER_ENCLAVE` / `SCREENPIPE_PRIVACY_FILTER_REPO`,
@@ -271,5 +340,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out, vec!["alpha-cached", "beta-cached", "gamma-cached"]);
+    }
+
+    #[tokio::test]
+    async fn local_redactor_filters_batch_and_caches_without_network() {
+        let f = PrivacyFilter::new("never.invalid".to_string(), "test/never".to_string());
+        let local = Arc::new(screenpipe_redact::Pipeline::regex_only().with_all_pii_policy())
+            as Arc<dyn screenpipe_redact::Redactor>;
+        f.set_local_redactor(Some(local));
+
+        let out = f
+            .filter_batch(vec![
+                "reach out to louis.beaumont@gmail.com tomorrow".into(),
+                "hi".into(),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(out[0], "reach out to [EMAIL] tomorrow");
+        assert_eq!(out[1], "hi");
     }
 }

@@ -72,11 +72,21 @@ pub(crate) async fn seal_after(
             None,
         );
         crate::storage::diagnostics::stage("selecting_staged_elements");
+        let (required_surfaces, record_limit): (i64, i64) =
+            sqlx::query_as("SELECT required_surfaces,record_limit FROM storage_metadata")
+                .fetch_one(pool)
+                .await?;
+        let (index_name, predicate) = if required_surfaces == 0 {
+            (super::LIVE_INDEX, super::LIVE_PREDICATE)
+        } else {
+            (super::SEALABLE_REDACTED_INDEX, super::SEALABLE_REDACTED_PREDICATE)
+        };
         let lower = after.map_or_else(|| "1".to_owned(), |id| format!("id>{id}"));
         let id: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT id FROM _bulk_element_rows WHERE _archive_deleted=0 AND {lower} AND ({}) ORDER BY id LIMIT 1",
-            TABLE.sealable()
+            "SELECT id FROM _bulk_element_rows INDEXED BY {index_name} WHERE {predicate} AND {lower} AND ({})<=? ORDER BY id LIMIT 1",
+            TABLE.all_bytes("")
         )))
+        .bind(record_limit)
         .fetch_optional(pool)
         .await?;
         let Some(id) = id else { return Ok((0, after)) };
@@ -258,16 +268,31 @@ async fn rewrite(
         } else {
             "_bulk_element_rows"
         };
-        let visible = if range.is_some() {
-            "1"
+        let candidates: Vec<(i64, i64)> = if range.is_some() {
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT id,{} FROM elements WHERE id BETWEEN ? AND ? AND {lower} AND ({}) ORDER BY id LIMIT {FILE_ROWS}",
+                TABLE.all_bytes(""),
+                TABLE.eligible
+            )))
+            .bind(first)
+            .bind(last)
+            .fetch_all(pool)
+            .await?
         } else {
-            "_archive_deleted=0"
+            let (index_name, predicate) = if policy.1 == 0 {
+                (super::LIVE_INDEX, super::LIVE_PREDICATE)
+            } else {
+                (super::SEALABLE_REDACTED_INDEX, super::SEALABLE_REDACTED_PREDICATE)
+            };
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT id,{} FROM _bulk_element_rows INDEXED BY {index_name} WHERE {predicate} AND id BETWEEN ? AND ? AND {lower} ORDER BY id LIMIT {FILE_ROWS}",
+                TABLE.all_bytes("")
+            )))
+            .bind(first)
+            .bind(last)
+            .fetch_all(pool)
+            .await?
         };
-        let candidates: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT id,{} FROM {source} WHERE id BETWEEN ? AND ? AND {lower} AND {visible} AND ({}) ORDER BY id LIMIT {FILE_ROWS}",
-            TABLE.all_bytes(""), TABLE.eligible
-        )))
-        .bind(first).bind(last).fetch_all(pool).await?;
         let mut ids = Vec::new();
         let mut bytes = 0usize;
         for (id, size) in candidates {

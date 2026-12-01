@@ -2356,6 +2356,8 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
             // Opt-in pseudonym tokens (no-op when `pseudonymizer` is None
             // or the adapter is span-less, i.e. tinfoil).
             let pipeline = pipeline.with_pseudonyms(pseudonymizer);
+            let search_filter_arc = (!use_tinfoil)
+                .then(|| Arc::new(pipeline.with_all_pii_policy()) as Arc<dyn Redactor>);
             let pipeline_arc = Arc::new(pipeline) as Arc<dyn Redactor>;
 
             // WHICH columns to scrub, from the `piiRedactionColumns` setting
@@ -2368,6 +2370,7 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
                 columns,
                 ..Default::default()
             };
+            screenpipe_engine::privacy_filter::set_global_local_redactor(search_filter_arc);
             let _worker_handle = Worker::new_with_writer(pool, writer, pipeline_arc, worker_cfg)
                 .with_frame_storage(frame_storage_db)
                 .with_database_error_hook(database_error_hook)
