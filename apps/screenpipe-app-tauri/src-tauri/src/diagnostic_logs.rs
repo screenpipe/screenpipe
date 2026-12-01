@@ -198,10 +198,14 @@ async fn redact_files_with_migration(
             let inventory_root = root.clone();
             // This request-only scan is independent of the engine, DB and
             // local HTTP API, and never occupies an async recording worker.
-            let inventory =
-                tokio::task::spawn_blocking(move || storage::collect(&inventory_root, days))
-                    .await
-                    .map_err(|error| format!("storage support inventory failed: {error}"))?;
+            let scan = tokio::task::spawn_blocking(move || storage::collect(&inventory_root, days));
+            // A filesystem call can outlast the scan's cooperative budget.
+            // Keep the requested logs available even when the disk is stalled.
+            let inventory = match tokio::time::timeout(Duration::from_secs(3), scan).await {
+                Ok(Ok(report)) => serde_json::json!(report),
+                Ok(Err(_)) => serde_json::json!({"complete": false, "reason": "inventory_failed"}),
+                Err(_) => serde_json::json!({"complete": false, "reason": "inventory_timed_out"}),
+            };
             let inventory = serde_json::to_string_pretty(&serde_json::json!({
                 "filesystem": inventory, "saved_recording_settings": settings
             }))
