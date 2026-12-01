@@ -11372,6 +11372,7 @@ dependencies = [
  "screenpipe-db",
  "serde",
  "serde_json",
+ "tokio",
  "tracing",
  "url",
  "windows 0.58.0",

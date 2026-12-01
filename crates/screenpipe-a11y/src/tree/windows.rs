@@ -7,6 +7,7 @@
 //! Reuses the UIA CacheRequest-based capture from `platform::windows_uia` to walk
 //! the focused window's tree and extract all visible text — matching macOS behavior.
 
+use super::windows_uia_deadline::{is_tree_suppressed, UiaTreeRequests};
 use super::{
     apply_focused_window_filters, AccessibilityTreeNode, FocusedWindowFilterResult, NodeBounds,
     SkipReason, TreeSnapshot, TreeWalkResult, TreeWalkerConfig, TreeWalkerPlatform,
@@ -19,11 +20,11 @@ use anyhow::Result;
 use chrono::Utc;
 use screenpipe_core::window_pattern::{self, WindowPattern};
 use std::cell::UnsafeCell;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tracing::debug;
 
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HWND, MAX_PATH, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
@@ -83,6 +84,7 @@ const SKIP_TYPES: &[&str] = &[
 ];
 
 const RPC_E_CHANGED_MODE_CODE: i32 = 0x80010106u32 as i32;
+const DEFAULT_UIA_PROVIDER_RESPONSE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// UIA control types that carry user-visible text in name or value.
 const TEXT_TYPES: &[&str] = &[
@@ -437,6 +439,18 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
 
         debug!(app = %app_name, pid, title = %window_name, "a11y: capturing window tree");
 
+        let requests = UiaTreeRequests {
+            executable: executable_key(pid).map(Into::into),
+            timeout: self
+                .config
+                .windows_uia_response_timeout
+                .unwrap_or(DEFAULT_UIA_PROVIDER_RESPONSE_TIMEOUT),
+            watch: self.config.windows_uia_watch.as_ref(),
+        };
+        if requests.is_slow() {
+            return Ok(TreeWalkResult::NotFound);
+        }
+
         // Use adaptive budget overrides when set
         let effective_timeout = self.config.effective_walk_timeout();
         // Adaptive pressure changes how much work a slice admits, never the
@@ -470,11 +484,12 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
                 uia.stop_retained_capture(&mut old);
             }
             *retained_identity = None;
-            match uia.start_retained_capture(hwnd, semantic) {
+            match uia.start_retained_capture(hwnd, semantic, &requests) {
                 Ok(capture) => {
                     *retained = Some(capture);
                     *retained_identity = Some(identity);
                 }
+                Err(_) if requests.is_slow() => return Ok(TreeWalkResult::NotFound),
                 Err(error) => {
                     #[cfg(test)]
                     eprintln!(
@@ -501,14 +516,21 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
             }
         }
         let slice_timeout = remaining_budget.min(std::time::Duration::from_millis(12));
-        let captured = match uia.advance_retained_capture(
+        let capture_result = uia.advance_retained_capture(
             retained.as_mut().expect("retained capture initialized"),
             32,
             retained_max_nodes,
             slice_timeout,
             browser_document_kind(&app_lower),
             url_policy_requires_fresh,
-        ) {
+            &requests,
+        );
+        if requests.is_slow() {
+            // The caller may have already retired this worker while UIA was
+            // outstanding. Its existing suspend path removes subscriptions.
+            return Ok(TreeWalkResult::NotFound);
+        }
+        let captured = match capture_result {
             Ok(captured) => captured,
             Err(error) => {
                 #[cfg(test)]
@@ -717,20 +739,50 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
     }
 }
 
+/// Whether Windows AX has stopped retrieving trees for this process image.
+pub fn windows_uia_tree_suppressed(pid: i32) -> bool {
+    u32::try_from(pid)
+        .ok()
+        .and_then(executable_key)
+        .is_some_and(|path| is_tree_suppressed(&path))
+}
+
+fn executable_key(pid: u32) -> Option<String> {
+    with_executable_path(pid, |path| String::from_utf16_lossy(path).to_lowercase())
+}
+
+fn with_executable_path<T>(pid: u32, read: impl FnOnce(&[u16]) -> T) -> Option<T> {
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let query = |path: &mut [u16]| {
+        let mut path_len = path.len() as u32;
+        unsafe {
+            QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                PWSTR(path.as_mut_ptr()),
+                &mut path_len,
+            )?;
+        }
+        Ok::<_, windows::core::Error>(path_len as usize)
+    };
+    let mut path = [0u16; MAX_PATH as usize];
+    let result = match query(&mut path) {
+        Ok(len) => Some(read(&path[..len])),
+        Err(error) if error.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() => {
+            let mut long_path = vec![0u16; 32_768];
+            query(&mut long_path)
+                .ok()
+                .map(|len| read(&long_path[..len]))
+        }
+        Err(_) => None,
+    };
+    let _ = unsafe { CloseHandle(process) };
+    result
+}
+
 fn windows_app_version(pid: u32, identity: &str) -> Option<String> {
     super::app_version::cached_app_version(format!("windows:{pid}:{identity}"), || unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut path = vec![0u16; 32_768];
-        let mut path_len = path.len() as u32;
-        let query_result = QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_WIN32,
-            PWSTR(path.as_mut_ptr()),
-            &mut path_len,
-        );
-        let _ = CloseHandle(process);
-        query_result.ok()?;
-        path.truncate(path_len as usize);
+        let mut path = with_executable_path(pid, <[u16]>::to_vec)?;
         path.push(0);
 
         let path = PCWSTR(path.as_ptr());

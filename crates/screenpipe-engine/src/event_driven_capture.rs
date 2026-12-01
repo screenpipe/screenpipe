@@ -49,17 +49,10 @@ use tracing::{debug, error, info, warn};
 const CAPTURE_OPERATION_TIMEOUT: Duration = Duration::from_secs(20);
 #[cfg(not(target_os = "macos"))]
 const CAPTURE_OPERATION_TIMEOUT: Duration = Duration::from_secs(15);
-const TREE_WALK_WORKER_TIMEOUT_GRACE: Duration = Duration::from_millis(750);
 const WARM_VISUAL_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 const WARM_FOCUS_BACKSTOP_INTERVAL: Duration = Duration::from_secs(1);
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 const CONTEXT_CAPTURE_SETTLE: Duration = Duration::from_millis(750);
-
-fn tree_walk_worker_timeout(config: &TreeWalkerConfig) -> Duration {
-    config
-        .effective_walk_timeout()
-        .saturating_add(TREE_WALK_WORKER_TIMEOUT_GRACE)
-}
 
 /// Debug-only one-shot fault state for the exact production symptom where all
 /// monitor tasks remain alive but stop issuing capture heartbeats:
@@ -3769,8 +3762,16 @@ async fn do_capture(
     }
 
     use screenpipe_a11y::tree::TreeWalkResult;
+    #[cfg(target_os = "windows")]
+    let slow_uia_provider = monitor_hosts_focus
+        && screenshot_focus_pid
+            .or_else(|| get_foreground_window_identity_fresh().map(|target| target.pid))
+            .is_some_and(screenpipe_a11y::tree::windows_uia_tree_suppressed);
+    #[cfg(not(target_os = "windows"))]
+    let slow_uia_provider = false;
+
     let mut defer_text_extraction = false;
-    if let Some(ref app) = trigger_app {
+    if let Some(app) = trigger_app.as_ref().filter(|_| !slow_uia_provider) {
         let decision = walk_budget.should_walk(app);
         if !decision.walk && !bypass_capture_throttles {
             if cfg!(target_os = "windows") {
@@ -3805,7 +3806,11 @@ async fn do_capture(
     // different monitor would both waste work and pair unrelated pixels with
     // that window's tree, identity, and dedup hash. Non-focused monitors use
     // the screenshot-only path below instead.
-    let tree_walk_result = if monitor_hosts_focus && defer_text_extraction {
+    let tree_walk_result = if slow_uia_provider {
+        // A run-level UIA timeout uses the existing unavailable-tree OCR
+        // path, including on checkpoints, rather than temporary AX backoff.
+        None
+    } else if monitor_hosts_focus && defer_text_extraction {
         // The normal walk checks these filters before any provider request.
         // Preserve that gate when no walk is admitted. URL, ignored popup and
         // DRM policies need fresh tree data; fail closed when it is unavailable.
@@ -3820,7 +3825,7 @@ async fn do_capture(
         }
         None
     } else if monitor_hosts_focus {
-        let worker_timeout = tree_walk_worker_timeout(&config);
+        let worker_timeout = config.worker_watchdog_timeout();
         match params
             .tree_walker
             .walk_with_timeout(config, worker_timeout)
