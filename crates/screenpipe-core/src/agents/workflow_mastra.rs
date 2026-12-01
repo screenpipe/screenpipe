@@ -29,12 +29,12 @@ struct WorkflowPrompt<'a> {
 
 impl WorkflowMastraExecutor {
     pub(crate) fn from_env(pi: Arc<dyn AgentExecutor>) -> Option<Self> {
-        Some(Self {
-            runner: std::env::var_os(RUNNER_ENV)
-                .filter(|path| !path.is_empty())?
-                .into(),
-            pi,
-        })
+        let runner = std::env::var_os(RUNNER_ENV).filter(|path| !path.is_empty())?;
+        Some(Self::new(runner.into(), pi))
+    }
+
+    pub(crate) fn new(runner: PathBuf, pi: Arc<dyn AgentExecutor>) -> Self {
+        Self { runner, pi }
     }
 
     async fn execute_workflow(
@@ -95,7 +95,7 @@ impl WorkflowMastraExecutor {
         anyhow::ensure!(!job.model.trim().is_empty(), "Choose a Workflows AI model");
         anyhow::ensure!(
             self.runner.is_absolute() && self.runner.is_file(),
-            "Set {RUNNER_ENV} to the absolute path of the Mastra runner"
+            "The local Mastra workflow runner is missing. Reinstall Screenpipe or check {RUNNER_ENV}."
         );
         let bun =
             pi::find_bun_executable().context("Bun is required for the Mastra workflow runner")?;
@@ -122,6 +122,11 @@ impl WorkflowMastraExecutor {
         #[cfg(unix)]
         command.process_group(0);
 
+        tracing::info!(
+            task,
+            provider = job.provider,
+            "starting Mastra workflow runner"
+        );
         let mut child = command
             .spawn()
             .context("Starting the local Mastra workflow runner")?;

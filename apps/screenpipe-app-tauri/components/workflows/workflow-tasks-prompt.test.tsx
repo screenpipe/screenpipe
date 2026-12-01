@@ -5,10 +5,11 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkflowTasksPrompt } from "./workflow-tasks-prompt";
 
-const f = vi.hoisted(() => ({ settings: {} as any, update: vi.fn() }));
-vi.mock("@/lib/hooks/use-settings", () => ({ useSettings: () => ({ settings: f.settings, updateSettings: f.update }) }));
+const f = vi.hoisted(() => ({ settings: {} as any, loaded: true, update: vi.fn() }));
+vi.mock("@/lib/hooks/use-settings", () => ({ useSettings: () => ({ settings: f.settings, isSettingsLoaded: f.loaded, updateSettings: f.update }) }));
 vi.mock("./workflow-sharing-controls", () => ({ WorkflowSharingControls: ({ onDone }: { onDone: () => void }) => <button onClick={onDone}>Skip sharing</button> }));
 beforeEach(() => {
+  f.loaded = true;
   f.settings = { user: { id: "fixture-user" }, workflowSharingPromptSeen: { "fixture-user": "2026-11-25" } };
   f.update.mockReset().mockImplementation(async patch => { f.settings = { ...f.settings, ...patch }; });
 });
@@ -154,6 +155,21 @@ describe("workflow schedule control", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     await enable(); await waitFor(() => expect(toggle()).toBeChecked());
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+  it("keeps the previous notice dismissal for the same account after an upgrade", async () => {
+    f.loaded = false;
+    f.settings.workflowSharingPromptSeen = {};
+    const tasks = service([true, true, true, true]);
+    const view = render(<WorkflowTasksPrompt active requested tasks={tasks} />);
+    await loaded();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    f.settings.workflowSharingPromptSeen = { "fixture-user": "2026-09-23" };
+    f.loaded = true;
+    view.rerender(<WorkflowTasksPrompt active requested tasks={tasks} />);
+    expect(toggle()).toBeChecked();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(tasks.enable).not.toHaveBeenCalled();
+    expect(f.update).not.toHaveBeenCalled();
   });
   it("offers sharing before the recorder or automatic-update access is ready", async () => {
     f.settings.workflowSharingPromptSeen = {};
