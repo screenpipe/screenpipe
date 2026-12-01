@@ -5,7 +5,19 @@
 use screenpipe_core::paths::{
     default_screenpipe_data_dir, ensure_spotlight_excluded, ensure_spotlight_excluded_best_effort,
 };
-use std::{fs, net::IpAddr, path::PathBuf, sync::OnceLock};
+use std::{
+    fs,
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::ffi::OsStrExt;
+#[cfg(target_os = "windows")]
+use std::path::{Component, Prefix};
+#[cfg(target_os = "windows")]
+use windows::{core::PCWSTR, Win32::Storage::FileSystem::GetDriveTypeW};
 
 static APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -147,10 +159,93 @@ pub fn selected_recording_data_dir(data_dir_setting: &str) -> anyhow::Result<Pat
     Ok(path)
 }
 
+#[cfg(target_os = "windows")]
+fn ensure_local_recording_data_dir(path: &Path) -> anyhow::Result<()> {
+    fn reject_unc(path: &Path) -> anyhow::Result<()> {
+        if matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _))
+        ) {
+            anyhow::bail!(
+                "network locations cannot be used for live recordings; choose a folder on a local drive"
+            );
+        }
+        Ok(())
+    }
+
+    fn reject_remote_drive(path: &Path) -> anyhow::Result<()> {
+        const DRIVE_REMOTE: u32 = 4;
+        let drive = match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+                    format!("{}:\\", char::from(letter))
+                }
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+        let wide: Vec<u16> = std::ffi::OsStr::new(&drive)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 drive root and remains alive
+        // for the duration of the call. GetDriveTypeW requires the trailing slash.
+        if unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) } == DRIVE_REMOTE {
+            anyhow::bail!(
+                "network locations cannot be used for live recordings; choose a folder on a local drive"
+            );
+        }
+        Ok(())
+    }
+
+    reject_unc(path)?;
+    reject_remote_drive(path)?;
+
+    // Canonicalize the nearest existing ancestor to catch directory aliases
+    // without creating or probing anything on the selected location.
+    let mut ancestor = path;
+    loop {
+        match fs::metadata(ancestor) {
+            Ok(_) => {
+                let canonical = ancestor.canonicalize().map_err(|error| {
+                    anyhow::anyhow!(
+                        "cannot inspect recording data directory {}: {error}",
+                        ancestor.display()
+                    )
+                })?;
+                reject_unc(&canonical)?;
+                reject_remote_drive(&canonical)?;
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ancestor = ancestor.parent().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "cannot inspect recording data directory {}: no existing ancestor",
+                        path.display()
+                    )
+                })?;
+            }
+            Err(error) => {
+                return Err(anyhow::anyhow!(
+                    "cannot inspect recording data directory {}: {error}",
+                    ancestor.display()
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn ensure_local_recording_data_dir(_path: &Path) -> anyhow::Result<()> {
+    Ok(())
+}
+
 /// Prepare only the selected recording directory. Access failures stay errors
 /// so the database lifecycle can retry that same location when storage returns.
 pub fn resolve_data_dir(data_dir_setting: &str) -> anyhow::Result<PathBuf> {
     let path = selected_recording_data_dir(data_dir_setting)?;
+    ensure_local_recording_data_dir(&path)?;
     fs::create_dir_all(path.join("data"))?;
     ensure_spotlight_excluded_best_effort(&path);
     Ok(path)
@@ -170,6 +265,8 @@ pub async fn validate_data_dir(path: String) -> Result<(), String> {
     if !p.is_absolute() {
         return Err("Path must be absolute".to_string());
     }
+
+    ensure_local_recording_data_dir(&p).map_err(|error| error.to_string())?;
 
     // Try to create the directory (and the data subdirectory)
     fs::create_dir_all(p.join("data")).map_err(|e| format!("Cannot create directory: {}", e))?;
@@ -330,6 +427,41 @@ mod tests {
     #[test]
     fn test_resolve_relative_path_does_not_substitute_another_database() {
         assert!(resolve_data_dir("relative/path").is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn direct_unc_is_rejected_before_creating_any_directory() {
+        let path = PathBuf::from(r"\\server.invalid\share\new-recordings");
+        let settings_error = validate_data_dir(path.to_string_lossy().into_owned())
+            .await
+            .unwrap_err();
+        assert!(settings_error.contains("network locations"));
+        let error = resolve_data_dir(path.to_str().unwrap()).unwrap_err();
+        assert!(error.to_string().contains("network locations"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn verbatim_unc_is_rejected_before_creating_any_directory() {
+        let path = PathBuf::from(r"\\?\UNC\server.invalid\share\new-recordings");
+        let settings_error = validate_data_dir(path.to_string_lossy().into_owned())
+            .await
+            .unwrap_err();
+        assert!(settings_error.contains("network locations"));
+        let error = resolve_data_dir(path.to_str().unwrap()).unwrap_err();
+        assert!(error.to_string().contains("network locations"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn new_local_folder_is_accepted_by_settings_and_recorder() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("new-recordings");
+        validate_data_dir(path.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert_eq!(resolve_data_dir(path.to_str().unwrap()).unwrap(), path);
     }
 
     #[test]
