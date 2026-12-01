@@ -30,6 +30,7 @@
  * survives app restart. Delete removes the file.
  */
 
+import { isLocalWorkflowTask } from "@/lib/workflows/task-names";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import { useInterval } from "@/lib/hooks/use-interval";
@@ -1085,7 +1086,7 @@ export function ChatSidebar({
       pipeInventoryAuthoritative,
     );
 
-    return orderedNames.map((name) => {
+    return orderedNames.filter(name => !isLocalWorkflowTask(name)).map((name) => {
       const inventoryItem = pipeInventory.find((pipe) => pipe.name === name);
       // Keep a newly completed run visible before the activity inventory
       // refreshes, while deduping the same saved row returned by both sources.

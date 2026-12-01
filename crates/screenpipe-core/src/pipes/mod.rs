@@ -3097,6 +3097,16 @@ pub struct PipeManager {
 }
 
 impl PipeManager {
+    /// Desktop builds ship a self-contained runner. Keep the environment
+    /// override used by the standalone engine and development fixtures.
+    pub fn set_bundled_workflow_runner(&mut self, runner: PathBuf) {
+        if let Some(pi) = self.executors.get("pi").cloned() {
+            self.executors
+                .entry(workflow_mastra::AGENT.to_string())
+                .or_insert_with(|| Arc::new(WorkflowMastraExecutor::new(runner, pi)));
+        }
+    }
+
     pub fn new(
         pipes_dir: PathBuf,
         mut executors: HashMap<String, Arc<dyn AgentExecutor>>,

@@ -29,7 +29,7 @@ export function WorkflowTasksPrompt({ active, tasks = desktopTasks, backendReady
 }) {
 
   const ui = useGT();
-  const { settings, updateSettings } = useSettings();
+  const { settings, updateSettings, isSettingsLoaded } = useSettings();
   const current = useRef(settings);
   current.current = settings;
   const [step, setStep] = useState<"tasks" | "sharing">("tasks");
@@ -57,11 +57,13 @@ export function WorkflowTasksPrompt({ active, tasks = desktopTasks, backendReady
     const account = value.user?.id;
     setOpen(false);
     setStep("tasks");
-    if (active && account && value.workflowSharingPromptSeen?.[account] !== TRAINING_NOTICE_VERSION) {
+    // A previous dismissal suppresses the prompt only. The server still
+    // requires a current notice for training consent.
+    if (active && isSettingsLoaded && account && !value.workflowSharingPromptSeen?.[account]) {
       setStep("sharing");
       setOpen(true);
     }
-  }, [active, settings.user?.id]);
+  }, [active, isSettingsLoaded, settings.user?.id]);
   useEffect(() => { onSetupChange?.(setup?.enabled); }, [setup, onSetupChange]);
   // The build/update action uses this same explicit opt-in dialog. Merely
   // requesting setup must never enable schedules or start an agent.

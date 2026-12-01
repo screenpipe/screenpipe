@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const runner = join(import.meta.dir, "runner.ts");
+const runner = process.env.WORKFLOW_MASTRA_TEST_RUNNER ?? join(import.meta.dir, "runner.ts");
 const task = "workflow-review";
 
 test.each(["ollama", "screenpipe"] as const)("%s streams a review, rereads evidence, recovers from a revision conflict, and finishes", async (provider) => {

@@ -84,6 +84,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useSettings } from "@/lib/hooks/use-settings";
 import { useHealthCheck } from "@/lib/hooks/use-health-check";
 import { useRunningPipes } from "@/lib/hooks/use-running-pipes";
+import { isLocalWorkflowTask } from "@/lib/workflows/task-names";
 import { commands } from "@/lib/utils/tauri";
 import { getE2eSeedFlags } from "@/lib/e2e/native";
 import { shouldAcceptTitleSource } from "@/lib/utils/chat-title";
@@ -361,7 +362,7 @@ function HomeContent() {
   const workflowsActive = workflowsAvailable && requestedMode === "workflows";
   useEffect(() => { if (workflowsActive) setWorkflowsVisited(true); }, [workflowsActive]);
   const runningPipes = useRunningPipes();
-  const runningPipeCount = runningPipes.length;
+  const runningPipeCount = runningPipes.filter(pipe => !isLocalWorkflowTask(pipe.pipeName)).length;
   const selectChatConversation = useCallback((id: string) => {
     setActiveSection("home");
     useChatStore.getState().actions.setCurrent(id);

@@ -9,6 +9,11 @@ import {
 } from "./pipe-visibility";
 
 describe("pipe visibility", () => {
+  it.each(["workflow-discover", "workflow-discovery"])("keeps %s in Workflows", name => {
+    expect(shouldShowInMyPipes({ config: { name, schedule: "every 1h" }, is_bundled_builtin: false })).toBe(false);
+    expect(shouldShowInMyPipes({ config: { name: name + "-custom", schedule: "every 1h" } })).toBe(true);
+  });
+
   it("hides an untouched bundled manual template", () => {
     expect(
       shouldShowInMyPipes({

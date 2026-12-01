@@ -1,12 +1,11 @@
 # Mastra workflow generation
 
-This is an opt-in development runner for the desktop and standalone recorder.
-It runs Discover, Deepen, Review and Maintain with Mastra using the Workflows AI selection. The existing Screenpipe scheduler owns run status,
+The desktop app bundles the Mastra runner for Discover, Deepen, Review and Maintain with Intelligent, Screenpipe Cloud and Ollama. The existing Screenpipe scheduler owns run status,
 cancellation, retries and handoffs. The workspace API owns catalog writes,
 evidence verification, revisions and receipts.
 
-From the repository root, install the runner dependencies with Bun. Set these
-variables in the environment of your Screenpipe development process.
+To run directly from source, install the runner dependencies with Bun and set
+the development override.
 
 ```sh
 (cd packages/workflow-mastra && bun install --frozen-lockfile)
@@ -20,7 +19,7 @@ Screenpipe Cloud with model `auto`. Screenpipe Cloud presets use their named
 model, and explicitly selected Ollama presets use their loopback endpoint.
 Other providers use their existing executor.
 
-Unset `SCREENPIPE_MASTRA_RUNNER` and restart to return these tasks to Pi.
+Unset `SCREENPIPE_MASTRA_RUNNER` and restart to use the bundled runner on desktop or the existing executor on a standalone recorder.
 The Mastra runner uses the per-task recorder token for evidence and workspace
 tools. It can investigate chat activity present in Screenpipe captures.
 Direct chat-log files and shell tools are outside its scope.
