@@ -1694,10 +1694,9 @@ mod imp {
         match request(policy_url).send().await {
             Ok(response) => Ok(response),
             Err(error) => {
-                // An HTTP response is authoritative. Retry only a transport
-                // failure, and let the existing poll handle expired deadlines.
-                let alternate =
-                    alternate_url.filter(|_| error.is_request() && !error.is_timeout());
+                // An HTTP response is authoritative. Retry only when the
+                // request failed before receiving one, including a timeout.
+                let alternate = alternate_url.filter(|_| error.is_request());
                 let cause = ee_sync::http_error_detail("policy request", error);
                 let Some(alternate) = alternate else {
                     return Err(NativePolicyFetchError::Unavailable(cause));
@@ -1870,7 +1869,7 @@ mod imp {
                 // Do not replay enrollment after an ambiguous POST outcome.
                 // A connection error occurs before the heartbeat reached the server.
                 let alternate = alternate_authorization_endpoint(heartbeat_url)
-                    .filter(|_| error.is_connect() && !error.is_timeout());
+                    .filter(|_| error.is_connect());
                 let cause = ee_sync::http_error_detail("heartbeat request", error);
                 let Some(alternate) = alternate else {
                     return Err(NativePolicyFetchError::Unavailable(cause));
@@ -4592,7 +4591,8 @@ mod imp {
             .await
             .unwrap();
             assert!(report.contains("trying alternate policy endpoint"), "{report}");
-            assert!(report.to_lowercase().contains("refused"), "{report}");
+            assert!(report.contains("tcp connect error"), "{report}");
+            assert!(report.contains("os error"), "{report}");
             assert!(!report.contains("private-fixture-license"));
             assert!(!report.contains("private-fixture-signature"));
         }
