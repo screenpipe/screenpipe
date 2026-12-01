@@ -861,6 +861,26 @@ fn should_suspend_on_focus_away(was_active: bool, is_active: bool) -> bool {
     was_active && !is_active
 }
 
+/// Whether a screenshot of a display releases that display's screenshot
+/// stream afterwards. Only a sparse Warm sample of a display that does not
+/// host focus does, so no preview keeps running through Warm state.
+///
+/// A display the scheduler keeps Active is captured at its normal rate even
+/// when the focused window is elsewhere: the scheduler follows the cursor,
+/// focus hosting follows the focused window, and after 30s without focus
+/// events every display is Active. Releasing after each of those frames made
+/// the next capture open a new ScreenCaptureKit stream every one to three
+/// seconds, each start another round of work for macOS's capture and privacy
+/// services (#7955). Leaving Active still releases the stream on the
+/// focus-away edge.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn should_release_unfocused_screenshot_stream(
+    monitor_hosts_focus: bool,
+    sparse_background_capture: bool,
+) -> bool {
+    !monitor_hosts_focus && sparse_background_capture
+}
+
 type MonitorBounds = (i32, i32, i32, i32);
 
 fn monitor_bounds(monitor: &SafeMonitor) -> MonitorBounds {
@@ -1262,6 +1282,9 @@ pub(crate) async fn event_driven_capture_loop(
                         .is_some_and(|rx| rx.borrow().screenshot_disabled),
                 false, // hd not active at startup (Manual is dedup-exempt anyway)
                 false, // not in a meeting at startup
+                // One sample before the loop knows the focus state: an
+                // unfocused display still releases its stream afterwards.
+                true,
                 &mut last_screenshot_focus_pid,
             ),
         )
@@ -1837,6 +1860,9 @@ pub(crate) async fn event_driven_capture_loop(
         #[cfg(target_os = "windows")]
         let mut context_transition_observed = false;
         let mut trigger: Option<CaptureTrigger>;
+        // A Warm visual-change sample is the only sparse capture of a
+        // display; every other path runs at the display's normal rate.
+        let sparse_background_capture = warm_trigger_override.is_some();
         if let Some(warm) = warm_trigger_override.take() {
             trigger = Some(warm);
         } else if trigger_channel_closed {
@@ -2243,6 +2269,7 @@ pub(crate) async fn event_driven_capture_loop(
                         screenshot_disabled,
                         hd_active,
                         in_meeting,
+                        sparse_background_capture,
                         &mut last_screenshot_focus_pid,
                     ),
                 )
@@ -3451,6 +3478,7 @@ async fn do_capture(
     screenshot_disabled: bool,
     hd_active: bool,
     in_meeting: bool,
+    #[allow(unused_variables)] sparse_background_capture: bool,
     #[allow(unused_variables)] last_screenshot_focus_pid: &mut Option<i32>,
 ) -> Result<CaptureOutput> {
     // Select once per capture, so enabling the ledger does not require
@@ -3593,7 +3621,7 @@ async fn do_capture(
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let captured_at = native_captured_at.unwrap_or_else(Utc::now);
     #[cfg(target_os = "macos")]
-    if !monitor_hosts_focus {
+    if should_release_unfocused_screenshot_stream(monitor_hosts_focus, sparse_background_capture) {
         // A sparse background-display screenshot must not leave a continuous
         // preview running throughout Warm state. HD has a separate owner.
         screenpipe_screen::stream_invalidation::release_screenshot_stream(params.monitor_id);
@@ -6805,6 +6833,26 @@ mod tests {
         assert!(
             !should_release_on_pause_entry(false, false),
             "active steady-state: must NOT release"
+        );
+    }
+
+    #[test]
+    fn unfocused_display_releases_its_stream_only_after_a_warm_sample() {
+        assert!(
+            should_release_unfocused_screenshot_stream(false, true),
+            "sparse Warm sample of an unfocused display: release"
+        );
+        assert!(
+            !should_release_unfocused_screenshot_stream(false, false),
+            "unfocused display the scheduler keeps Active: keep the stream"
+        );
+        assert!(
+            !should_release_unfocused_screenshot_stream(true, true),
+            "display hosting focus: keep the stream"
+        );
+        assert!(
+            !should_release_unfocused_screenshot_stream(true, false),
+            "display hosting focus: keep the stream"
         );
     }
 
