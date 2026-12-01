@@ -1,9 +1,8 @@
 // screenpipe — AI that knows everything you've seen, said, or heard
 // https://screenpipe.com
 import { localFetch } from "@/lib/api";
-import { WORKFLOW_TASKS } from "./scheduled-discovery";
+import { LOCAL_WORKFLOW_TASKS, WORKFLOW_TASKS } from "./task-names";
 
-export const LOCAL_WORKFLOW_TASKS = [...WORKFLOW_TASKS, "workflow-activity", "workflow-patterns", "workflow-procedures", "workflow-timing", "workflow-discovery"];
 /** Disable persisted schedules, stop current runs, then read back. Never touch capture. */
 export async function stopLocalWorkflowProcessing(signal?: AbortSignal) {
   const controller = new AbortController();

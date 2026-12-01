@@ -1,6 +1,7 @@
 // screenpipe — AI that knows everything you've seen, said, or heard
 // https://screenpipe.com
 
+import { RETIRED_WORKFLOW_TASKS, WORKFLOW_TASKS } from "./task-names";
 import { trackWorkflowOutcome } from "./notification";
 import { requireWorkflowsRollout, syncWorkflowsRollout } from "./rollout";
 import { localFetch } from "@/lib/api";
@@ -10,8 +11,6 @@ function workflowError(message: string, errorCode: WorkflowAnalysisErrorCode) {
   return Object.assign(new Error(message), { errorCode });
 }
 
-export const WORKFLOW_TASKS = ["workflow-discover", "workflow-deepen", "workflow-review", "workflow-maintain"] as const;
-const LEGACY_TASKS = ["workflow-activity", "workflow-patterns", "workflow-procedures", "workflow-timing", "workflow-discovery"];
 const TASK = "workflow-review";
 async function request(path: string, body?: unknown, signal?: AbortSignal) {
   const response = await localFetch(path, body === undefined ? (signal ? { signal } : undefined) : {
@@ -71,7 +70,7 @@ export async function enableWorkflowTask() {
   await syncWorkflowsRollout(true);
   // Explicit opt-in replaces the old group, preserving its files and custom prompts.
   // A disabled old pipe can still be inspected or re-enabled by its owner.
-  for (const task of LEGACY_TASKS) {
+  for (const task of RETIRED_WORKFLOW_TASKS) {
     const response = await localFetch(`/pipes/${task}`);
     if (response.status === 404) continue;
     if (!response.ok) throw new Error("Could not inspect the previous workflow tasks.");

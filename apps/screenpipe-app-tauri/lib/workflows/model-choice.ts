@@ -3,7 +3,7 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { parsePipeSessionId } from "@/lib/events/types";
-import { WORKFLOW_TASKS } from "./scheduled-discovery";
+import { WORKFLOW_TASKS } from "./task-names";
 import { exists, readTextFile, writeTextFile, rename, remove } from "@tauri-apps/plugin-fs";
 import { commands } from "@/lib/utils/tauri";
 import { parseWorkflowModel, type WorkflowModelPreference } from "@screenpipe/workflows-ui";
