@@ -1661,6 +1661,55 @@ mod imp {
         }
     }
 
+    /// These two production names serve the same control plane. Never redirect
+    /// credentials from a custom deployment, path, port, or query string.
+    fn alternate_authorization_endpoint(endpoint: &str) -> Option<&'static str> {
+        match endpoint {
+            "https://screenpipe.com/api/enterprise/policy" => {
+                Some("https://screenpi.pe/api/enterprise/policy")
+            }
+            "https://screenpi.pe/api/enterprise/policy" => {
+                Some("https://screenpipe.com/api/enterprise/policy")
+            }
+            "https://screenpipe.com/api/enterprise/heartbeat" => {
+                Some("https://screenpi.pe/api/enterprise/heartbeat")
+            }
+            "https://screenpi.pe/api/enterprise/heartbeat" => {
+                Some("https://screenpipe.com/api/enterprise/heartbeat")
+            }
+            _ => None,
+        }
+    }
+
+    async fn send_native_policy_request(
+        http: &reqwest::Client,
+        policy_url: &str,
+        alternate_url: Option<&str>,
+        device_id: &str,
+        credential: &EnterprisePolicyCredential,
+    ) -> Result<reqwest::Response, NativePolicyFetchError> {
+        let request = |url: &str| {
+            apply_enterprise_credential(http.get(url).header("X-Device-Id", device_id), credential)
+        };
+        match request(policy_url).send().await {
+            Ok(response) => Ok(response),
+            Err(error) => {
+                // An HTTP response is authoritative. Retry only when the
+                // request failed before receiving one, including a timeout.
+                let alternate = alternate_url.filter(|_| error.is_request());
+                let cause = ee_sync::http_error_detail("policy request", error);
+                let Some(alternate) = alternate else {
+                    return Err(NativePolicyFetchError::Unavailable(cause));
+                };
+                warn!("enterprise: {cause}; trying alternate policy endpoint");
+                request(alternate).send().await.map_err(|error| {
+                    let alternate_cause = ee_sync::http_error_detail("alternate policy request", error);
+                    NativePolicyFetchError::Unavailable(format!("{cause}; {alternate_cause}"))
+                })
+            }
+        }
+    }
+
     async fn fetch_and_apply_native_policy(
         http: &reqwest::Client,
         policy_url: &str,
@@ -1668,12 +1717,14 @@ mod imp {
         credential: &EnterprisePolicyCredential,
         apply_runtime_policy: impl FnOnce(&mut NativeEnterprisePolicy) -> bool,
     ) -> Result<NativeEnterprisePolicy, NativePolicyFetchError> {
-        let request = http.get(policy_url).header("X-Device-Id", device_id);
-        let request = apply_enterprise_credential(request, credential);
-        let response = request
-            .send()
-            .await
-            .map_err(|error| NativePolicyFetchError::Unavailable(error.to_string()))?;
+        let response = send_native_policy_request(
+            http,
+            policy_url,
+            alternate_authorization_endpoint(policy_url),
+            device_id,
+            credential,
+        )
+        .await?;
         if !response.status().is_success() {
             let status = response.status();
             let code = response
@@ -1690,7 +1741,12 @@ mod imp {
         let response = response
             .json::<NativePolicyResponse>()
             .await
-            .map_err(|error| NativePolicyFetchError::Unavailable(error.to_string()))?;
+            .map_err(|error| {
+                NativePolicyFetchError::Unavailable(ee_sync::http_error_detail(
+                    "decode policy response",
+                    error,
+                ))
+            })?;
         if let Some(license_id) = response.license_id.as_deref() {
             // Authenticate the workspace independently of rotating keys/tokens.
             // Resolve the configured heartbeat URL too, including custom routes.
@@ -1787,7 +1843,7 @@ mod imp {
         measurement: Option<&RecordingMeasurement>,
     ) -> Result<(), NativePolicyFetchError> {
         let pending = crate::enterprise::recording_events::pending(device_id, heartbeat_url);
-        let request = http.post(heartbeat_url).json(&serde_json::json!({
+        let payload = serde_json::json!({
             "device_id": device_id,
             "hostname": hostname::get().ok().and_then(|value| value.into_string().ok()),
             "platform": std::env::consts::OS,
@@ -1798,11 +1854,36 @@ mod imp {
                 "frame_status": measurement.and_then(|value| value.frame_status.as_deref()).unwrap_or("unknown"),
                 "audio_status": measurement.and_then(|value| value.audio_status.as_deref()).unwrap_or("unknown"),
             },
-        }));
-        let request = apply_enterprise_credential(request, credential);
-        let (status, body) = crate::enterprise::recording_events::send_heartbeat(request, pending)
-            .await
-            .map_err(|error| NativePolicyFetchError::Unavailable(error.to_string()))?;
+        });
+        let request = |url: &str| {
+            apply_enterprise_credential(http.post(url).json(&payload), credential)
+        };
+        let (status, body) = match crate::enterprise::recording_events::send_heartbeat(
+            request(heartbeat_url),
+            pending.clone(),
+        )
+        .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                // Do not replay enrollment after an ambiguous POST outcome.
+                // A connection error occurs before the heartbeat reached the server.
+                let alternate = alternate_authorization_endpoint(heartbeat_url)
+                    .filter(|_| error.is_connect());
+                let cause = ee_sync::http_error_detail("heartbeat request", error);
+                let Some(alternate) = alternate else {
+                    return Err(NativePolicyFetchError::Unavailable(cause));
+                };
+                warn!("enterprise: {cause}; trying alternate heartbeat endpoint");
+                crate::enterprise::recording_events::send_heartbeat(request(alternate), pending)
+                    .await
+                    .map_err(|error| {
+                        let alternate_cause =
+                            ee_sync::http_error_detail("alternate heartbeat request", error);
+                        NativePolicyFetchError::Unavailable(format!("{cause}; {alternate_cause}"))
+                    })?
+            }
+        };
         if status.is_success() {
             return Ok(());
         }
@@ -4399,6 +4480,121 @@ mod imp {
                 Err(NativePolicyFetchError::Unavailable(code))
                     if code == super::POLICY_REFRESH_SUPERSEDED
             ));
+        }
+
+        #[test]
+        fn native_policy_transport_only_fails_over_between_builtin_routes() {
+            use super::alternate_authorization_endpoint as alternate;
+            for route in ["policy", "heartbeat"] {
+                let primary = format!("https://screenpipe.com/api/enterprise/{route}");
+                let secondary = format!("https://screenpi.pe/api/enterprise/{route}");
+                assert_eq!(alternate(&primary), Some(secondary.as_str()));
+                assert_eq!(alternate(&secondary), Some(primary.as_str()));
+            }
+            for endpoint in [
+                "http://screenpipe.com/api/enterprise/policy",
+                "https://screenpipe.com:8443/api/enterprise/policy",
+                "https://screenpipe.com/api/enterprise/policy?override=1",
+                "https://screenpipe.com/api/enterprise/log-requests",
+                "https://customer.example/api/enterprise/policy",
+            ] {
+                assert_eq!(alternate(endpoint), None);
+            }
+        }
+
+        #[tokio::test]
+        async fn native_policy_transport_recovers_and_reports_the_original_error() {
+            use super::send_native_policy_request;
+            use tracing::instrument::WithSubscriber;
+            use wiremock::{
+                matchers::{header, method, path},
+                Mock, MockServer, ResponseTemplate,
+            };
+
+            let alternate = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/policy"))
+                .and(header("X-Device-Id", "fixture-device"))
+                .and(header("X-License-Key", "private-fixture-license"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "hiddenSections": ["tray"], "recordingAllowed": false
+                })))
+                .expect(1)
+                .mount(&alternate)
+                .await;
+            let denying_server = MockServer::start().await;
+            Mock::given(path("/policy"))
+                .respond_with(ResponseTemplate::new(403))
+                .expect(1)
+                .mount(&denying_server)
+                .await;
+
+            // Keep the address reserved while leaving it closed to connections.
+            let disconnected = tokio::net::TcpSocket::new_v4().unwrap();
+            disconnected.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let disconnected_url = format!(
+                "http://{}/policy?signature=private-fixture-signature",
+                disconnected.local_addr().unwrap()
+            );
+            let logs = tempfile::tempdir().unwrap();
+            let file = std::fs::File::create(logs.path().join("screenpipe-app.log")).unwrap();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(file))
+                .finish();
+            let http = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            let credential =
+                super::EnterprisePolicyCredential::LicenseKey("private-fixture-license".into());
+            let alternate_url = format!("{}/policy", alternate.uri());
+            let policy = send_native_policy_request(
+                &http,
+                &disconnected_url,
+                Some(&alternate_url),
+                "fixture-device",
+                &credential,
+            )
+            .with_subscriber(subscriber)
+            .await
+            .unwrap()
+            .json::<NativePolicyResponse>()
+            .await
+            .unwrap();
+            assert_eq!(policy.hidden_sections, ["tray"]);
+            assert!(!policy.recording_allowed);
+
+            let denied = send_native_policy_request(
+                &http,
+                &format!("{}/policy", denying_server.uri()),
+                Some(&alternate_url),
+                "fixture-device",
+                &credential,
+            )
+            .await
+            .unwrap();
+            assert_eq!(denied.status(), reqwest::StatusCode::FORBIDDEN);
+            alternate.verify().await;
+
+            std::fs::rename(
+                logs.path().join("screenpipe-app.log"),
+                logs.path().join("screenpipe-app.2026-12-01.1.log"),
+            )
+            .unwrap();
+            std::fs::write(logs.path().join("screenpipe-app.log"), "INFO app restarted\n").unwrap();
+            let report = crate::diagnostic_logs::collect_redacted_from_dirs_at_root(
+                &[logs.path().into()],
+                logs.path().into(),
+            )
+            .await
+            .unwrap();
+            assert!(report.contains("trying alternate policy endpoint"), "{report}");
+            assert!(report.contains("tcp connect error"), "{report}");
+            assert!(report.contains("os error"), "{report}");
+            assert!(!report.contains("private-fixture-license"));
+            assert!(!report.contains("private-fixture-signature"));
         }
 
         #[tokio::test]
