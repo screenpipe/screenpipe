@@ -1839,6 +1839,7 @@ pub struct User {
     pub subscription_plan: Option<String>,
     pub entitlement: Option<serde_json::Value>,
     pub enterprise_account: Option<serde_json::Value>,
+    pub recording_block_reason: Option<String>,
 }
 
 impl Default for User {
@@ -1864,6 +1865,7 @@ impl Default for User {
             subscription_plan: None,
             entitlement: None,
             enterprise_account: None,
+            recording_block_reason: None,
         }
     }
 }

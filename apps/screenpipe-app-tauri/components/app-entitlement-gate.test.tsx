@@ -144,6 +144,35 @@ describe("AppEntitlementGate", () => {
     };
   });
 
+  it("stops capture for Basic overflow, keeps the modal on Escape, and resumes after verified Business", async () => {
+    const basic = baseUser({ subscription_plan: "standard", app_entitled: true });
+    const paid = (plan: string) => ({ active: true, plan, source: "subscription", checked_at: minsAgo(0), current_period_end: daysAhead(30), features: { app: true, cloud: plan === "pro" } });
+    mocks.state.user = { ...basic, entitlement: paid("standard") };
+    const tree = <AppEntitlementGate>{protectedApp}</AppEntitlementGate>;
+    const view = render(tree);
+    expect(screen.getByTestId("protected-app")).toBeInTheDocument();
+    expect(mocks.stopScreenpipe).not.toHaveBeenCalled();
+
+    mocks.state.user = { ...mocks.state.user, recording_block_reason: "basic_domain_limit" };
+    view.rerender(<AppEntitlementGate>{protectedApp}</AppEntitlementGate>);
+    const dialog = await screen.findByRole("alertdialog", { name: "Upgrade to Business to keep recording" });
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(dialog).toBeInTheDocument();
+    expect(mocks.stopScreenpipe).toHaveBeenCalledTimes(1);
+    expect(mocks.spawnScreenpipe).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Upgrade to Business" }));
+    expect(mocks.open).toHaveBeenCalledWith("https://screenpipe.com/account/billing?target_plan=pro");
+    mocks.loadUser.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh access" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t verify access");
+    expect(mocks.spawnScreenpipe).not.toHaveBeenCalled();
+
+    mocks.state.user = { ...basic, cloud_subscribed: true, subscription_plan: "pro", entitlement: paid("pro"), recording_block_reason: null };
+    view.rerender(<AppEntitlementGate>{protectedApp}</AppEntitlementGate>);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(mocks.spawnScreenpipe).toHaveBeenCalledTimes(1), { timeout: 2000 });
+  });
+
   it("lets the explicit dev login-skip build reach the app without a user", () => {
     vi.stubEnv("NEXT_PUBLIC_SCREENPIPE_DEV_LOGIN_SKIP", "true");
 

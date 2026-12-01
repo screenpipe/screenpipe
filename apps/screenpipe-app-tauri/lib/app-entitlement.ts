@@ -81,6 +81,7 @@ export type AppUser = User & {
   enterprise_account?: AppEnterpriseAccount | JsonValue | null;
   org_seat_available?: AppOrgSeatAvailable | JsonValue | null;
   device_limit_status?: AppDeviceLimitStatus | JsonValue | null;
+  recording_block_reason?: string | null;
   /**
    * Whether Stripe holds a payment method for this account. Server-derived
    * from the entitlement source; see website `/api/user`.
@@ -103,6 +104,7 @@ export const APP_ENTITLEMENT_MAX_STALE_MS = 72 * 60 * 60 * 1000;
 export const APP_ENTITLEMENT_CLOCK_SKEW_MS = 5 * 60 * 1000;
 export const TOKEN_HYDRATION_GRACE_MS = 60 * 1000;
 export const PRICING_URL = screenpipeWebUrl("/onboarding", "https://screenpipe.com");
+export const BUSINESS_RECORDING_UPGRADE_URL = screenpipeWebUrl("/account/billing?target_plan=pro", "https://screenpipe.com");
 export const TEAM_SEAT_REQUEST_URL = screenpipeWebUrl("/api/team/seat-request", "https://screenpipe.com");
 const VERIFIED_PAID_PLAN_IDS = new Set([
   "basic",
