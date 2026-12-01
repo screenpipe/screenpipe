@@ -802,6 +802,7 @@ let DEFAULT_SETTINGS: Settings = {
 				subscription_plan: null,
 				entitlement: null,
 				enterprise_account: null,
+				recording_block_reason: null,
 			},
 			showScreenpipeShortcut: "Control+Super+S",
 			startRecordingShortcut: "Super+Alt+U",
