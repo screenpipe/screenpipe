@@ -107,6 +107,27 @@ pub fn default_ingest_url() -> String {
 /// Cursor file in app data dir.
 pub const CURSOR_FILENAME: &str = "enterprise_sync_cursor.json";
 
+/// Cursor file for opted-in personal cloud sync running on the unified uploader.
+pub const PERSONAL_CURSOR_FILENAME: &str = "data_sync_cursor.json";
+
+/// Key prefix for per-device personal cloud workspace credentials.
+pub const PERSONAL_DEVICE_KEY_PREFIX: &str = "PSW-";
+
+fn personal_sync_streams() -> crate::enterprise_policy::SyncStreams {
+    crate::enterprise_policy::SyncStreams {
+        frames: true,
+        parsed: true,
+        activities: false,
+        starred: false,
+        audio: true,
+        ui_events: true,
+        memories: true,
+        snapshots: true,
+        feedback: crate::enterprise_policy::FeedbackSyncMode::Off,
+        frame_images: crate::enterprise_policy::FrameImagesMode::Off,
+    }
+}
+
 // ─── Config ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -315,6 +336,37 @@ impl Cursor {
                 ..CursorBoundary::default()
             },
             ..Self::default()
+        }
+    }
+
+    /// Enforce a hard consent floor on every stream cursor so local history
+    /// captured before opt-in is never uploaded for personal cloud workspaces.
+    pub(crate) fn clamp_to_consent_floor(&mut self, floor: chrono::DateTime<chrono::Utc>) {
+        let floor_str = floor.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let clamp = |ts: &mut Option<String>, offset: &mut u32| {
+            let before = ts
+                .as_deref()
+                .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                .is_none_or(|v| v.with_timezone(&chrono::Utc) < floor);
+            if before {
+                *ts = Some(floor_str.clone());
+                *offset = 0;
+            }
+        };
+        clamp(&mut self.last_frame_ts, &mut self.boundary.frames);
+        clamp(&mut self.last_audio_ts, &mut self.boundary.audio);
+        clamp(&mut self.last_ui_ts, &mut self.boundary.ui);
+        clamp(&mut self.last_memory_ts, &mut self.boundary.memories);
+        clamp(&mut self.last_parsed_ts, &mut self.boundary.parsed);
+        self.boundary.account_enrolled_at = Some(floor_str);
+    }
+
+    /// Remove a persisted cursor file when personal cloud sync is disabled.
+    pub(crate) fn clear_file(path: &std::path::Path) -> std::io::Result<()> {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
         }
     }
 
@@ -1252,7 +1304,11 @@ async fn run_one_sync_page(
     // API for its rows; the cursor for that kind stays put, so re-enabling
     // resumes from where the toggle-off happened (capped by SAFE_BACKFILL
     // anyway).
-    let mut streams = crate::enterprise_policy::current_sync_streams();
+    let mut streams = if cfg.license_key.starts_with(PERSONAL_DEVICE_KEY_PREFIX) {
+        personal_sync_streams()
+    } else {
+        crate::enterprise_policy::current_sync_streams()
+    };
     if let Some(request) = backfill {
         streams = request.restrict_streams(streams)?;
     }
@@ -5467,6 +5523,8 @@ pub(crate) mod tests {
         );
         let remote = super::super::device_config::RemoteDeviceConfig {
             license_key: "sek_rotated".to_string(),
+            workspace_kind: Some("enterprise".to_string()),
+            enabled_at: None,
             ingest_url: Some("https://new.example/api/enterprise/ingest".to_string()),
             org_name: Some("Acme".to_string()),
             desired_mode: Some("hosted_ingest".to_string()),
@@ -5477,6 +5535,36 @@ pub(crate) mod tests {
         assert_eq!(cfg.license_key, "sek_rotated");
         assert_eq!(cfg.ingest_url, "https://new.example/api/enterprise/ingest");
         assert!(!apply_rotated_device_config(&mut cfg, &remote));
+    }
+
+    #[test]
+    fn personal_cursor_clamps_pre_consent_timestamps_and_selects_personal_streams() {
+        let floor = chrono::DateTime::parse_from_rfc3339("2026-11-26T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut cursor = Cursor {
+            last_frame_ts: Some("2026-11-26T11:00:00Z".to_string()),
+            last_audio_ts: Some("2026-11-26T13:00:00Z".to_string()),
+            ..Cursor::default()
+        };
+        cursor.boundary.frames = 7;
+        cursor.boundary.audio = 3;
+
+        cursor.clamp_to_consent_floor(floor);
+
+        assert_eq!(cursor.last_frame_ts.as_deref(), Some("2026-11-26T12:00:00.000Z"));
+        assert_eq!(cursor.boundary.frames, 0);
+        // Timestamps already after consent floor keep their progress.
+        assert_eq!(cursor.last_audio_ts.as_deref(), Some("2026-11-26T13:00:00Z"));
+        assert_eq!(cursor.boundary.audio, 3);
+        assert_eq!(
+            cursor.boundary.account_enrolled_at.as_deref(),
+            Some("2026-11-26T12:00:00.000Z")
+        );
+
+        let streams = personal_sync_streams();
+        assert!(streams.frames && streams.audio && streams.parsed && streams.ui_events && streams.memories && streams.snapshots);
+        assert!(!streams.activities && !streams.starred);
     }
 
     struct UploadModeEnvGuard(Option<String>, Option<String>);

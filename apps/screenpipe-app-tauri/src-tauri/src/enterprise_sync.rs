@@ -2579,6 +2579,14 @@ mod imp {
             Arc::new(ScreenpipeLocalClient::new(api_url_base, app.clone()));
 
         let (tx, rx) = tokio::sync::watch::channel(false);
+        // Run opted-in personal cloud sync on the same unified upload engine.
+        // Local-only personal installs stay completely off the network.
+        spawn_personal_cloud_sync(
+            app.clone(),
+            app_data_dir.clone(),
+            Arc::clone(&local),
+            rx.clone(),
+        );
         let mut shutdown_rx = rx.clone();
         let auth_gate_app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -2710,6 +2718,217 @@ mod imp {
         });
 
         Some(tx)
+    }
+
+    struct PersonalCloudIntent {
+        token: String,
+        device_id: String,
+        device_label: String,
+        device_enabled_at: Option<chrono::DateTime<chrono::Utc>>,
+    }
+
+    fn is_screenpipe_enterprise_account(value: &serde_json::Value) -> bool {
+        if value
+            .get("is_screenpipe_user")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            return true;
+        }
+        ["team_id", "org_name"].into_iter().any(|field| {
+            value
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("screenpipe"))
+        })
+    }
+
+    fn personal_cloud_intent(app: &tauri::AppHandle) -> Option<PersonalCloudIntent> {
+        if crate::app_mode::is_managed(app) {
+            return None;
+        }
+        let settings = crate::store::SettingsStore::get(app).ok().flatten()?;
+        if settings
+            .extra
+            .get("dataSyncEnabled")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
+        {
+            return None;
+        }
+
+        let plan = settings
+            .user
+            .subscription_plan
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let screenpipe_account = settings
+            .user
+            .enterprise_account
+            .as_ref()
+            .is_some_and(is_screenpipe_enterprise_account);
+        let enterprise_entitlement = settings
+            .user
+            .entitlement
+            .as_ref()
+            .and_then(|value| value.get("source"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|source| source.eq_ignore_ascii_case("enterprise"));
+        if matches!(plan.as_str(), "" | "none" | "free" | "standard" | "basic")
+            || (!screenpipe_account
+                && (matches!(plan.as_str(), "team" | "enterprise")
+                    || settings.user.enterprise_account.is_some()
+                    || enterprise_entitlement))
+        {
+            return None;
+        }
+
+        let account_id = settings.user.id.as_deref().map(str::trim).unwrap_or_default();
+        let consent_account_id = settings
+            .extra
+            .get("dataSyncAccountId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if account_id.is_empty() || account_id != consent_account_id {
+            return None;
+        }
+
+        let token = crate::commands::get_cloud_token()?;
+        let device_label = settings
+            .extra
+            .get("dataSyncDeviceName")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                hostname::get()
+                    .ok()
+                    .and_then(|value| value.into_string().ok())
+                    .filter(|value| !value.trim().is_empty())
+            })
+            .unwrap_or_else(|| "This device".to_string());
+        let device_enabled_at = settings
+            .extra
+            .get("dataSyncEnabledAt")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.with_timezone(&chrono::Utc));
+
+        Some(PersonalCloudIntent {
+            token,
+            device_id: settings.device_id,
+            device_label,
+            device_enabled_at,
+        })
+    }
+
+    fn spawn_personal_cloud_sync(
+        app: tauri::AppHandle,
+        app_data_dir: std::path::PathBuf,
+        local: Arc<dyn LocalApiClient>,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) {
+        const PERSONAL_STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(12);
+        const PERSONAL_SYNC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+        tauri::async_runtime::spawn(async move {
+            if ee_sync::sleep_or_shutdown(PERSONAL_STARTUP_DELAY, &mut shutdown).await {
+                return;
+            }
+            let http = ee_sync::enterprise_http_client_with_timeout(std::time::Duration::from_secs(60));
+            let cursor_path = app_data_dir.join(ee_sync::PERSONAL_CURSOR_FILENAME);
+
+            loop {
+                let Some(intent) = personal_cloud_intent(&app) else {
+                    if let Err(error) = ee_sync::Cursor::clear_file(&cursor_path) {
+                        warn!("personal cloud sync: failed to clear disabled cursor: {error}");
+                    }
+                    if ee_sync::sleep_or_shutdown(PERSONAL_SYNC_INTERVAL, &mut shutdown).await {
+                        break;
+                    }
+                    continue;
+                };
+
+                let config_url = crate::enterprise::device_config::personal_device_config_url();
+                match crate::enterprise::device_config::fetch_remote_device_config_for_device(
+                    &config_url,
+                    &intent.token,
+                    Some(&intent.device_id),
+                    Some(&intent.device_label),
+                )
+                .await
+                {
+                    Ok(remote)
+                        if remote.workspace_kind.as_deref() == Some("personal")
+                            && remote
+                                .license_key
+                                .starts_with(ee_sync::PERSONAL_DEVICE_KEY_PREFIX) =>
+                    {
+                        let ingest_url = remote
+                            .ingest_url
+                            .filter(|u| !u.trim().is_empty())
+                            .unwrap_or_else(|| {
+                                crate::web_base::screenpipe_web_url("/api/cloud/ingest")
+                            });
+                        let server_enabled_at = remote
+                            .enabled_at
+                            .as_deref()
+                            .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                            .map(|v| v.with_timezone(&chrono::Utc));
+                        let consent_floor = match (server_enabled_at, intent.device_enabled_at) {
+                            (Some(a), Some(b)) => a.max(b),
+                            (Some(a), None) | (None, Some(a)) => a,
+                            (None, None) => chrono::Utc::now(),
+                        };
+                        let cfg = ee_sync::EnterpriseSyncConfig {
+                            license_key: remote.license_key,
+                            device_id: intent.device_id,
+                            stable_device_id: None,
+                            device_label: intent.device_label,
+                            ingest_url,
+                            cursor_path: cursor_path.clone(),
+                            upload_mode: crate::enterprise::upload::EnterpriseUploadMode::HostedIngest,
+                            log_dirs: Vec::new(),
+                        };
+                        let mut cursor = ee_sync::Cursor::load(&cursor_path);
+                        cursor.clamp_to_consent_floor(consent_floor);
+                        match ee_sync::run_sync_burst(&cfg, &mut cursor, local.as_ref(), &http).await
+                        {
+                            Ok(report) => {
+                                tracing::debug!(
+                                    pages = report.pages,
+                                    "personal cloud sync: unified upload burst finished"
+                                );
+                            }
+                            Err(ee_sync::EnterpriseSyncError::IngestAuthRejected) => {
+                                info!("personal cloud sync: device key rejected; clearing cursor");
+                                let _ = ee_sync::Cursor::clear_file(&cursor_path);
+                            }
+                            Err(error) => {
+                                warn!("personal cloud sync: upload failed (will retry): {error}");
+                            }
+                        }
+                    }
+                    Ok(remote) => {
+                        tracing::debug!(
+                            workspace_kind = remote.workspace_kind.as_deref().unwrap_or("?"),
+                            "personal cloud sync: skipped non-personal device-config"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::debug!("personal cloud sync: device-config unavailable ({error})");
+                    }
+                }
+
+                if ee_sync::sleep_or_shutdown(PERSONAL_SYNC_INTERVAL, &mut shutdown).await {
+                    break;
+                }
+            }
+        });
     }
 
     /// Pure: pick the canonical enterprise device id from the candidates, in

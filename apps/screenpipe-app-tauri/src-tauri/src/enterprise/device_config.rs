@@ -28,6 +28,10 @@ use super::sync::{control_plane_base, default_ingest_url};
 pub struct RemoteDeviceConfig {
     pub license_key: String,
     #[serde(default)]
+    pub workspace_kind: Option<String>,
+    #[serde(default)]
+    pub enabled_at: Option<String>,
+    #[serde(default)]
     pub ingest_url: Option<String>,
     #[serde(default)]
     pub org_name: Option<String>,
@@ -68,6 +72,17 @@ pub fn device_config_url(file_ingest_url: Option<&str>) -> String {
     }
 }
 
+/// Resolve the unified `/api/cloud/device-config` endpoint for personal cloud sync.
+pub fn personal_device_config_url() -> String {
+    if let Ok(url) = std::env::var("SCREENPIPE_ENTERPRISE_DEVICE_CONFIG_URL") {
+        let url = url.trim();
+        if !url.is_empty() {
+            return url.to_string();
+        }
+    }
+    crate::web_base::screenpipe_web_url("/api/cloud/device-config")
+}
+
 /// Fetch the signed-in member's device config. Every failure is returned
 /// as a short string for the caller to log at debug level — a signed-out
 /// user or a non-enterprise account hitting 401/403 here is the NORMAL
@@ -76,13 +91,31 @@ pub async fn fetch_remote_device_config(
     url: &str,
     bearer: &str,
 ) -> Result<RemoteDeviceConfig, String> {
+    fetch_remote_device_config_for_device(url, bearer, None, None).await
+}
+
+/// Fetch device config with optional device identity headers (required to
+/// resolve an opted-in personal cloud workspace without touching Enterprise
+/// mode).
+pub async fn fetch_remote_device_config_for_device(
+    url: &str,
+    bearer: &str,
+    device_id: Option<&str>,
+    device_label: Option<&str>,
+) -> Result<RemoteDeviceConfig, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = client
-        .get(url)
-        .bearer_auth(bearer)
+    let mut req = client.get(url).bearer_auth(bearer);
+    if let Some(id) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("X-Screenpipe-Device-Id", id);
+    }
+    if let Some(label) = device_label.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("X-Screenpipe-Device-Label", label);
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| format!("network: {e}"))?;
@@ -99,8 +132,9 @@ pub async fn fetch_remote_device_config(
     }
     debug!(
         org = cfg.org_name.as_deref().unwrap_or("?"),
+        workspace_kind = cfg.workspace_kind.as_deref().unwrap_or("?"),
         desired_mode = cfg.desired_mode.as_deref().unwrap_or("?"),
-        "enterprise device-config fetched"
+        "device-config fetched"
     );
     Ok(cfg)
 }
