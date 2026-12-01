@@ -65,22 +65,29 @@ pub fn device_config_url(file_ingest_url: Option<&str>) -> String {
         None => {
             // Malformed override — fall back to the baked control plane
             // rather than never attempting auto-config at all.
-            let base = control_plane_base(&default_ingest_url())
-                .expect("default ingest url parses");
+            let base =
+                control_plane_base(&default_ingest_url()).expect("default ingest url parses");
             format!("{base}/api/enterprise/device-config")
         }
     }
 }
 
-/// Resolve the unified `/api/cloud/device-config` endpoint for personal cloud sync.
+/// Resolve the unified `/api/cloud/device-config?scope=personal` endpoint for
+/// personal cloud sync. Explicitly pinning `scope=personal` ensures users who
+/// also belong to an Enterprise organization (such as `@screenpi.pe` employees)
+/// resolve their personal workspace rather than their org workspace.
 pub fn personal_device_config_url() -> String {
     if let Ok(url) = std::env::var("SCREENPIPE_ENTERPRISE_DEVICE_CONFIG_URL") {
         let url = url.trim();
         if !url.is_empty() {
-            return url.to_string();
+            if url.contains("scope=") {
+                return url.to_string();
+            }
+            let sep = if url.contains('?') { '&' } else { '?' };
+            return format!("{url}{sep}scope=personal");
         }
     }
-    crate::web_base::screenpipe_web_url("/api/cloud/device-config")
+    crate::web_base::screenpipe_web_url("/api/cloud/device-config?scope=personal")
 }
 
 /// Fetch the signed-in member's device config. Every failure is returned
@@ -112,21 +119,23 @@ pub async fn fetch_remote_device_config_for_device(
     if let Some(id) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
         req = req.header("X-Screenpipe-Device-Id", id);
     }
-    if let Some(label) = device_label.map(str::trim).filter(|s| !s.is_empty()) {
-        req = req.header("X-Screenpipe-Device-Label", label);
+    if let Some(label) = device_label {
+        let cleaned: String = label
+            .chars()
+            .filter(|c| c.is_ascii() && (0x20..=0x7e).contains(&(*c as u32)))
+            .take(96)
+            .collect();
+        let trimmed = cleaned.trim();
+        if !trimmed.is_empty() {
+            req = req.header("X-Screenpipe-Device-Label", trimmed);
+        }
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("network: {e}"))?;
+    let resp = req.send().await.map_err(|e| format!("network: {e}"))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("status {status}"));
     }
-    let cfg: RemoteDeviceConfig = resp
-        .json()
-        .await
-        .map_err(|e| format!("parse: {e}"))?;
+    let cfg: RemoteDeviceConfig = resp.json().await.map_err(|e| format!("parse: {e}"))?;
     if cfg.license_key.trim().is_empty() {
         return Err("empty license_key".to_string());
     }
@@ -200,24 +209,32 @@ mod tests {
         let server = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
             .and(wiremock::matchers::path("/api/enterprise/device-config"))
-            .and(wiremock::matchers::header("authorization", "Bearer eyJ.test.jwt"))
-            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
-                serde_json::json!({
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer eyJ.test.jwt",
+            ))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "license_key": "ent_org_key",
                     "org_name": "Acme",
                     "ingest_url": format!("{}/api/enterprise/ingest", server.uri()),
                     "desired_mode": "direct_upload_write_only",
                     "gateway_url": "https://gw.internal.acme.com",
                     "some_future_field": true
-                }),
-            ))
+                })),
+            )
             .mount(&server)
             .await;
 
         let url = format!("{}/api/enterprise/device-config", server.uri());
-        let cfg = fetch_remote_device_config(&url, "eyJ.test.jwt").await.unwrap();
+        let cfg = fetch_remote_device_config(&url, "eyJ.test.jwt")
+            .await
+            .unwrap();
         assert_eq!(cfg.license_key, "ent_org_key");
-        assert_eq!(cfg.desired_mode.as_deref(), Some("direct_upload_write_only"));
+        assert_eq!(
+            cfg.desired_mode.as_deref(),
+            Some("direct_upload_write_only")
+        );
         assert!(cfg.ingest_url.unwrap().ends_with("/api/enterprise/ingest"));
 
         // 401 (signed out / non-member) is an Err, not a panic

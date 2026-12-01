@@ -1299,18 +1299,25 @@ mod imp {
     pub(crate) fn recording_stream_endpoint(
         app: &tauri::AppHandle,
     ) -> Option<screenpipe_engine::recording_stream::StreamEndpoint> {
-        if !crate::app_mode::is_managed(app) { return None; }
+        if !crate::app_mode::is_managed(app) {
+            return None;
+        }
         let device = settings_device_id(app)?;
         let license = license_key_from_env_or_config()?;
         let file = crate::commands::get_enterprise_file_config();
-        let ingest = std::env::var("SCREENPIPE_ENTERPRISE_INGEST_URL").ok()
-            .filter(|url| !url.trim().is_empty()).or(file.ingest_url)
+        let ingest = std::env::var("SCREENPIPE_ENTERPRISE_INGEST_URL")
+            .ok()
+            .filter(|url| !url.trim().is_empty())
+            .or(file.ingest_url)
             .unwrap_or_else(crate::enterprise::sync::default_ingest_url);
         let origin = crate::enterprise::sync::control_plane_base(&ingest)?;
         let host = origin.strip_prefix("https://")?;
         screenpipe_engine::recording_stream::StreamEndpoint::new(
-            &format!("wss://{host}/api/enterprise/recordings/stream"), &license, &device,
-        ).ok()
+            &format!("wss://{host}/api/enterprise/recordings/stream"),
+            &license,
+            &device,
+        )
+        .ok()
     }
 
     /// Default policy endpoint on the baked control-plane base
@@ -2034,8 +2041,9 @@ mod imp {
     }
 
     type RawScope = crate::enterprise::raw_upload::Scope;
-    static RAW_UPLOADER: std::sync::Mutex<Option<(RawScope, tauri::async_runtime::JoinHandle<()>)>> =
-        std::sync::Mutex::new(None);
+    static RAW_UPLOADER: std::sync::Mutex<
+        Option<(RawScope, tauri::async_runtime::JoinHandle<()>)>,
+    > = std::sync::Mutex::new(None);
 
     pub(crate) fn stop_raw_uploader() {
         let mut current = RAW_UPLOADER.lock().unwrap_or_else(|e| e.into_inner());
@@ -2071,7 +2079,8 @@ mod imp {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("raw upload client builds");
-            let attestation = crate::enterprise::raw_upload_attestation::RawUploadAttestation::default();
+            let attestation =
+                crate::enterprise::raw_upload_attestation::RawUploadAttestation::default();
             worker_scope.run(&http, &attestation, license_key).await;
         });
         *current = Some((scope, task));
@@ -2313,7 +2322,7 @@ mod imp {
                 if error == POLICY_REFRESH_SUPERSEDED {
                     return Err(error);
                 }
-                return Err(format!("enterprise policy is unavailable: {error}"))
+                return Err(format!("enterprise policy is unavailable: {error}"));
             }
         };
         revoke_current_policy(app, request, reason);
@@ -2624,8 +2633,7 @@ mod imp {
                         .await
                     {
                         Ok(remote) => {
-                            if crate::commands::get_cloud_token().as_deref()
-                                != Some(token.as_str())
+                            if crate::commands::get_cloud_token().as_deref() != Some(token.as_str())
                             {
                                 continue;
                             }
@@ -2638,15 +2646,21 @@ mod imp {
                             ) {
                                 // Record the boundary before persisting enrollment credentials.
                                 // Personal capture may already exist on a device switching modes.
-                                let cursor = ee_sync::Cursor::for_account_enrollment(chrono::Utc::now());
+                                let cursor =
+                                    ee_sync::Cursor::for_account_enrollment(chrono::Utc::now());
                                 match cursor.save(&cfg.cursor_path) {
                                     Ok(()) => {
-                                        if let Err(error) = crate::commands::persist_sign_in_enrollment(
-                                            &remote.license_key,
-                                            remote.ingest_url.as_deref(),
-                                        ) {
+                                        if let Err(error) =
+                                            crate::commands::persist_sign_in_enrollment(
+                                                &remote.license_key,
+                                                remote.ingest_url.as_deref(),
+                                            )
+                                        {
                                             warn!("enterprise sync: failed to persist device config: {error}");
-                                            tokio::time::sleep(std::time::Duration::from_secs(CONFIG_POLL_SECS)).await;
+                                            tokio::time::sleep(std::time::Duration::from_secs(
+                                                CONFIG_POLL_SECS,
+                                            ))
+                                            .await;
                                             continue;
                                         }
                                         info!("enterprise sync: device auto-configured from verified workspace sign-in");
@@ -2721,6 +2735,7 @@ mod imp {
     }
 
     struct PersonalCloudIntent {
+        account_id: String,
         token: String,
         device_id: String,
         device_label: String,
@@ -2764,11 +2779,17 @@ mod imp {
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
-        let screenpipe_account = settings
+        let is_screenpipe_email = settings
             .user
-            .enterprise_account
-            .as_ref()
-            .is_some_and(is_screenpipe_enterprise_account);
+            .email
+            .as_deref()
+            .is_some_and(|email| email.trim().to_ascii_lowercase().ends_with("@screenpi.pe"));
+        let screenpipe_account = is_screenpipe_email
+            || settings
+                .user
+                .enterprise_account
+                .as_ref()
+                .is_some_and(is_screenpipe_enterprise_account);
         let enterprise_entitlement = settings
             .user
             .entitlement
@@ -2776,16 +2797,22 @@ mod imp {
             .and_then(|value| value.get("source"))
             .and_then(serde_json::Value::as_str)
             .is_some_and(|source| source.eq_ignore_ascii_case("enterprise"));
-        if matches!(plan.as_str(), "" | "none" | "free" | "standard" | "basic")
-            || (!screenpipe_account
-                && (matches!(plan.as_str(), "team" | "enterprise")
-                    || settings.user.enterprise_account.is_some()
-                    || enterprise_entitlement))
+        if !screenpipe_account
+            && (matches!(
+                plan.as_str(),
+                "" | "none" | "free" | "standard" | "basic" | "team" | "enterprise"
+            ) || settings.user.enterprise_account.is_some()
+                || enterprise_entitlement)
         {
             return None;
         }
 
-        let account_id = settings.user.id.as_deref().map(str::trim).unwrap_or_default();
+        let account_id = settings
+            .user
+            .id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default();
         let consent_account_id = settings
             .extra
             .get("dataSyncAccountId")
@@ -2819,10 +2846,24 @@ mod imp {
             .map(|value| value.with_timezone(&chrono::Utc));
 
         Some(PersonalCloudIntent {
+            account_id: account_id.to_string(),
             token,
             device_id: settings.device_id,
             device_label,
             device_enabled_at,
+        })
+    }
+
+    fn personal_intent_matches(
+        app: &tauri::AppHandle,
+        expected_account: &str,
+        expected_token: &str,
+        expected_device: &str,
+    ) -> bool {
+        personal_cloud_intent(app).is_some_and(|current| {
+            current.account_id == expected_account
+                && current.token == expected_token
+                && current.device_id == expected_device
         })
     }
 
@@ -2833,13 +2874,15 @@ mod imp {
         mut shutdown: tokio::sync::watch::Receiver<bool>,
     ) {
         const PERSONAL_STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(12);
+        const PERSONAL_IDLE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
         const PERSONAL_SYNC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
         tauri::async_runtime::spawn(async move {
             if ee_sync::sleep_or_shutdown(PERSONAL_STARTUP_DELAY, &mut shutdown).await {
                 return;
             }
-            let http = ee_sync::enterprise_http_client_with_timeout(std::time::Duration::from_secs(60));
+            let http =
+                ee_sync::enterprise_http_client_with_timeout(std::time::Duration::from_secs(60));
             let cursor_path = app_data_dir.join(ee_sync::PERSONAL_CURSOR_FILENAME);
 
             loop {
@@ -2847,7 +2890,10 @@ mod imp {
                     if let Err(error) = ee_sync::Cursor::clear_file(&cursor_path) {
                         warn!("personal cloud sync: failed to clear disabled cursor: {error}");
                     }
-                    if ee_sync::sleep_or_shutdown(PERSONAL_SYNC_INTERVAL, &mut shutdown).await {
+                    // Local-only settings check (zero network traffic) so toggling
+                    // Data Sync ON starts syncing within seconds instead of 5 minutes.
+                    if ee_sync::sleep_or_shutdown(PERSONAL_IDLE_POLL_INTERVAL, &mut shutdown).await
+                    {
                         break;
                     }
                     continue;
@@ -2868,6 +2914,15 @@ mod imp {
                                 .license_key
                                 .starts_with(ee_sync::PERSONAL_DEVICE_KEY_PREFIX) =>
                     {
+                        if !personal_intent_matches(
+                            &app,
+                            &intent.account_id,
+                            &intent.token,
+                            &intent.device_id,
+                        ) {
+                            let _ = ee_sync::Cursor::clear_file(&cursor_path);
+                            continue;
+                        }
                         let ingest_url = remote
                             .ingest_url
                             .filter(|u| !u.trim().is_empty())
@@ -2884,20 +2939,51 @@ mod imp {
                             (Some(a), None) | (None, Some(a)) => a,
                             (None, None) => chrono::Utc::now(),
                         };
+                        let stable_device =
+                            screenpipe_telemetry_wire::identity::is_stable_device_id(
+                                &intent.device_id,
+                            );
                         let cfg = ee_sync::EnterpriseSyncConfig {
                             license_key: remote.license_key,
-                            device_id: intent.device_id,
+                            device_id: intent.device_id.clone(),
                             stable_device_id: None,
                             device_label: intent.device_label,
                             ingest_url,
                             cursor_path: cursor_path.clone(),
-                            upload_mode: crate::enterprise::upload::EnterpriseUploadMode::HostedIngest,
+                            upload_mode:
+                                crate::enterprise::upload::EnterpriseUploadMode::HostedIngest,
                             log_dirs: Vec::new(),
                         };
                         let mut cursor = ee_sync::Cursor::load(&cursor_path);
-                        cursor.clamp_to_consent_floor(consent_floor);
-                        match ee_sync::run_sync_burst(&cfg, &mut cursor, local.as_ref(), &http).await
-                        {
+                        cursor.clamp_to_consent_floor(consent_floor, stable_device);
+                        let expected_account = intent.account_id.clone();
+                        let expected_token = intent.token.clone();
+                        let expected_device = intent.device_id.clone();
+                        let mut halted_for_consent = false;
+                        let result = ee_sync::run_sync_burst_while(
+                            &cfg,
+                            &mut cursor,
+                            local.as_ref(),
+                            &http,
+                            || {
+                                let ok = personal_intent_matches(
+                                    &app,
+                                    &expected_account,
+                                    &expected_token,
+                                    &expected_device,
+                                );
+                                if !ok {
+                                    halted_for_consent = true;
+                                }
+                                ok
+                            },
+                        )
+                        .await;
+                        if halted_for_consent {
+                            let _ = ee_sync::Cursor::clear_file(&cursor_path);
+                            continue;
+                        }
+                        match result {
                             Ok(report) => {
                                 tracing::debug!(
                                     pages = report.pages,
@@ -2986,10 +3072,11 @@ mod imp {
             choose_device_id, classify_failed_enterprise_response, credential_authorizes_policy,
             enterprise_license_hash, exact_frame_url, explicitly_rejects_authorization,
             image_uploads_allowed, locked_setting_enforces_auto_start, native_policy_poll_interval,
-            native_policy_startup_delay, raw_capture_scope, sibling_heartbeat_url, EnterprisePolicyCredentialKind,
-            NativeAuthorizationResult, NativePolicyFetchError, NativePolicyResponse,
-            NativeSyncStreams, NATIVE_POLICY_POLL_INTERVAL, NATIVE_POLICY_RETRY_INTERVAL,
-            NATIVE_POLICY_STARTUP_DELAY, RECORDING_DISABLED_BY_ADMIN_CODE,
+            native_policy_startup_delay, raw_capture_scope, sibling_heartbeat_url,
+            EnterprisePolicyCredentialKind, NativeAuthorizationResult, NativePolicyFetchError,
+            NativePolicyResponse, NativeSyncStreams, NATIVE_POLICY_POLL_INTERVAL,
+            NATIVE_POLICY_RETRY_INTERVAL, NATIVE_POLICY_STARTUP_DELAY,
+            RECORDING_DISABLED_BY_ADMIN_CODE,
         };
         use std::collections::HashMap;
         use tauri::Manager;
@@ -4610,7 +4697,11 @@ mod imp {
                 &format!("{}/policy", server.uri()),
                 "fixture-device",
                 &super::EnterprisePolicyCredential::LicenseKey("fixture-key".into()),
-                |_| refresh.apply(older, || panic!("stale policy applied")).is_some(),
+                |_| {
+                    refresh
+                        .apply(older, || panic!("stale policy applied"))
+                        .is_some()
+                },
             )
             .await;
             assert!(matches!(
@@ -4739,17 +4830,38 @@ mod imp {
                 "https://example.test/api/enterprise/policy",
                 "synthetic-workspace".into(),
                 "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
-            ).unwrap();
+            )
+            .unwrap();
             let started = std::sync::Arc::new(tokio::sync::Notify::new());
             let observed = started.clone();
             super::start_raw_uploader(scope.clone(), root.path(), move || {
                 observed.notify_one();
                 None
             });
-            let first = super::RAW_UPLOADER.lock().unwrap().as_ref().unwrap().1.inner().id();
-            super::start_raw_uploader(scope, root.path(), || panic!("same scope must not spawn a second task"));
-            assert_eq!(first, super::RAW_UPLOADER.lock().unwrap().as_ref().unwrap().1.inner().id());
-            let observed = tokio::time::timeout(std::time::Duration::from_secs(5), started.notified()).await;
+            let first = super::RAW_UPLOADER
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .1
+                .inner()
+                .id();
+            super::start_raw_uploader(scope, root.path(), || {
+                panic!("same scope must not spawn a second task")
+            });
+            assert_eq!(
+                first,
+                super::RAW_UPLOADER
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .1
+                    .inner()
+                    .id()
+            );
+            let observed =
+                tokio::time::timeout(std::time::Duration::from_secs(5), started.notified()).await;
             let enabled = screenpipe_core::raw_capture_ledger::is_enabled();
             crate::enterprise_policy::update_recording_authorized(false);
             observed.expect("uploader should ask for credentials without a watcher poll");
@@ -5025,7 +5137,9 @@ pub use imp::{configure_telemetry_context, spawn};
 pub(crate) use imp::device_id_tests::check_protected_upload_revocations;
 
 #[cfg(feature = "enterprise-support")]
-pub(crate) use imp::{authorize_startup, recording_stream_endpoint, stop_raw_uploader, verify_recording_authorization};
+pub(crate) use imp::{
+    authorize_startup, recording_stream_endpoint, stop_raw_uploader, verify_recording_authorization,
+};
 
 #[cfg(not(feature = "enterprise-support"))]
 pub fn configure_telemetry_context(_app: &tauri::AppHandle) {}

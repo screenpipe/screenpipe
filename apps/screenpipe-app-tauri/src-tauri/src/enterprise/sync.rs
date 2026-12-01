@@ -341,7 +341,17 @@ impl Cursor {
 
     /// Enforce a hard consent floor on every stream cursor so local history
     /// captured before opt-in is never uploaded for personal cloud workspaces.
-    pub(crate) fn clamp_to_consent_floor(&mut self, floor: chrono::DateTime<chrono::Utc>) {
+    /// Also clears any legacy `source_id` on non-`sp_device_v1_*` installs so
+    /// upgraded personal `data_sync_cursor.json` files cannot wedge on the
+    /// enterprise deferred-migration guard.
+    pub(crate) fn clamp_to_consent_floor(
+        &mut self,
+        floor: chrono::DateTime<chrono::Utc>,
+        stable_device_id: bool,
+    ) {
+        if !stable_device_id {
+            self.source_id = None;
+        }
         let floor_str = floor.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let clamp = |ts: &mut Option<String>, offset: &mut u32| {
             let before = ts
@@ -382,10 +392,13 @@ impl Cursor {
     }
 
     fn first_upload_cutoff(&self) -> String {
-        self.boundary.account_enrolled_at.clone().unwrap_or_else(|| {
-            (chrono::Utc::now() - chrono::Duration::from_std(SAFE_BACKFILL).unwrap())
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        })
+        self.boundary
+            .account_enrolled_at
+            .clone()
+            .unwrap_or_else(|| {
+                (chrono::Utc::now() - chrono::Duration::from_std(SAFE_BACKFILL).unwrap())
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            })
     }
 
     /// Load cursor from disk. Returns default (empty) cursor on any error so a
@@ -918,7 +931,21 @@ pub async fn post_jsonl(
     license_key: &str,
     body: Vec<u8>,
 ) -> Result<(), EnterpriseSyncError> {
-    post_jsonl_with_identity(client, url, license_key, body, None, false, false).await
+    post_jsonl_with_identity(client, url, license_key, body, None, None, false, false).await
+}
+
+fn sanitize_ascii_header_value(raw: &str, max_len: usize) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii() && (0x20..=0x7e).contains(&(*c as u32)))
+        .take(max_len)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 async fn post_jsonl_with_identity(
@@ -927,9 +954,11 @@ async fn post_jsonl_with_identity(
     license_key: &str,
     body: Vec<u8>,
     stable_device_id: Option<&str>,
+    device_label: Option<&str>,
     backfill: bool,
     independent_images: bool,
 ) -> Result<(), EnterpriseSyncError> {
+    let safe_device_label = device_label.and_then(|label| sanitize_ascii_header_value(label, 96));
     // A single retained AX record can exceed the hosted HTTP body limit even
     // after splitting the page. Keep every byte and use the same ticketed
     // storage transport as full-quality screenshots. Cursor advancement still
@@ -948,7 +977,11 @@ async fn post_jsonl_with_identity(
                 })?;
         // Preserve the identity contract used by inline ingest: manually
         // assigned IDs and safe deferred migrations have no stable header.
-        let mut identity_headers = vec![("x-license-key", license_key)];
+        let mut identity_headers = vec![
+            ("x-license-key", license_key),
+            ("x-screenpipe-version", env!("CARGO_PKG_VERSION")),
+            ("x-screenpipe-platform", std::env::consts::OS),
+        ];
         if let Some(stable) = stable_device_id {
             identity_headers.push(("x-screenpipe-stable-device-id", stable));
         }
@@ -962,6 +995,11 @@ async fn post_jsonl_with_identity(
                     )
                 })?,
             );
+        }
+        if let Some(label) = safe_device_label.as_deref() {
+            if let Ok(header_val) = label.parse() {
+                headers.insert("x-screenpipe-device-label", header_val);
+            }
         }
         headers.insert("x-screenpipe-ingest-transfer", "1".parse().unwrap());
         if backfill {
@@ -990,7 +1028,9 @@ async fn post_jsonl_with_identity(
     let mut request = client
         .post(url)
         .header("X-License-Key", license_key)
-        .header("Content-Type", "application/x-ndjson");
+        .header("Content-Type", "application/x-ndjson")
+        .header("X-Screenpipe-Version", env!("CARGO_PKG_VERSION"))
+        .header("X-Screenpipe-Platform", std::env::consts::OS);
     if backfill {
         request = request.header("X-Screenpipe-Backfill", "1");
         if independent_images {
@@ -999,6 +1039,9 @@ async fn post_jsonl_with_identity(
     }
     if let Some(device) = stable_device_id {
         request = request.header("X-Screenpipe-Stable-Device-Id", device);
+    }
+    if let Some(label) = safe_device_label.as_deref() {
+        request = request.header("X-Screenpipe-Device-Label", label);
     }
     let resp = request
         .body(body)
@@ -1933,6 +1976,7 @@ async fn run_one_sync_page(
                             &cfg.license_key,
                             request_body,
                             cfg.stable_device_id.as_deref(),
+                            Some(&cfg.device_label),
                             backfill.is_some(),
                             independent_images,
                         )
@@ -2184,11 +2228,27 @@ pub async fn run_sync_burst(
     local: &dyn LocalApiClient,
     http: &reqwest::Client,
 ) -> Result<SyncBurstReport, EnterpriseSyncError> {
+    run_sync_burst_while(cfg, cursor, local, http, || true).await
+}
+
+/// Like [`run_sync_burst`], but re-checks `should_continue` before every page
+/// so personal cloud sync halts immediately on sign-out, account switch,
+/// opt-out, or transition into Enterprise managed mode.
+pub async fn run_sync_burst_while<F>(
+    cfg: &EnterpriseSyncConfig,
+    cursor: &mut Cursor,
+    local: &dyn LocalApiClient,
+    http: &reqwest::Client,
+    mut should_continue: F,
+) -> Result<SyncBurstReport, EnterpriseSyncError>
+where
+    F: FnMut() -> bool,
+{
     let mut burst = SyncBurstReport::default();
     let mut include_snapshot = true;
 
     loop {
-        if crate::search_only::is_active() {
+        if crate::search_only::is_active() || !should_continue() {
             break;
         }
         let page = run_one_sync_inner(cfg, cursor, local, http, include_snapshot, None).await?;
@@ -5543,6 +5603,7 @@ pub(crate) mod tests {
             .unwrap()
             .with_timezone(&chrono::Utc);
         let mut cursor = Cursor {
+            source_id: Some("legacy-db-uuid".to_string()),
             last_frame_ts: Some("2026-11-26T11:00:00Z".to_string()),
             last_audio_ts: Some("2026-11-26T13:00:00Z".to_string()),
             ..Cursor::default()
@@ -5550,12 +5611,19 @@ pub(crate) mod tests {
         cursor.boundary.frames = 7;
         cursor.boundary.audio = 3;
 
-        cursor.clamp_to_consent_floor(floor);
+        cursor.clamp_to_consent_floor(floor, false);
 
-        assert_eq!(cursor.last_frame_ts.as_deref(), Some("2026-11-26T12:00:00.000Z"));
+        assert_eq!(cursor.source_id, None);
+        assert_eq!(
+            cursor.last_frame_ts.as_deref(),
+            Some("2026-11-26T12:00:00.000Z")
+        );
         assert_eq!(cursor.boundary.frames, 0);
         // Timestamps already after consent floor keep their progress.
-        assert_eq!(cursor.last_audio_ts.as_deref(), Some("2026-11-26T13:00:00Z"));
+        assert_eq!(
+            cursor.last_audio_ts.as_deref(),
+            Some("2026-11-26T13:00:00Z")
+        );
         assert_eq!(cursor.boundary.audio, 3);
         assert_eq!(
             cursor.boundary.account_enrolled_at.as_deref(),
@@ -5563,7 +5631,14 @@ pub(crate) mod tests {
         );
 
         let streams = personal_sync_streams();
-        assert!(streams.frames && streams.audio && streams.parsed && streams.ui_events && streams.memories && streams.snapshots);
+        assert!(
+            streams.frames
+                && streams.audio
+                && streams.parsed
+                && streams.ui_events
+                && streams.memories
+                && streams.snapshots
+        );
         assert!(!streams.activities && !streams.starred);
     }
 
@@ -6927,7 +7002,10 @@ pub(crate) mod tests {
 
         assert_eq!(
             local.last_frames_since.lock().unwrap().as_deref(),
-            Some(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true).as_str())
+            Some(
+                at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                    .as_str()
+            )
         );
     }
 
