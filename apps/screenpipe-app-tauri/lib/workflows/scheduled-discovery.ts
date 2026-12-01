@@ -4,6 +4,7 @@
 import { trackWorkflowOutcome } from "./notification";
 import { requireWorkflowsRollout, syncWorkflowsRollout } from "./rollout";
 import { localFetch } from "@/lib/api";
+import { commands } from "@/lib/utils/tauri";
 import type { WorkflowAnalysis, WorkflowAnalysisErrorCode, WorkflowAnalysisJob, WorkflowMap } from "@screenpipe/workflows-ui";
 
 function workflowError(message: string, errorCode: WorkflowAnalysisErrorCode) {
@@ -13,6 +14,7 @@ function workflowError(message: string, errorCode: WorkflowAnalysisErrorCode) {
 export const WORKFLOW_TASKS = ["workflow-discover", "workflow-deepen", "workflow-review", "workflow-maintain"] as const;
 const LEGACY_TASKS = ["workflow-activity", "workflow-patterns", "workflow-procedures", "workflow-timing", "workflow-discovery"];
 const TASK = "workflow-review";
+const CATALOG_BOOT_PHASES = new Set(["starting", "migrating_database", "building_audio", "starting_pipes"]);
 async function request(path: string, body?: unknown, signal?: AbortSignal) {
   const response = await localFetch(path, body === undefined ? (signal ? { signal } : undefined) : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -101,6 +103,14 @@ export async function disableWorkflowTasks() {
 }
 
 export async function loadScheduledCatalog(signal?: AbortSignal): Promise<WorkflowAnalysis | null> {
+  // The HTTP port opens after startup. Use the native phase so recovery
+  // cannot depend on the webview's wording for a failed connection.
+  const boot = await commands.getBootPhase().catch(() => null);
+  signal?.throwIfAborted();
+  if (boot && CATALOG_BOOT_PHASES.has(boot.phase)) {
+    throw Object.assign(new Error("Screenpipe is starting"), { status: 503 });
+  }
+
   const controller = new AbortController();
   const cancel = () => controller.abort();
   if (signal?.aborted) cancel();

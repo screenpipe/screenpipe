@@ -5,6 +5,12 @@ import { act, fireEvent, render, screen, cleanup } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkflowsApp } from "@screenpipe/workflows-ui";
 import { createFixtureWorkflowsPlatform, fixtureWorkflowAnalysis } from "@screenpipe/workflows-ui/fixture";
+import { localFetch } from "@/lib/api";
+import { commands } from "@/lib/utils/tauri";
+import { loadScheduledCatalog } from "@/lib/workflows/scheduled-discovery";
+
+vi.mock("@/lib/api", () => ({ localFetch: vi.fn() }));
+vi.mock("@/lib/utils/tauri", () => ({ commands: { getBootPhase: vi.fn() } }));
 
 beforeEach(() => { vi.useFakeTimers(); window.history.replaceState(null, "", "/home?mode=workflows"); });
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.useRealTimers(); });
@@ -65,6 +71,7 @@ describe("workflow catalog loading", () => {
     platform.loadCapturedWork = () => new Promise(r => { resolve = r; });
     await mount(platform);
     expect(screen.getByRole("region", { name: "Loading workflows" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText("Loading your workflows…")).toBeVisible();
     expect(screen.queryByText("Your first work map starts here")).not.toBeInTheDocument();
     await act(async () => resolve(fixtureWorkflowAnalysis));
     expect(screen.getByRole("heading", { name: "Research synthesis" })).toBeVisible();
@@ -136,14 +143,39 @@ describe("workflow catalog loading", () => {
     await mount(platform);
     await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
     expect(screen.getByRole("region", { name: "Loading workflows" })).toBeVisible();
-    expect(screen.getByText("Connecting to Screenpipe…")).toBeVisible();
+    expect(screen.getByText("Still connecting to Screenpipe…")).toBeVisible();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.queryByText("Your first work map starts here")).not.toBeInTheDocument();
     expect(load).toHaveBeenCalledTimes(5);
     load.mockResolvedValue(fixtureWorkflowAnalysis);
     await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
     expect(screen.getByRole("heading", { name: "Research synthesis" })).toBeVisible();
-    expect(screen.queryByText("Connecting to Screenpipe…")).not.toBeInTheDocument();
+    expect(screen.queryByText("Still connecting to Screenpipe…")).not.toBeInTheDocument();
+  });
+  it("loads the desktop catalog automatically after a 55-second native startup", async () => {
+    const startedAt = Date.now();
+    const ready = () => Date.now() - startedAt >= 55_000;
+    vi.mocked(commands.getBootPhase).mockImplementation(async () => ({
+      phase: ready() ? "ready" : "migrating_database",
+      message: null, error: null, sinceEpochSecs: startedAt / 1000, cpuCompatMode: false,
+    }));
+    const fetchCatalog = vi.mocked(localFetch).mockImplementation(async () => {
+      if (!ready()) throw new TypeError("Connection unavailable");
+      return new Response(JSON.stringify(fixtureWorkflowAnalysis));
+    });
+    const platform = createFixtureWorkflowsPlatform();
+    platform.loadCapturedWork = (_days, options) => loadScheduledCatalog(options?.signal);
+
+    await mount(platform);
+    await act(async () => { await vi.advanceTimersByTimeAsync(54_000); });
+    expect(screen.getByText("Still connecting to Screenpipe…")).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText("Your workflows will load automatically when Screenpipe is ready.")).toBeVisible();
+    expect(fetchCatalog).not.toHaveBeenCalled();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(fetchCatalog).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("heading", { name: "Research synthesis" })).toBeVisible();
   });
   it("retries runtime connection failures too", async () => {
     const platform = createFixtureWorkflowsPlatform();
