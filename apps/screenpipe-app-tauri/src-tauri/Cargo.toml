@@ -273,6 +273,7 @@ windows = { version = "0.58", features = [
     # GetLastInputInfo/GetTickCount for the recording-health user-presence tier
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_SystemInformation",
+    "Win32_Storage_FileSystem",
     # Store app list for /app-icon (PackageManager), without starting PowerShell
     "ApplicationModel",
     "Foundation_Collections",
