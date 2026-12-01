@@ -50,6 +50,8 @@ mod diagnostics;
 pub(crate) mod frame_context;
 #[path = "screenshot_delivery.rs"]
 pub(crate) mod screenshot_delivery;
+#[path = "support_log_delivery.rs"]
+mod support_log_delivery;
 pub(crate) use enterprise_upload::EnterpriseUploadMode;
 use enterprise_upload::{
     upload_direct_readable_batch, upload_direct_write_only_batch, DirectUploadRecordCounts,
@@ -2482,13 +2484,7 @@ async fn submit_device_logs(
     // Managed collection used to bypass the manual feedback redaction path.
     // Both managed and opted-in builds now share one fail-closed filesystem,
     // size, timeout, and redaction boundary.
-    let mut log_dirs = cfg.log_dirs.clone();
-    if let Some(parent) = cfg.cursor_path.parent() {
-        if !log_dirs.iter().any(|dir| dir == parent) {
-            log_dirs.push(parent.to_path_buf());
-        }
-    }
-    let body = match crate::diagnostic_logs::collect_redacted_from_dirs(&log_dirs).await {
+    let body = match collect_device_logs(cfg).await {
         Ok(body) => body,
         Err(e) => {
             warn!("enterprise sync: device-log redaction failed: {e}");
@@ -2530,6 +2526,16 @@ async fn submit_device_logs(
     Some(path)
 }
 
+async fn collect_device_logs(cfg: &EnterpriseSyncConfig) -> Result<String, String> {
+    let mut log_dirs = cfg.log_dirs.clone();
+    if let Some(parent) = cfg.cursor_path.parent() {
+        if !log_dirs.iter().any(|dir| dir == parent) {
+            log_dirs.push(parent.to_path_buf());
+        }
+    }
+    crate::diagnostic_logs::collect_redacted_from_dirs(&log_dirs).await
+}
+
 /// Server's answer to the device's log-request poll.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct LogRequestsResponse {
@@ -2539,6 +2545,12 @@ pub struct LogRequestsResponse {
     /// ISO-8601 timestamp of the admin request (echoed back on ack).
     #[serde(default)]
     pub requested_at: Option<String>,
+    #[serde(default)]
+    upload_version: Option<u8>,
+    #[serde(default)]
+    license_id: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
 }
 
 async fn acknowledge_log_request(
@@ -2631,6 +2643,36 @@ async fn fulfill_log_requests(
             return None;
         }
     };
+    if pending.upload_version == Some(1) {
+        let (Some(license_id), Some(device_id)) = (pending.license_id, pending.device_id) else {
+            warn!("log-requests: resumable delivery is missing its workspace or device scope");
+            return None;
+        };
+        let requested_at = if pending.requested {
+            let Some(at) = pending
+                .requested_at
+                .as_deref()
+                .filter(|at| !at.trim().is_empty())
+            else {
+                warn!("log-requests: resumable delivery is missing its request timestamp");
+                return None;
+            };
+            Some(at)
+        } else {
+            None
+        };
+        let scope = support_log_delivery::Scope {
+            control_plane: base,
+            license_id,
+            device_id,
+        };
+        if let Err(error) =
+            support_log_delivery::deliver(cfg, http, &url, scope, requested_at).await
+        {
+            warn!("log-requests: support log delivery pending; retry on next poll: {error}");
+        }
+        return None;
+    }
     let requested_at = match pending.requested_at {
         Some(ts) if pending.requested && !ts.trim().is_empty() => ts,
         _ => return None,
@@ -3452,6 +3494,82 @@ pub(crate) mod tests {
         );
         assert_eq!(reads.load(Ordering::SeqCst), 0);
         assert_eq!(std::fs::read(&cfg.cursor_path).unwrap(), checkpoint);
+    }
+
+    #[tokio::test]
+    async fn support_log_delivery_reuses_the_redacted_bundle_after_interruption() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _mode_env = UploadModeEnvGuard::clear();
+        let server = wiremock::MockServer::start().await;
+        let dir = TempDir::new().unwrap();
+        let ingest = format!("{}/api/enterprise/ingest", server.uri());
+        let log = dir.path().join("screenpipe-app.log");
+        std::fs::write(&log, "INFO startup failed before capture began\n").unwrap();
+        let mut cfg = test_cfg(&dir, ingest.clone());
+        let http = enterprise_http_client();
+        let journal = dir.path().join("enterprise_support_log_pending.json");
+        let requested_at = "2026-12-01T18:48:14.943328+00:00";
+
+        for status in [503, 200] {
+            server.reset().await;
+            for (path, body) in [
+                (
+                    "/api/enterprise/storage-binding/mode",
+                    serde_json::json!({ "desired_mode": "hosted_ingest" }),
+                ),
+                (
+                    "/api/enterprise/log-requests",
+                    serde_json::json!({
+                        "requested": true, "requested_at": requested_at, "upload_version": 1,
+                        "license_id": "workspace-1", "device_id": "canonical-dev-1"
+                    }),
+                ),
+            ] {
+                wiremock::Mock::given(wiremock::matchers::method("GET"))
+                    .and(wiremock::matchers::path(path))
+                    .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+            }
+            wiremock::Mock::given(wiremock::matchers::method("PUT"))
+                .and(wiremock::matchers::path("/api/enterprise/log-requests"))
+                .and(wiremock::matchers::header("x-log-requested-at", requested_at))
+                .and(wiremock::matchers::header("x-license-key", "sek_test"))
+                .and(wiremock::matchers::header("x-device-id", "dev-1"))
+                .respond_with(wiremock::ResponseTemplate::new(status).set_body_json(
+                    serde_json::json!({"ok": true, "path": "logs/machine/enterprise-auto-dev-1/bundle.log"}),
+                ))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let saved: Option<serde_json::Value> = std::fs::read(&journal)
+                .ok()
+                .map(|bytes| serde_json::from_slice(&bytes).unwrap());
+            assert!(fulfill_log_requests(&mut cfg, &http, None).await.is_none());
+            let requests = server.received_requests().await.unwrap();
+            let upload = requests
+                .iter()
+                .find(|request| request.method.as_str() == "PUT")
+                .unwrap();
+            let body = std::str::from_utf8(&upload.body).unwrap();
+            assert!(body.contains("startup failed before capture began"));
+            assert!(!body.contains("different launch"));
+
+            if status == 503 {
+                let contents = std::fs::read_to_string(&journal).unwrap();
+                assert!(!contents.contains("sek_test"));
+                let pending: serde_json::Value = serde_json::from_str(&contents).unwrap();
+                assert_eq!(pending["body"].as_str(), Some(body));
+                std::fs::write(&log, "INFO different launch\n").unwrap();
+                cfg = test_cfg(&dir, ingest.clone());
+            } else {
+                assert_eq!(saved.unwrap()["body"].as_str(), Some(body));
+                assert!(!journal.exists());
+            }
+            server.verify().await;
+        }
     }
 
     #[tokio::test]
