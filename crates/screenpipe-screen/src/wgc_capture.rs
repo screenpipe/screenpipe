@@ -58,8 +58,8 @@ use windows::{
             Direct3D11::{
                 D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
                 ID3D11Resource, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
-                D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE, D3D11_USAGE_STAGING,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+                D3D11_USAGE, D3D11_USAGE_STAGING,
             },
             Dxgi::IDXGIDevice,
             Gdi::{EnumDisplayMonitors, HDC, HMONITOR},
@@ -74,6 +74,7 @@ use windows::{
 const WINDOWS_TICKS_PER_SECOND: u64 = 10_000_000;
 
 const FRAME_POOL_BUFFERS: i32 = 2;
+pub(crate) const RECORDER_FRAME_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Compact counters used by the Windows capture probe and future resource telemetry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1179,7 +1180,7 @@ impl PersistentCapture {
                 timeout,
                 FrameReadPolicy::CachedWhileRefreshing,
                 None,
-                |texture, width, height, qpc| {
+                |texture, width, height, qpc, deadline| {
                     let (masks, certain) = latest_masks(width, height, qpc)?;
                     let Some(masks) = masks.as_deref().map(Vec::as_slice) else {
                         return Ok((
@@ -1199,10 +1200,20 @@ impl PersistentCapture {
                     let dims = (width, height);
                     let output =
                         crate::screenshot_privacy::gpu::snapshot_dimensions(dims, max_width);
-                    let image = renderer.render(&self.d3d, texture, Some(masks), dims, 0)?;
+                    let image =
+                        renderer.render(&self.d3d, texture, Some(masks), dims, 0, deadline)?;
                     let snapshot = (output != dims)
-                        .then(|| renderer.render(&self.d3d, texture, Some(masks), output, 1))
-                        .transpose()?;
+                        .then(|| {
+                            renderer.render(&self.d3d, texture, Some(masks), output, 1, deadline)
+                        })
+                        .and_then(|result| match result {
+                            Ok(snapshot) => Some(snapshot),
+                            Err(error) => {
+                                tracing::warn!(%error, screenshot_outcome = "full_frame_retained",
+                                    "Windows streaming GPU snapshot resize failed");
+                                None
+                            }
+                        });
                     verified = certain;
                     Ok((image, snapshot))
                 },
@@ -1222,7 +1233,9 @@ impl PersistentCapture {
             timeout,
             policy,
             previous_sequence,
-            |texture, width, height, _| Ok((self.readback(texture, width, height)?, None)),
+            |texture, width, height, _, deadline| {
+                Ok((self.readback(texture, width, height, deadline)?, None))
+            },
         )
     }
 
@@ -1236,6 +1249,7 @@ impl PersistentCapture {
             u32,
             u32,
             i64,
+            Instant,
         ) -> Result<(DynamicImage, Option<DynamicImage>)>,
     ) -> Result<Option<NativeFrame>> {
         let deadline = Instant::now() + timeout;
@@ -1291,7 +1305,8 @@ impl PersistentCapture {
         // FrameArrived isn't blocked from swapping in newer frames meanwhile.
         drop(slot);
 
-        let decoded = decode(&texture, width, height, system_relative_time);
+        let decoded = decode(&texture, width, height, system_relative_time, deadline)
+            .map_err(|error| anyhow!("{error:#}; WGC frame budget {} ms", timeout.as_millis()));
         if let Ok(mut slot) = frame_lock.lock() {
             if !self.closed.load(Ordering::Acquire) && slot.pool_size == pool_size {
                 if slot.texture.is_none() && slot.sequence == sequence && decoded.is_ok() {
@@ -1391,53 +1406,25 @@ impl PersistentCapture {
         );
     }
 
-    fn readback(&self, texture: &ID3D11Texture2D, width: u32, height: u32) -> Result<DynamicImage> {
-        let row_bytes = width as usize * 4;
-        let mut rgba = vec![0u8; row_bytes * height as usize];
-
-        {
-            let dst_resource: ID3D11Resource = texture
-                .cast()
-                .map_err(|e| anyhow!("cast staging texture to ID3D11Resource failed: {}", e))?;
-
-            let _context_guard = self.d3d.lock_context();
-            unsafe {
-                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                if let Err(e) =
-                    self.d3d
-                        .context
-                        .Map(&dst_resource, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                {
-                    // A failed Map is the readback-path symptom of device removal;
-                    // evict the device so the reinit this error triggers recovers.
-                    return Err(self.d3d.describe_err("Map staging texture", e));
-                }
-
-                let src_ptr = mapped.pData as *const u8;
-                for row in 0..height as usize {
-                    let src_offset = row * mapped.RowPitch as usize;
-                    let src_row = std::slice::from_raw_parts(src_ptr.add(src_offset), row_bytes);
-                    let dst_row = &mut rgba[row * row_bytes..(row + 1) * row_bytes];
-                    dst_row.copy_from_slice(src_row);
-                }
-
-                self.d3d.context.Unmap(&dst_resource, 0);
-            }
-        } // context released — FrameArrived on every display can submit immediately
-
+    fn readback(
+        &self,
+        texture: &ID3D11Texture2D,
+        width: u32,
+        height: u32,
+        deadline: Instant,
+    ) -> Result<DynamicImage> {
+        let mut rgba =
+            gpu_d3d11::read_staging_texture(&self.d3d, texture, (width, height), deadline)?;
         // CPU conversion must not hold either the frame-slot or shared D3D context
         // lock. A large monitor's swizzle otherwise stalls callback submission for
         // unrelated displays and can turn capture pressure into dropped evidence.
-        for pixel in rgba.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
+        for pixel in rgba.pixels_mut() {
+            pixel.0.swap(0, 2);
             if !self.preserve_alpha {
                 pixel[3] = 255;
             }
         }
-
-        let img = RgbaImage::from_raw(width, height, rgba)
-            .ok_or_else(|| anyhow!("failed to build RgbaImage {}x{}", width, height))?;
-        Ok(DynamicImage::ImageRgba8(img))
+        Ok(DynamicImage::ImageRgba8(rgba))
     }
 
     /// Stop the persistent capture session. Idempotent — `Drop` calls it again after
