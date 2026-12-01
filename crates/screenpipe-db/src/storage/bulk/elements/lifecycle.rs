@@ -79,7 +79,10 @@ pub(crate) async fn seal_after(
         let (index_name, predicate) = if required_surfaces == 0 {
             (super::LIVE_INDEX, super::LIVE_PREDICATE)
         } else {
-            (super::SEALABLE_REDACTED_INDEX, super::SEALABLE_REDACTED_PREDICATE)
+            (
+                super::SEALABLE_REDACTED_INDEX,
+                super::SEALABLE_REDACTED_PREDICATE,
+            )
         };
         let lower = after.map_or_else(|| "1".to_owned(), |id| format!("id>{id}"));
         let id: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -282,7 +285,10 @@ async fn rewrite(
             let (index_name, predicate) = if policy.1 == 0 {
                 (super::LIVE_INDEX, super::LIVE_PREDICATE)
             } else {
-                (super::SEALABLE_REDACTED_INDEX, super::SEALABLE_REDACTED_PREDICATE)
+                (
+                    super::SEALABLE_REDACTED_INDEX,
+                    super::SEALABLE_REDACTED_PREDICATE,
+                )
             };
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT id,{} FROM _bulk_element_rows INDEXED BY {index_name} WHERE {predicate} AND id BETWEEN ? AND ? AND {lower} ORDER BY id LIMIT {FILE_ROWS}",
