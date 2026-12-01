@@ -9,8 +9,10 @@ import { Building2, CreditCard, LogIn, RefreshCw } from "lucide-react";
 import posthog from "posthog-js";
 import { open as openUrl } from "@tauri-apps/plugin-shell";
 import { Button } from "@/components/ui/button";
+import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import {
   AppUser,
+  BUSINESS_RECORDING_UPGRADE_URL,
   getDeviceLimitStatus,
   getEnterpriseAccount,
   getLocalPlanPolicy,
@@ -115,6 +117,7 @@ export function AppEntitlementGate({
   const [devSubmitting, setDevSubmitting] = useState(false);
   const [devError, setDevError] = useState<string | null>(null);
   const stoppedForGateRef = useRef(false);
+  const businessUpgradeButtonRef = useRef<HTMLButtonElement>(null);
   const recorderStoppedByGateRef = useRef(false);
   const prevGateRef = useRef<boolean | null>(null);
   const prevEnterpriseAuthenticatedRef = useRef<boolean | null>(null);
@@ -270,6 +273,11 @@ export function AppEntitlementGate({
     Boolean(user?.token) &&
     !shouldGateForEnterpriseApp &&
     deviceLimitExceeded;
+  const shouldGateForBasicDomain =
+    !devBypass && !devLoginSkip && !isManagedDeployment &&
+    Boolean(user?.token) && !shouldGateForEnterpriseApp &&
+    user?.subscription_plan === "standard" &&
+    user.recording_block_reason === "basic_domain_limit";
   const shouldGateForEntitlement = shouldGateForUnknownConsumerPolicy;
   // Onboarding owns ordinary consumer sign-in and Enterprise-build auth.
   // Once build detection confirms this is the consumer app, however, a
@@ -279,13 +287,14 @@ export function AppEntitlementGate({
     ? false
     : isOnboardingRoute
     ? isManagedDeploymentResolved &&
-      (shouldGateForEnterpriseApp || shouldGateForOrgSeat)
+      (shouldGateForEnterpriseApp || shouldGateForOrgSeat || shouldGateForBasicDomain)
     : !isManagedDeploymentResolved
       ? true
       : isManagedDeployment
         ? !isManagedAuthenticated || needsManagedAccountSession
         : shouldGateForEnterpriseApp ||
           shouldGateForOrgSeat ||
+          shouldGateForBasicDomain ||
           shouldGateForDeviceLimit ||
           shouldGateForConsumerLogin ||
           shouldGateForUnknownConsumerPolicy;
@@ -484,6 +493,18 @@ export function AppEntitlementGate({
     }
   }, [loadUser, user?.token]);
 
+  // Long-running Basic sessions must also learn about a new domain decision.
+  // The gated state uses the existing bounded upgrade retry below instead.
+  useEffect(() => {
+    const token = user?.token;
+    if (!isSettingsLoaded || shouldGate || isManagedDeployment || devBypass ||
+        !token || user?.subscription_plan !== "standard" || !isPrimaryWindow()) return;
+    const timer = setInterval(() => {
+      void loadUserRef.current(token).catch(() => {});
+    }, 5 * 60_000);
+    return () => clearInterval(timer);
+  }, [devBypass, isManagedDeployment, isSettingsLoaded, shouldGate, user?.subscription_plan, user?.token]);
+
   const claimThisDevice = useCallback(async () => {
     const token = user?.token;
     if (!token) return;
@@ -590,8 +611,9 @@ export function AppEntitlementGate({
     // signed in, and gated *specifically* on a missing entitlement — not on a
     // required enterprise login (no token), and not while failing open on a
     // transient token loss (that path has its own re-hydration loop above).
-    if (!isSettingsLoaded || devBypass || !shouldGate || isEntitled) return;
-    if (!user?.token || !shouldGateForEntitlement) return;
+    if (!isSettingsLoaded || devBypass || !shouldGate) return;
+    if (!user?.token || (!shouldGateForBasicDomain && (isEntitled || !shouldGateForEntitlement))) return;
+    if (shouldGateForBasicDomain && !isPrimaryWindow()) return;
     const token = user.token;
 
     let cancelled = false;
@@ -639,6 +661,7 @@ export function AppEntitlementGate({
     isEntitled,
     user?.token,
     shouldGateForEntitlement,
+    shouldGateForBasicDomain,
   ]);
 
   // Resume capture when a mandatory login/app-routing gate clears. Consumer
@@ -947,6 +970,40 @@ export function AppEntitlementGate({
         </div>
         {devLoginBlock}
       </EntitlementShell>
+    );
+  }
+
+  if (shouldGateForBasicDomain) {
+    return (
+      <div className="min-h-screen bg-background">
+        <AlertDialog open>
+          <AlertDialogContent
+            className="w-[calc(100%-2rem)] max-w-[420px] gap-5"
+            onEscapeKeyDown={(event) => event.preventDefault()}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              businessUpgradeButtonRef.current?.focus();
+            }}
+          >
+            <div className="space-y-2">
+              <p className="font-mono text-xs text-muted-foreground">{ui("Recording paused")}</p>
+              <AlertDialogTitle>{ui("Upgrade to Business to keep recording")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {ui("Basic supports up to five people per work email domain. Your existing recordings are safe. Upgrade this account to Business to resume recording.")}
+              </AlertDialogDescription>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Button ref={businessUpgradeButtonRef} onClick={() => {
+                openUrl(BUSINESS_RECORDING_UPGRADE_URL).catch(() => window.open(BUSINESS_RECORDING_UPGRADE_URL, "_blank"));
+              }}>{ui("Upgrade to Business")}</Button>
+              <Button variant="outline" disabled={isRefreshing} onClick={() => void refreshUser()}>
+                {isRefreshing ? ui("Checking…") : ui("Refresh access")}
+              </Button>
+              {refreshError && <p role="alert" className="text-sm text-destructive">{ui("Couldn’t verify access. Try again.")}</p>}
+            </div>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
     );
   }
 

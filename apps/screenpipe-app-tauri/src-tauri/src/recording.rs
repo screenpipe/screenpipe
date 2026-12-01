@@ -207,6 +207,9 @@ pub(crate) fn server_access_allowed(app: &tauri::AppHandle, store: &SettingsStor
 /// Personal accounts may record on a verified free plan. Managed accounts and
 /// deployments require native organization policy and seat authorization.
 pub(crate) fn recording_access_allowed(app: &tauri::AppHandle, store: &SettingsStore) -> bool {
+    if !crate::app_mode::for_settings(store) && basic_domain_blocks_capture(&store.user) {
+        return false;
+    }
     let trial_activation_paywall = !crate::should_skip_onboarding()
         && OnboardingStore::get(app)
             .ok()
@@ -241,6 +244,11 @@ pub(crate) fn recording_access_allowed(app: &tauri::AppHandle, store: &SettingsS
         trial_activation_paywall,
         authentication_status,
     )
+}
+
+fn basic_domain_blocks_capture(user: &crate::store::User) -> bool {
+    user.subscription_plan.as_deref() == Some("standard")
+        && user.recording_block_reason.as_deref() == Some("basic_domain_limit")
 }
 
 fn require_recording_access(app: &tauri::AppHandle, store: &SettingsStore) -> Result<(), String> {
@@ -2314,6 +2322,20 @@ mod spawn_lifecycle_lock_tests {
 
 #[cfg(test)]
 mod capture_intent_tests {
+    #[test]
+    fn basic_domain_blocks_capture_only_for_basic_with_the_explicit_decision() {
+        let mut user = crate::store::User {
+            subscription_plan: Some("standard".into()),
+            ..Default::default()
+        };
+        assert!(!super::basic_domain_blocks_capture(&user));
+        user.recording_block_reason = Some("basic_domain_limit".into());
+        let saved = serde_json::to_value(&user).unwrap();
+        let mut restored = serde_json::from_value::<crate::store::User>(saved).unwrap();
+        assert!(super::basic_domain_blocks_capture(&restored));
+        restored.subscription_plan = Some("pro".into());
+        assert!(!super::basic_domain_blocks_capture(&restored));
+    }
     use super::capture_intended_now;
     use std::sync::atomic::{AtomicBool, Ordering};
 
