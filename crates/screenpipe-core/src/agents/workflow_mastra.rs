@@ -122,7 +122,11 @@ impl WorkflowMastraExecutor {
         #[cfg(unix)]
         command.process_group(0);
 
-        tracing::info!(task, provider = job.provider, "starting Mastra workflow runner");
+        tracing::info!(
+            task,
+            provider = job.provider,
+            "starting Mastra workflow runner"
+        );
         let mut child = command
             .spawn()
             .context("Starting the local Mastra workflow runner")?;
