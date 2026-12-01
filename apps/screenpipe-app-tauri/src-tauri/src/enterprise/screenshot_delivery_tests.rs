@@ -836,10 +836,9 @@ async fn independently_recovered_credentials_reach_support_while_metadata_is_pen
         .expect(1)
         .mount(&server)
         .await;
-    // The support owner starts with the stale clone, just like a metadata task
-    // which has not returned. Its shared config must select the recovered key.
+    // The support worker must use the recovered key from the shared config
+    // even when the metadata task has not returned.
     let support = tokio::spawn(run_log_request_loop(
-        cfg,
         reqwest::Client::new(),
         shutdown,
         updates,
