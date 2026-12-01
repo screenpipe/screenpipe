@@ -1318,6 +1318,7 @@ impl ServerCore {
                 )
                 .with_pseudonyms(pseudonymizer.clone());
                 let pipeline_arc = Arc::new(pipeline) as Arc<dyn Redactor>;
+                screenpipe_engine::privacy_filter::set_global_local_redactor(None);
                 let cfg = WorkerConfig {
                     tables: ALL_TARGET_TABLES.to_vec(),
                     ..Default::default()
@@ -1415,7 +1416,12 @@ impl ServerCore {
                     };
                     // Opt-in pseudonym tokens (no-op when None).
                     let pipeline = pipeline.with_pseudonyms(pseudonymizer);
+                    let search_filter_arc =
+                        Arc::new(pipeline.with_all_pii_policy()) as Arc<dyn Redactor>;
                     let pipeline_arc = Arc::new(pipeline) as Arc<dyn Redactor>;
+                    screenpipe_engine::privacy_filter::set_global_local_redactor(Some(
+                        search_filter_arc,
+                    ));
                     let cfg = WorkerConfig {
                         // Keep 16 as the throughput ceiling. The worker starts
                         // each table at four rows and adapts toward a 250 ms

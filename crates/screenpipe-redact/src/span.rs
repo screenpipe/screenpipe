@@ -385,6 +385,30 @@ impl Default for TextRedactionPolicy {
 }
 
 impl TextRedactionPolicy {
+    /// Policy allowing all 13 standard PII categories (matching the cloud
+    /// `/filter` endpoint used by `/search?filter_pii=true`). Opt-in-only
+    /// `DollarAmount` remains excluded unless explicitly requested.
+    pub fn all_pii() -> Self {
+        Self {
+            allow: vec![
+                SpanLabel::Secret,
+                SpanLabel::Person,
+                SpanLabel::Email,
+                SpanLabel::Phone,
+                SpanLabel::Address,
+                SpanLabel::Url,
+                SpanLabel::Company,
+                SpanLabel::Repo,
+                SpanLabel::Handle,
+                SpanLabel::Channel,
+                SpanLabel::Id,
+                SpanLabel::Date,
+                SpanLabel::Sensitive,
+            ],
+            allow_subtypes: BTreeSet::new(),
+        }
+    }
+
     /// Build a policy from user-configured label names (the
     /// `piiRedactionLabels` setting). Coarse [`SpanLabel`] names go to
     /// [`allow`](Self::allow) (see [`parse_allow_list`] — Secret is always

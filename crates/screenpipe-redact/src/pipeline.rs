@@ -273,6 +273,29 @@ impl Pipeline {
         self
     }
 
+    /// Clone this pipeline sharing the same loaded AI model (`Arc<dyn Redactor>`)
+    /// with [`TextRedactionPolicy::all_pii`] so `/search?filter_pii=true` and
+    /// `privacy_filter: true` pipes strip all PII categories locally without
+    /// loading a second ONNX session.
+    pub fn with_all_pii_policy(&self) -> Self {
+        let ai_failure_circuit = self
+            .ai
+            .as_ref()
+            .filter(|a| a.name() == "tinfoil")
+            .map(|_| AiFailureCircuit::new());
+        Self {
+            regex: RegexRedactor::new(),
+            ai: self.ai.clone(),
+            cfg: PipelineConfig {
+                policy: TextRedactionPolicy::all_pii(),
+                ..self.cfg.clone()
+            },
+            cache: RedactionCache::with_defaults(),
+            ai_failure_circuit,
+            pseudonyms: None,
+        }
+    }
+
     /// Run cache misses through a backend that has a genuine batched
     /// inference path. Remote adapters keep the serial path below so one
     /// failed request does not discard earlier successful responses.
