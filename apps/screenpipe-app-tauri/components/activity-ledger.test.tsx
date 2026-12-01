@@ -544,6 +544,18 @@ it("retries a failed Activity read when the recorder reconnects", async () => {
   expect(screen.queryByText("Couldn’t load recent activity")).toBeNull();
 });
 
+it("shows the Activity skeleton during startup and reads the summary once ready", async () => {
+  mocks.settings.activitiesEnabled = false;
+  const view = render(<ActivityLedger waitingForRecorder />);
+  expect(screen.getByText("Waiting for Screenpipe…")).toBeVisible();
+  expect(screen.queryByText("Couldn’t load recent activity")).toBeNull();
+  expect(mocks.localFetch.mock.calls.some(([path]) => String(path).startsWith("/activity-summary?"))).toBe(false);
+
+  view.rerender(<ActivityLedger recorderConnected />);
+  expect(await screen.findByRole("button", { name: "Enable activities" })).toBeVisible();
+  expect(screen.queryByText("Waiting for Screenpipe…")).toBeNull();
+});
+
 it("keeps saved activities readable when the live snapshot fails", async () => {
   mocks.settings.activitiesEnabled = true;
   const range = {

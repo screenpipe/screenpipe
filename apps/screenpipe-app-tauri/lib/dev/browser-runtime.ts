@@ -22,7 +22,7 @@ function parseMode(value: string | undefined): BrowserDevMode | null {
 }
 
 function parseScenario(value: string | undefined): BrowserDevScenario {
-  return value === "empty" || value === "backend-error" ? value : "ready";
+  return value === "empty" || value === "backend-error" || value === "recorder-startup" ? value : "ready";
 }
 
 declare global {

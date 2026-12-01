@@ -10,12 +10,14 @@ import type { RecordingAttention } from "./recording-status";
 
 export function MemoryStatusNotice({
   state,
+  recorderStarting = false,
   onCheck,
   onOpenRecording,
   onOpenPermission,
   onOpenStorage,
 }: {
   state: RecordingAttention | "low-storage" | undefined;
+  recorderStarting?: boolean;
   onCheck: () => Promise<void>;
   onOpenRecording: () => void;
   onOpenPermission: () => void;
@@ -55,8 +57,8 @@ export function MemoryStatusNotice({
   };
   const notice = {
     connecting: {
-      title: ui("Connecting to local history…"),
-      detail: ui("You can keep reading or drafting in Chat while Screenpipe connects."),
+      title: recorderStarting ? ui("Screenpipe is starting…") : ui("Connecting to local history…"),
+      detail: ui("Local history will load automatically when it’s ready."),
       action: undefined,
     },
     disconnected: {

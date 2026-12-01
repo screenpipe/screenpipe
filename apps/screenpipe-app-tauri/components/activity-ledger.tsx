@@ -1385,9 +1385,11 @@ function compactEntryContext(entry: ActivityHistoryEntry): string {
 export function ActivityLedger({
   onOpenArtifact,
   recorderConnected,
+  waitingForRecorder = false,
 }: {
   onOpenArtifact?: () => void;
   recorderConnected?: boolean;
+  waitingForRecorder?: boolean;
 } = {}) {
 
   const ui = useGT();
@@ -1566,6 +1568,7 @@ export function ActivityLedger({
   }, [customEnd, customStart, preset]);
 
   useEffect(() => {
+    if (waitingForRecorder) return;
     if (!range || range.start >= range.end) {
       setLoading(false);
       setError(ui("Start time must be before end time."));
@@ -1710,7 +1713,7 @@ export function ActivityLedger({
       }
     });
     return () => { controller.abort(); clearTimeout(privacyTimer); };
-  }, [activityHistoryAccessStart, range, loadRevision]);
+  }, [activityHistoryAccessStart, range, loadRevision, waitingForRecorder]);
 
   useEffect(() => {
     historyAbortRef.current?.abort();
@@ -2202,7 +2205,7 @@ Re-query Screenpipe only inside the cited time range and use the cited frames an
               ready.
             </p>
           ) : null}
-          {error && !invalidRange && (
+          {error && !invalidRange && !waitingForRecorder && (
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-4">
               <div role="alert">
                 <p className="text-sm font-medium">{ui("Couldn’t load recent activity")}</p>
@@ -2218,7 +2221,9 @@ Re-query Screenpipe only inside the cited time range and use the cited frames an
             <p className="text-sm text-muted-foreground">
               Start time must be before end time.
             </p>
-          ) : error && (!history || !activitiesEnabled) ? null : !activitiesEnabled ? (
+          ) : waitingForRecorder && !summary && (!activitiesEnabled || !history?.entries.length) ? (
+            <ActivityLedgerSkeleton label={ui("Waiting for Screenpipe…")} />
+          ) : error && !waitingForRecorder && (!history || !activitiesEnabled) ? null : !activitiesEnabled ? (
             loading && !summary ? (
               <ActivityLedgerSkeleton label={ui("Reading your day…")} />
             ) : !cacheReady ? (
