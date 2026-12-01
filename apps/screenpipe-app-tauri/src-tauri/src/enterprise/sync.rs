@@ -842,7 +842,7 @@ pub fn split_jsonl_requests(body: Vec<u8>, target_bytes: usize) -> Vec<Vec<u8>> 
 
 /// Preserve transport/decode causes before crossing the string error boundary.
 /// Reqwest's Display omits its source chain; request URLs can contain secrets.
-fn http_error_detail(operation: &str, error: reqwest::Error) -> String {
+pub(crate) fn http_error_detail(operation: &str, error: reqwest::Error) -> String {
     let error = error.without_url();
     let mut detail = format!("{operation}: {error}");
     let mut source = std::error::Error::source(&error);
