@@ -1071,7 +1071,10 @@ mod tests {
         let target = get_foreground_window_identity_fresh().expect("foreground fixture");
         let expected_title = std::env::var("SCREENPIPE_UIA_ACCEPTANCE_TITLE")
             .expect("SCREENPIPE_UIA_ACCEPTANCE_TITLE must name the owned fixture");
-        assert!(target.title.contains(&expected_title), "wrong foreground fixture");
+        assert!(
+            target.title.contains(&expected_title),
+            "wrong foreground fixture"
+        );
         assert!(!windows_uia_tree_suppressed(target.pid));
 
         let config = TreeWalkerConfig {
@@ -1080,16 +1083,23 @@ mod tests {
         };
         let worker = TreeWalkerWorker::spawn("native-provider-deadline", config.clone()).unwrap();
         assert!(matches!(
-            worker.walk_with_timeout(config, Duration::from_secs(2)).await.unwrap(),
+            worker
+                .walk_with_timeout(config, Duration::from_secs(2))
+                .await
+                .unwrap(),
             TreeWalkerWorkerOutcome::TimedOut { .. }
                 | TreeWalkerWorkerOutcome::Completed(TreeWalkResult::NotFound)
         ));
         assert!(windows_uia_tree_suppressed(target.pid));
 
         let config = TreeWalkerConfig::default();
-        let other_worker = TreeWalkerWorker::spawn("native-provider-cache", config.clone()).unwrap();
+        let other_worker =
+            TreeWalkerWorker::spawn("native-provider-cache", config.clone()).unwrap();
         assert!(matches!(
-            other_worker.walk_with_timeout(config, Duration::from_secs(2)).await.unwrap(),
+            other_worker
+                .walk_with_timeout(config, Duration::from_secs(2))
+                .await
+                .unwrap(),
             TreeWalkerWorkerOutcome::Completed(TreeWalkResult::NotFound)
         ));
     }
