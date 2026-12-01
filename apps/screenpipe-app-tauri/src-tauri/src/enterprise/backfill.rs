@@ -677,7 +677,13 @@ mod tests {
             turns: turns.clone(),
         });
         let (_stop, shutdown) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(run(cfg.clone(), local, shutdown, None));
+        let worker = tokio::spawn(run(
+            cfg.clone(),
+            local,
+            shutdown,
+            None,
+            std::time::Duration::ZERO,
+        ));
         // Existing worker tests use this ten-second transport deadline. Do not
         // advance the clock: the regression sleeps for the five-minute idle cycle.
         let result = tokio::time::timeout(Duration::from_secs(10), async {

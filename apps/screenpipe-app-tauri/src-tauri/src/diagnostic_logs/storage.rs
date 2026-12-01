@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, Metadata, ReadDir};
 use std::io;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Default, Serialize)]
 struct Category {
@@ -144,6 +144,10 @@ fn category(path: &Path) -> &'static str {
 }
 
 pub(super) fn collect(root: &Path, retention_days: Option<u64>) -> Report {
+    collect_until(root, retention_days, Instant::now() + Duration::from_secs(2))
+}
+
+fn collect_until(root: &Path, retention_days: Option<u64>, deadline: Instant) -> Report {
     let now = SystemTime::now();
     let observed = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     let mut report = Report {
@@ -189,6 +193,10 @@ pub(super) fn collect(root: &Path, retention_days: Option<u64>) -> Report {
     // Retain only one iterator per directory depth. Never materialize the tree,
     // follow a junction, or read a huge file to determine its size.
     while let Some(directory) = directories.last_mut() {
+        if Instant::now() >= deadline {
+            report.failure("inventory_budget", io::ErrorKind::TimedOut.into());
+            break;
+        }
         let Some(entry) = directory.next() else {
             directories.pop();
             continue;
@@ -226,6 +234,16 @@ pub(super) fn collect(root: &Path, retention_days: Option<u64>) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_inventory_budget_marks_counts_partial() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("sample.log"), b"test").unwrap();
+        let report = collect_until(root.path(), None, Instant::now());
+        assert!(!report.complete);
+        assert_eq!(report.files, 0);
+        assert_eq!(report.failures[0].operation, "inventory_budget");
+    }
 
     #[test]
     fn inventory_needs_no_engine_or_database_and_never_reads_contents() {

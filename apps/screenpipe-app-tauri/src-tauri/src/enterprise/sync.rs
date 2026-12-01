@@ -2657,24 +2657,49 @@ async fn fulfill_log_requests(
 }
 
 async fn run_log_request_loop(
-    mut cfg: EnterpriseSyncConfig,
     http: reqwest::Client,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     mut updates: tokio::sync::watch::Receiver<EnterpriseSyncConfig>,
     local: Arc<dyn LocalApiClient>,
 ) {
-    let mut last_screenshot_diagnostic: Option<String> = None;
-    let mut last_log_req: Option<String> = None;
-    let mut last_diagnostic: Option<String> = None;
-
+    // Routine reports may wait for the local capture service or a remote
+    // acknowledgement. Give them a separate lifetime-bound worker so neither
+    // the first support poll nor later polls wait behind those reports.
+    let _reports = screenshot_delivery::Worker(tokio::spawn(run_diagnostic_reports(
+        http.clone(),
+        local,
+        updates.clone(),
+        shutdown.clone(),
+    )));
+    let mut last_log_req = None;
     loop {
-        let latest = updates.borrow_and_update().clone();
-        if cfg.license_key != latest.license_key
-            || cfg.device_id != latest.device_id
-            || cfg.ingest_url != latest.ingest_url
+        let mut cfg = updates.borrow_and_update().clone();
+        if let Some(handled) = fulfill_log_requests(&mut cfg, &http, last_log_req.as_deref()).await
         {
-            cfg = latest;
+            last_log_req = Some(handled);
         }
+
+        tokio::select! {
+            _=tokio::time::sleep(LOG_REQUEST_INTERVAL)=>{},
+            changed=updates.changed()=>{ if changed.is_err(){break;} },
+            _=screenshot_delivery::stopped(&mut shutdown)=>break,
+        }
+        if *shutdown.borrow() {
+            break;
+        }
+    }
+}
+
+async fn run_diagnostic_reports(
+    http: reqwest::Client,
+    local: Arc<dyn LocalApiClient>,
+    mut updates: tokio::sync::watch::Receiver<EnterpriseSyncConfig>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut last_screenshot_diagnostic = None;
+    let mut last_diagnostic = None;
+    loop {
+        let cfg = updates.borrow_and_update().clone();
         match screenshot_delivery::report(
             &cfg,
             &http,
@@ -2694,11 +2719,6 @@ async fn run_log_request_loop(
             Ok(None) => {}
             Err(error) => warn!(%error, "enterprise sync diagnostic retained; report will retry"),
         }
-        if let Some(handled) = fulfill_log_requests(&mut cfg, &http, last_log_req.as_deref()).await
-        {
-            last_log_req = Some(handled);
-        }
-
         tokio::select! {
             _=tokio::time::sleep(LOG_REQUEST_INTERVAL)=>{},
             changed=updates.changed()=>{ if changed.is_err(){break;} },
@@ -2887,6 +2907,7 @@ pub async fn run(
     local: Arc<dyn LocalApiClient>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     on_auth_rejected: Option<Arc<dyn Fn() + Send + Sync>>,
+    recording_startup_delay: Duration,
 ) {
     info!(
         "enterprise sync: starting for device={} ingest_url={}",
@@ -2895,9 +2916,21 @@ pub async fn run(
 
     let http = enterprise_http_client();
 
+    let (screenshot_config, screenshot_updates) = tokio::sync::watch::channel(cfg.clone());
+    let mut log_request_loop = screenshot_delivery::Worker(tokio::spawn(run_log_request_loop(
+        http.clone(),
+        shutdown.clone(),
+        screenshot_updates.clone(),
+        Arc::clone(&local),
+    )));
+
+    // Support polling only needs the enrolled control plane. Give the local
+    // recording server its startup grace period before starting data workers.
+    if sleep_or_shutdown(recording_startup_delay, &mut shutdown).await {
+        return;
+    }
     let mut cursor = Cursor::load(&cfg.cursor_path);
     let recovery = SavedOrAccountLicenseKeyRecovery;
-    let (screenshot_config, screenshot_updates) = tokio::sync::watch::channel(cfg.clone());
     let _screenshot_worker = screenshot_delivery::Worker(tokio::spawn(screenshot_delivery::run(
         cfg.clone(),
         Arc::clone(&local),
@@ -2905,13 +2938,6 @@ pub async fn run(
         screenshot_updates.clone(),
         screenshot_config.clone(),
         shutdown.clone(),
-    )));
-    let mut log_request_loop = screenshot_delivery::Worker(tokio::spawn(run_log_request_loop(
-        cfg.clone(),
-        http.clone(),
-        shutdown.clone(),
-        screenshot_updates.clone(),
-        Arc::clone(&local),
     )));
 
     loop {
@@ -2937,7 +2963,6 @@ pub async fn run(
             screenshot_delivery::publish_config(&screenshot_config, &cfg);
             log_request_loop.0.abort();
             log_request_loop = screenshot_delivery::Worker(tokio::spawn(run_log_request_loop(
-                cfg.clone(),
                 http.clone(),
                 shutdown.clone(),
                 screenshot_updates.clone(),
@@ -3130,6 +3155,88 @@ pub(crate) mod tests {
         assert_eq!(body["os"], metadata.os);
         assert_eq!(body["os_version"], metadata.os_version);
         assert_eq!(body["app_version"], metadata.app_version);
+    }
+
+    #[tokio::test]
+    async fn requested_logs_finish_during_recording_startup_and_stalled_report() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, ResponseTemplate,
+        };
+
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _mode_env = UploadModeEnvGuard::clear();
+        let server = wiremock::MockServer::start().await;
+        let dir = TempDir::new().unwrap();
+        let cfg = test_cfg(&dir, format!("{}/api/enterprise/ingest", server.uri()));
+        diagnostics::retain(&cfg, "previous sync failed")
+            .await
+            .unwrap();
+        Mock::given(path("/api/enterprise/storage-binding/mode"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"desired_mode":"hosted_ingest"})),
+            )
+            .mount(&server)
+            .await;
+        let report_started = Arc::new(tokio::sync::Notify::new());
+        let started = report_started.clone();
+        Mock::given(path("/api/enterprise/upload-status"))
+            .respond_with(move |_: &wiremock::Request| {
+                started.notify_one();
+                ResponseTemplate::new(200).set_delay(Duration::from_secs(60))
+            })
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/enterprise/log-requests"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"requested":true,"requested_at":"2026-11-30T12:00:00Z"}),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/logs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data":{"signedUrl":format!("{}/support-upload",server.uri()),
+                        "path":"logs/machine/enterprise-auto-dev-1/requested.log"}
+            })))
+            .mount(&server)
+            .await;
+        for (verb, endpoint) in [("PUT", "/support-upload"), ("POST", "/api/logs/confirm")] {
+            Mock::given(method(verb))
+                .and(path(endpoint))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let acknowledged = Arc::new(tokio::sync::Notify::new());
+        let receipt = acknowledged.clone();
+        Mock::given(method("POST"))
+            .and(path("/api/enterprise/log-requests"))
+            .respond_with(move |_: &wiremock::Request| {
+                receipt.notify_one();
+                ResponseTemplate::new(200)
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (_stop, shutdown) = tokio::sync::watch::channel(false);
+        let worker = screenshot_delivery::Worker(tokio::spawn(run(
+            cfg,
+            Arc::new(MockLocal::new(vec![], vec![])),
+            shutdown,
+            None,
+            Duration::from_secs(60),
+        )));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            report_started.notified().await;
+            acknowledged.notified().await;
+        })
+        .await
+        .expect("requested logs waited for recording startup or a routine report");
+        drop(worker);
     }
 
     #[test]
@@ -4495,7 +4602,13 @@ pub(crate) mod tests {
                 .finish(),
         );
         let (stop, shutdown) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(run(cfg.clone(), reopened.clone(), shutdown, None));
+        let worker = tokio::spawn(run(
+            cfg.clone(),
+            reopened.clone(),
+            shutdown,
+            None,
+            Duration::ZERO,
+        ));
         tokio::time::timeout(Duration::from_secs(10), async {
             while !std::fs::read_to_string(&log_path)
                 .unwrap()
@@ -5803,6 +5916,7 @@ pub(crate) mod tests {
             Arc::new(ControlledLocal(attempts)),
             shutdown,
             None,
+            Duration::ZERO,
         ));
 
         // Ten failures cover the old doubling sequence through its hour cap.
@@ -8722,7 +8836,7 @@ pub(crate) mod tests {
         let dir = TempDir::new().unwrap();
         let cfg = frame_test_cfg(&server.uri(), &dir);
         let (_stop, shutdown) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(run(cfg, Arc::new(Stalled), shutdown, None));
+        let worker = tokio::spawn(run(cfg, Arc::new(Stalled), shutdown, None, Duration::ZERO));
         let result = tokio::time::timeout(Duration::from_secs(3), uploaded.notified()).await;
         worker.abort();
         let _ = worker.await;

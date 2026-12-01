@@ -2680,11 +2680,6 @@ mod imp {
                 cfg.device_id, cfg.device_label, cfg.ingest_url
             );
 
-            // Small startup delay so the local screenpipe server is up before
-            // we hammer it. The sync state machine resolves upload policy and
-            // recovers rejected credentials before its first local data read.
-            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-
             let recovery_app = auth_gate_app.clone();
             let on_auth_rejected: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
                 if let Err(error) =
@@ -2703,7 +2698,14 @@ mod imp {
                 recovery_app,
                 rx.clone(),
             ));
-            ee_sync::run(cfg, local, rx, Some(on_auth_rejected)).await;
+            ee_sync::run(
+                cfg,
+                local,
+                rx,
+                Some(on_auth_rejected),
+                std::time::Duration::from_secs(15),
+            )
+            .await;
             recovery.abort();
         });
 
