@@ -64,6 +64,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Native Windows APIs - no rdev dependency
+tokio = { workspace = true }
 windows-core = "0.58"
 windows = { workspace = true, features = [
     "implement",

@@ -24,6 +24,19 @@ pub fn report_browser_click_failure(
     );
 }
 
+pub fn report_slow_uia_provider(operation: &'static str, elapsed: Duration, timeout: Duration) {
+    tracing::warn!(
+        target: "screenpipe_a11y::platform::windows_uia",
+        stage = operation,
+        elapsed_ms = elapsed.as_millis() as u64,
+        budget_ms = timeout.as_millis() as u64,
+        cause = "provider_response_deadline",
+        fallback = "existing_ocr_path",
+        accessibility_outcome = "tree_unavailable_for_run",
+        "Windows UIA provider exceeded the response deadline"
+    );
+}
+
 pub struct UiaCaptureIssue {
     pub view: &'static str,
     pub elapsed: Duration,

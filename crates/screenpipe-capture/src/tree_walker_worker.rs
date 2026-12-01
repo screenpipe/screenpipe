@@ -9,6 +9,8 @@
 //! repeatedly paying parser/config setup on the capture hot path.
 
 use anyhow::{anyhow, Context, Result};
+#[cfg(target_os = "windows")]
+use screenpipe_a11y::tree::WindowsUiaCallWatch;
 use screenpipe_a11y::tree::{
     create_tree_walker, TreeWalkResult, TreeWalkerConfig, TreeWalkerPlatform,
 };
@@ -41,6 +43,8 @@ struct WorkerSlot {
     generation: u64,
     sender: mpsc::Sender<WorkerCommand>,
     background_ready: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")]
+    uia_watch: WindowsUiaCallWatch,
 }
 
 struct RetiredWorker {
@@ -127,6 +131,8 @@ struct PendingTreeWalk {
     response: oneshot::Receiver<TreeWalkResult>,
     completed: Arc<AtomicBool>,
     abandoned: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")]
+    uia_watch: WindowsUiaCallWatch,
 }
 
 enum DispatchOutcome {
@@ -159,16 +165,11 @@ impl TreeWalkerWorker {
         runner_factory: RunnerFactory,
     ) -> Result<Self> {
         let name: Arc<str> = Arc::from(name.into());
-        let (sender, background_ready) =
-            spawn_worker_thread(name.clone(), initial_config, runner_factory.clone())?;
+        let slot = spawn_worker_thread(0, name.clone(), initial_config, runner_factory.clone())?;
         Ok(Self {
             name,
             state: Arc::new(Mutex::new(WorkerState {
-                current: Some(WorkerSlot {
-                    generation: 0,
-                    sender,
-                    background_ready,
-                }),
+                current: Some(slot),
                 retired: Vec::new(),
                 next_generation: 1,
             })),
@@ -321,21 +322,33 @@ impl TreeWalkerWorker {
             response,
             completed,
             abandoned,
+            #[cfg(target_os = "windows")]
+            uia_watch,
         } = pending;
 
-        match tokio::time::timeout(timeout, response).await {
-            Ok(Ok(result)) => Ok(TreeWalkerWorkerOutcome::Completed(result)),
-            Ok(Err(_)) => Err(anyhow!(
+        let guarded_response = tokio::time::timeout(timeout, response);
+        #[cfg(target_os = "windows")]
+        let outcome = tokio::select! {
+            result = guarded_response => result.ok(),
+            _ = uia_watch.wait_until_slow() => None,
+        };
+        #[cfg(not(target_os = "windows"))]
+        let outcome = guarded_response.await.ok();
+        match outcome {
+            Some(Ok(result)) => Ok(TreeWalkerWorkerOutcome::Completed(result)),
+            Some(Err(_)) => Err(anyhow!(
                 "tree walker worker {} dropped the response",
                 self.name
             )),
-            Err(_) => {
+            None => {
                 abandoned.store(true, Ordering::Release);
                 self.metrics.timeouts.fetch_add(1, Ordering::Relaxed);
                 let restarted = self.retire_timed_out_worker(generation, completed, config)?;
                 warn!(
-                    "tree walker worker {} timed out after {:?}; restarted={restarted}",
-                    self.name, timeout
+                    worker = %self.name,
+                    worker_timeout_ms = timeout.as_millis() as u64,
+                    restarted,
+                    "tree walker worker exceeded its walk or provider deadline"
                 );
                 Ok(TreeWalkerWorkerOutcome::TimedOut { restarted })
             }
@@ -343,7 +356,7 @@ impl TreeWalkerWorker {
     }
 
     fn dispatch(&self, config: TreeWalkerConfig) -> Result<DispatchOutcome> {
-        let (generation, sender) = {
+        let (generation, sender, config) = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             state.prune_completed();
             if state.current.is_none() {
@@ -355,9 +368,16 @@ impl TreeWalkerWorker {
                 self.metrics.restarts.fetch_add(1, Ordering::Relaxed);
             }
             let current = state.current.as_ref().expect("current worker was restored");
-            (current.generation, current.sender.clone())
+            #[cfg(target_os = "windows")]
+            let config = TreeWalkerConfig {
+                windows_uia_watch: Some(current.uia_watch.clone()),
+                ..config
+            };
+            (current.generation, current.sender.clone(), config)
         };
 
+        #[cfg(target_os = "windows")]
+        let uia_watch = config.windows_uia_watch.clone().expect("worker watch set");
         let (response, result) = oneshot::channel();
         let completed = Arc::new(AtomicBool::new(false));
         let abandoned = Arc::new(AtomicBool::new(false));
@@ -374,6 +394,8 @@ impl TreeWalkerWorker {
             response: result,
             completed,
             abandoned,
+            #[cfg(target_os = "windows")]
+            uia_watch,
         }))
     }
 
@@ -441,24 +463,21 @@ impl TreeWalkerWorker {
     ) -> Result<WorkerSlot> {
         let generation = state.next_generation;
         state.next_generation = state.next_generation.wrapping_add(1);
-        let (sender, background_ready) = spawn_worker_thread(
+        spawn_worker_thread(
+            generation,
             self.name.clone(),
             initial_config,
             self.runner_factory.clone(),
-        )?;
-        Ok(WorkerSlot {
-            generation,
-            sender,
-            background_ready,
-        })
+        )
     }
 }
 
 fn spawn_worker_thread(
+    generation: u64,
     name: Arc<str>,
     initial_config: TreeWalkerConfig,
     runner_factory: RunnerFactory,
-) -> Result<(mpsc::Sender<WorkerCommand>, Arc<AtomicBool>)> {
+) -> Result<WorkerSlot> {
     let (sender, receiver) = mpsc::channel();
     let background_ready = Arc::new(AtomicBool::new(false));
     let thread_name = format!("sp-tree-walk-{name}");
@@ -469,7 +488,13 @@ fn spawn_worker_thread(
             move || run_worker(receiver, initial_config, runner_factory, background_ready)
         })
         .with_context(|| format!("spawn tree walker worker thread {thread_name}"))?;
-    Ok((sender, background_ready))
+    Ok(WorkerSlot {
+        generation,
+        sender,
+        background_ready,
+        #[cfg(target_os = "windows")]
+        uia_watch: WindowsUiaCallWatch::default(),
+    })
 }
 
 fn run_worker(
@@ -526,6 +551,11 @@ fn run_worker(
                 abandoned,
             } => {
                 background_ready.store(false, Ordering::Release);
+                if abandoned.load(Ordering::Acquire) {
+                    completed.store(true, Ordering::Release);
+                    continuation = None;
+                    continue;
+                }
                 let started = std::time::Instant::now();
                 let result = runner.walk(config.clone());
                 let should_continue = needs_background_continuation(&result);
@@ -1028,6 +1058,40 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(first_suspended.load(Ordering::Acquire), 1);
         assert_eq!(calls.load(Ordering::Acquire), 1);
+    }
+
+    // Run with a test-owned app in the foreground on the disposable desktop.
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    #[ignore]
+    async fn native_provider_deadline_survives_worker_replacement() {
+        use screenpipe_a11y::platform::windows::get_foreground_window_identity_fresh;
+        use screenpipe_a11y::tree::windows_uia_tree_suppressed;
+
+        let target = get_foreground_window_identity_fresh().expect("foreground fixture");
+        let expected_title = std::env::var("SCREENPIPE_UIA_ACCEPTANCE_TITLE")
+            .expect("SCREENPIPE_UIA_ACCEPTANCE_TITLE must name the owned fixture");
+        assert!(target.title.contains(&expected_title), "wrong foreground fixture");
+        assert!(!windows_uia_tree_suppressed(target.pid));
+
+        let config = TreeWalkerConfig {
+            windows_uia_response_timeout: Some(Duration::from_nanos(1)),
+            ..TreeWalkerConfig::default()
+        };
+        let worker = TreeWalkerWorker::spawn("native-provider-deadline", config.clone()).unwrap();
+        assert!(matches!(
+            worker.walk_with_timeout(config, Duration::from_secs(2)).await.unwrap(),
+            TreeWalkerWorkerOutcome::TimedOut { .. }
+                | TreeWalkerWorkerOutcome::Completed(TreeWalkResult::NotFound)
+        ));
+        assert!(windows_uia_tree_suppressed(target.pid));
+
+        let config = TreeWalkerConfig::default();
+        let other_worker = TreeWalkerWorker::spawn("native-provider-cache", config.clone()).unwrap();
+        assert!(matches!(
+            other_worker.walk_with_timeout(config, Duration::from_secs(2)).await.unwrap(),
+            TreeWalkerWorkerOutcome::Completed(TreeWalkResult::NotFound)
+        ));
     }
 
     /// Native acceptance for the actual PlatformTreeWalkRunner and Windows

@@ -12,7 +12,7 @@ use crate::events::{AccessibilityNode, ElementBounds, ElementContext, WindowTree
 use crate::platform::retained_tree::{
     Element as RetainedElement, Progress, Provider, RetainedTree,
 };
-use crate::tree::TruncationReason;
+use crate::tree::{windows_uia_deadline::UiaTreeRequests, TruncationReason};
 use chrono::Utc;
 use crossbeam_channel::Sender;
 use parking_lot::Mutex;
@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use tracing::{debug, error, trace, warn};
 
 use windows::core::{implement, BSTR, VARIANT};
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, POINT, RPC_E_CALL_REJECTED};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
 };
@@ -411,8 +411,9 @@ impl RecoveryRequest {
     }
 }
 
-struct UiaRetainedProvider<'a> {
+struct UiaRetainedProvider<'a, 'watch> {
     uia: &'a UiaContext,
+    requests: &'a UiaTreeRequests<'watch>,
     semantic: bool,
     calls: Cell<usize>,
 }
@@ -455,7 +456,19 @@ fn uia_call_timer(label: &'static str) -> Option<UiaCallTimer> {
     UiaCallTimer::new(label)
 }
 
-impl Provider for UiaRetainedProvider<'_> {
+fn tree_provider_call<T>(
+    requests: &UiaTreeRequests<'_>,
+    operation: &'static str,
+    call: impl FnOnce() -> windows::core::Result<T>,
+) -> windows::core::Result<T> {
+    requests.call(operation, call).unwrap_or_else(|| {
+        // The recorder already has an outstanding call or stopped requesting
+        // this tree for the run. The caller handles unavailable tree data.
+        Err(windows::core::Error::from_hresult(RPC_E_CALL_REJECTED))
+    })
+}
+
+impl Provider for UiaRetainedProvider<'_, '_> {
     type Key = RuntimeId;
     type Handle = IUIAutomationElement;
     type Error = windows::core::Error;
@@ -467,12 +480,12 @@ impl Provider for UiaRetainedProvider<'_> {
         // BuildUpdatedCache plus stable RuntimeId lookup are separate provider calls.
         self.calls.set(self.calls.get() + 2);
         let cache = self.uia.cache_request(self.semantic);
-        let fresh = {
+        let fresh = tree_provider_call(self.requests, "BuildUpdatedCache", || {
             let _timer = uia_call_timer("BuildUpdatedCache");
-            unsafe { handle.BuildUpdatedCache(cache)? }
-        };
+            unsafe { handle.BuildUpdatedCache(cache) }
+        })?;
         let _timer = uia_call_timer("GetRuntimeId_after_refresh");
-        self.uia.retained_element(fresh)
+        self.uia.retained_element(fresh, self.requests)
     }
 
     fn first_child(
@@ -480,16 +493,17 @@ impl Provider for UiaRetainedProvider<'_> {
         handle: &Self::Handle,
     ) -> Result<Option<RetainedElement<Self::Key, Self::Handle>>, Self::Error> {
         self.calls.set(self.calls.get() + 2);
-        let result = unsafe {
-            let _timer = uia_call_timer("GetFirstChildElementBuildCache");
-            self.uia
-                .tree_walker(self.semantic)
-                .GetFirstChildElementBuildCache(handle, self.uia.cache_request(self.semantic))
-        };
+        let result =
+            tree_provider_call(self.requests, "GetFirstChildElementBuildCache", || unsafe {
+                let _timer = uia_call_timer("GetFirstChildElementBuildCache");
+                self.uia
+                    .tree_walker(self.semantic)
+                    .GetFirstChildElementBuildCache(handle, self.uia.cache_request(self.semantic))
+            });
         match result {
             Ok(element) => {
                 let _timer = uia_call_timer("GetRuntimeId_after_first_child");
-                self.uia.retained_element(element).map(Some)
+                self.uia.retained_element(element, self.requests).map(Some)
             }
             // The windows projection represents a null UIA element as E_POINTER.
             // For navigation only, that is the normal end-of-list sentinel.
@@ -503,16 +517,20 @@ impl Provider for UiaRetainedProvider<'_> {
         handle: &Self::Handle,
     ) -> Result<Option<RetainedElement<Self::Key, Self::Handle>>, Self::Error> {
         self.calls.set(self.calls.get() + 2);
-        let result = unsafe {
-            let _timer = uia_call_timer("GetNextSiblingElementBuildCache");
-            self.uia
-                .tree_walker(self.semantic)
-                .GetNextSiblingElementBuildCache(handle, self.uia.cache_request(self.semantic))
-        };
+        let result = tree_provider_call(
+            self.requests,
+            "GetNextSiblingElementBuildCache",
+            || unsafe {
+                let _timer = uia_call_timer("GetNextSiblingElementBuildCache");
+                self.uia
+                    .tree_walker(self.semantic)
+                    .GetNextSiblingElementBuildCache(handle, self.uia.cache_request(self.semantic))
+            },
+        );
         match result {
             Ok(element) => {
                 let _timer = uia_call_timer("GetRuntimeId_after_next_sibling");
-                self.uia.retained_element(element).map(Some)
+                self.uia.retained_element(element, self.requests).map(Some)
             }
             Err(error) if error.code().0 == 0 || error.code().0 == 0x80004003u32 as i32 => Ok(None),
             Err(error) => Err(error),
@@ -646,9 +664,13 @@ impl UiaContext {
         }
     }
 
-    fn runtime_id(&self, element: &IUIAutomationElement) -> windows::core::Result<RuntimeId> {
+    fn runtime_id(
+        &self,
+        element: &IUIAutomationElement,
+        requests: &UiaTreeRequests<'_>,
+    ) -> windows::core::Result<RuntimeId> {
         unsafe {
-            let array = element.GetRuntimeId()?;
+            let array = tree_provider_call(requests, "GetRuntimeId", || element.GetRuntimeId())?;
             if array.is_null() {
                 return Err(windows::core::Error::from_hresult(windows::core::HRESULT(
                     0x80004005u32 as i32,
@@ -683,8 +705,9 @@ impl UiaContext {
     fn retained_element(
         &self,
         element: IUIAutomationElement,
+        requests: &UiaTreeRequests<'_>,
     ) -> windows::core::Result<RetainedElement<RuntimeId, IUIAutomationElement>> {
-        let key = self.runtime_id(&element)?;
+        let key = self.runtime_id(&element, requests)?;
         let node = self.build_node_shallow(&element);
         Ok(RetainedElement {
             key,
@@ -697,15 +720,20 @@ impl UiaContext {
         &self,
         hwnd: HWND,
         semantic: bool,
+        requests: &UiaTreeRequests<'_>,
     ) -> windows::core::Result<RetainedUiaCapture> {
-        let root = unsafe {
-            let _timer = uia_call_timer("ElementFromHandleBuildCache_retained_root");
-            self.automation
-                .ElementFromHandleBuildCache(hwnd, self.cache_request(semantic))?
-        };
+        let root = tree_provider_call(
+            requests,
+            "ElementFromHandleBuildCache_retained_root",
+            || unsafe {
+                let _timer = uia_call_timer("ElementFromHandleBuildCache_retained_root");
+                self.automation
+                    .ElementFromHandleBuildCache(hwnd, self.cache_request(semantic))
+            },
+        )?;
         let retained_root = {
             let _timer = uia_call_timer("GetRuntimeId_retained_root");
-            self.retained_element(root.clone())?
+            self.retained_element(root.clone(), requests)?
         };
         let notices = Arc::new(RetainedNotices {
             queue: Mutex::new(Vec::new()),
@@ -726,45 +754,52 @@ impl UiaContext {
             UIA_ScrollHorizontalScrollPercentPropertyId,
             UIA_ScrollVerticalScrollPercentPropertyId,
         ];
-        let property_result = unsafe {
-            let _timer = uia_call_timer("AddPropertyChangedEventHandlerNativeArray");
-            self.automation.AddPropertyChangedEventHandlerNativeArray(
-                &root,
-                TreeScope_Subtree,
-                self.cache_request(semantic),
-                &property_handler,
-                &properties,
-            )
-        };
-        let structure_result = unsafe {
-            let _timer = uia_call_timer("AddStructureChangedEventHandler");
-            self.automation.AddStructureChangedEventHandler(
-                &root,
-                TreeScope_Subtree,
-                self.cache_request(semantic),
-                &structure_handler,
-            )
-        };
-        let text_result = unsafe {
-            let _timer = uia_call_timer("AddAutomationEventHandler_text");
-            self.automation.AddAutomationEventHandler(
-                UIA_Text_TextChangedEventId,
-                &root,
-                TreeScope_Subtree,
-                self.cache_request(semantic),
-                &text_handler,
-            )
-        };
-        let layout_result = unsafe {
-            let _timer = uia_call_timer("AddAutomationEventHandler_layout");
-            self.automation.AddAutomationEventHandler(
-                UIA_LayoutInvalidatedEventId,
-                &root,
-                TreeScope_Subtree,
-                self.cache_request(semantic),
-                &text_handler,
-            )
-        };
+        let property_result = tree_provider_call(
+            requests,
+            "AddPropertyChangedEventHandlerNativeArray",
+            || unsafe {
+                let _timer = uia_call_timer("AddPropertyChangedEventHandlerNativeArray");
+                self.automation.AddPropertyChangedEventHandlerNativeArray(
+                    &root,
+                    TreeScope_Subtree,
+                    self.cache_request(semantic),
+                    &property_handler,
+                    &properties,
+                )
+            },
+        );
+        let structure_result =
+            tree_provider_call(requests, "AddStructureChangedEventHandler", || unsafe {
+                let _timer = uia_call_timer("AddStructureChangedEventHandler");
+                self.automation.AddStructureChangedEventHandler(
+                    &root,
+                    TreeScope_Subtree,
+                    self.cache_request(semantic),
+                    &structure_handler,
+                )
+            });
+        let text_result =
+            tree_provider_call(requests, "AddAutomationEventHandler_text", || unsafe {
+                let _timer = uia_call_timer("AddAutomationEventHandler_text");
+                self.automation.AddAutomationEventHandler(
+                    UIA_Text_TextChangedEventId,
+                    &root,
+                    TreeScope_Subtree,
+                    self.cache_request(semantic),
+                    &text_handler,
+                )
+            });
+        let layout_result =
+            tree_provider_call(requests, "AddAutomationEventHandler_layout", || unsafe {
+                let _timer = uia_call_timer("AddAutomationEventHandler_layout");
+                self.automation.AddAutomationEventHandler(
+                    UIA_LayoutInvalidatedEventId,
+                    &root,
+                    TreeScope_Subtree,
+                    self.cache_request(semantic),
+                    &text_handler,
+                )
+            });
         if let Err(error) = &property_result {
             RetainedUiaIssue {
                 stage: "property_subscription",
@@ -878,6 +913,7 @@ impl UiaContext {
         capture.notices.queue.lock().clear();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn advance_retained_capture(
         &self,
         capture: &mut RetainedUiaCapture,
@@ -886,11 +922,13 @@ impl UiaContext {
         timeout: Duration,
         browser_document_kind: Option<BrowserDocumentKind>,
         require_fresh_url: bool,
+        requests: &UiaTreeRequests<'_>,
     ) -> windows::core::Result<CapturedTree> {
         let start = Instant::now();
         let overflowed = capture.notices.overflowed.swap(false, Ordering::AcqRel);
         let provider = UiaRetainedProvider {
             uia: self,
+            requests,
             semantic: capture.semantic,
             calls: Cell::new(0),
         };
@@ -982,7 +1020,7 @@ impl UiaContext {
                 continue;
             }
             event_calls += 1;
-            match self.runtime_id(&notice.element) {
+            match self.runtime_id(&notice.element, requests) {
                 Ok(key) => {
                     let changed = match notice.kind {
                         RetainedNoticeKind::Property => capture.tree.changed(&key, false),
