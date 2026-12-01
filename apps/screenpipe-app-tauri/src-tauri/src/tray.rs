@@ -1584,17 +1584,6 @@ fn create_dynamic_menu(
     );
     menu_builder = menu_builder.item(&PredefinedMenuItem::separator(app)?);
 
-    if !all_capture_disabled
-        && (effective_status == RecordingStatus::Recording
-            || effective_status == RecordingStatus::Starting)
-    {
-        menu_builder = menu_builder.item(
-            &MenuItemBuilder::with_id("privacy_info", ui_text("Your data stays local"))
-                .enabled(false)
-                .build(app)?,
-        );
-    }
-
     menu_builder = menu_builder.item(
         &MenuItemBuilder::with_id("recording_status", status_text)
             .enabled(false)
