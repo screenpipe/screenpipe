@@ -4530,7 +4530,7 @@ mod imp {
             for route in ["policy", "heartbeat"] {
                 let primary = format!("https://screenpipe.com/api/enterprise/{route}");
                 let secondary = format!("https://screenpi.pe/api/enterprise/{route}");
-                assert_eq!(alternate(&primary), Some(secondary));
+                assert_eq!(alternate(&primary), Some(secondary.clone()));
                 assert_eq!(alternate(&secondary), Some(primary));
             }
             for endpoint in [
@@ -4708,7 +4708,9 @@ mod imp {
             )
             .await
             .unwrap();
-            assert_eq!(applied.unwrap(), ["app_ui", "tray"]);
+            let mut applied = applied.unwrap();
+            applied.sort();
+            assert_eq!(applied, ["app_ui", "tray"]);
             assert!(!policy.recording_allowed);
         }
 
