@@ -24,6 +24,7 @@ it("reveals real tool progress on demand, stops, and retains a calm completion r
   act(() => publish([{ id: "t", label: "An update action failed", status: "error" }]));
   expect(screen.getByRole("status")).toHaveTextContent("Updating workflows");
   expect(screen.getByRole("region", { name: "Agent activity" })).toHaveTextContent("An update action failed");
+  expect(screen.getByRole("region", { name: "Agent activity" })).toHaveTextContent("The update is continuing after an unsuccessful attempt.");
   view.rerender(<WorkflowRunProgress {...props} active={false} job={{ id: "1", status: "complete" }} changes={{ created: 1, updated: 2 }} />);
   expect(off).toHaveBeenCalledOnce();
   expect(screen.getByRole("status")).toHaveTextContent("1 new · 2 updated");

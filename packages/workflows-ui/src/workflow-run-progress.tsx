@@ -40,6 +40,7 @@ export function WorkflowRunProgress({ job, active, subscribe, stop, analyze, upd
     return () => clearInterval(timer);
   }, [active]);
   const { items, unavailable } = activity;
+  const hasAttemptErrors = items.some(item => item.status === "error");
   const current = [...items].reverse().find(item => item.status === "running");
   const seconds = job?.startedAt ? Math.max(0, Math.floor((now - Date.parse(job.startedAt)) / 1000)) : NaN;
   changes = job?.result?.changes ?? changes;
@@ -67,7 +68,7 @@ export function WorkflowRunProgress({ job, active, subscribe, stop, analyze, upd
           {item.status === "error" ? <AlertCircle size={13} /> : item.status === "complete" ? <Check size={13} /> : active ? <Loader2 size={13} className={styles.runSpinner} /> : <Circle size={13} />}
           <span>{item.label}{!active && item.status === "running" ? ui(" · ended") : ""}</span>
         </li>)}</ol> : active ? <p>{unavailable ? ui("Live activity is unavailable. The task status will keep updating.") : ui("The update is continuing. New activity will appear here.")}</p> : null}
-        <footer>{active ? ui("Your saved workflows stay available.") : (job?.status === "failed" || job?.status === "incomplete") ? job.message : result}</footer>
+        <footer>{active ? (hasAttemptErrors ? ui("The update is continuing after an unsuccessful attempt.") : ui("Your saved workflows stay available.")) : (job?.status === "failed" || job?.status === "incomplete") ? job.message : result}</footer>
       </section>}
     </div> : <span role="status">{label}</span>}
     <div className={quiet ? styles.quietHeaderActions : styles.runActions}>

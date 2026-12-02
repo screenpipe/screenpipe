@@ -147,6 +147,12 @@ globalThis.fetch = (input, init) => {
     expect(stdout).toContain('"type":"message_update"');
     expect(stdout).toContain('"type":"agent_end"');
     expect(stdout).toContain('"isError":true');
+    const activity = stdout.trim().split("\n").map(line => JSON.parse(line));
+    expect(activity).toContainEqual(expect.objectContaining({
+      type: "tool_execution_start",
+      toolName: "workflow_workspace",
+      args: { action: "publish" },
+    }));
     expect(stdout).not.toContain("fixture-workspace");
     expect(stdout).not.toContain("fixture-cloud");
     expect(stdout).not.toContain("The user verified the invoice total.");
