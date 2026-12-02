@@ -222,6 +222,21 @@ struct OverlayNotification: Equatable {
     let actions: [OverlayNotificationAction]
     let autoDismissMs: Int?
     let isMeetingCard: Bool
+    let meetingJoinMode: String?
+    let meetingJoinLastChoice: String?
+
+    var joinAction: OverlayNotificationAction? {
+        actions.first { $0.isMeetingJoin }
+    }
+
+    var prefersHD: Bool {
+        meetingJoinMode == "always-hd"
+            || (meetingJoinMode != "ask" && meetingJoinLastChoice == "hd")
+    }
+
+    var showsJoinOptions: Bool {
+        joinAction != nil && screenDetailAction != nil && meetingJoinMode != "ask"
+    }
 
     static let meetingCardWidth: CGFloat = 460
     static let meetingCardHeight: CGFloat = 124
@@ -240,14 +255,13 @@ struct OverlayNotification: Equatable {
     /// Meeting choices share one light surface. The optional screen-detail
     /// variant replaces the standalone capture action while preserving eligibility.
     var displayActions: [OverlayNotificationAction] {
-        guard actions.contains(where: { $0.isMeetingJoin }), let detailAction = screenDetailAction,
-              let join = actions.first(where: { $0.isMeetingJoin })
+        guard let detailAction = screenDetailAction, let join = joinAction
         else { return actions }
         let combined = joining(join, captureScreenDetail: true)
         return actions.map { action in
             guard action.id == detailAction.id else { return action }
             return OverlayNotificationAction(
-                id: action.id, label: uiText("join + HD"), primary: false,
+                id: action.id, label: uiText("Join with HD"), primary: false,
                 payload: combined.payload, isMeetingJoin: combined.isMeetingJoin,
                 meetingProvider: combined.meetingProvider,
                 screenDetailBody: nil
@@ -333,7 +347,9 @@ struct OverlayNotification: Equatable {
                 return actionID == "open-live-notes"
                     && action["type"] as? String == "deeplink"
                     && (action["url"] as? String)?.hasPrefix("screenpipe://meeting") == true
-            }
+            },
+            meetingJoinMode: root["meetingJoinMode"] as? String,
+            meetingJoinLastChoice: root["meetingJoinLastChoice"] as? String
         )
     }
 }
@@ -1695,10 +1711,13 @@ private struct OverlayNotificationView: View {
     @ObservedObject private var uiLocalization = UILocalization.shared
     @State private var hoveredMeetingAction: String?
     @State private var hoveringDismiss = false
+    @State private var recordingOptionsOpen = false
     let notification: OverlayNotification
     let scale: CGFloat
     let onAction: (OverlayNotificationAction) -> Void
     let onDismiss: () -> Void
+
+    private let recordingOptionsWidth: CGFloat = 276
 
     private func s(_ value: CGFloat) -> CGFloat { value * scale }
 
@@ -1718,6 +1737,11 @@ private struct OverlayNotificationView: View {
         }
         .frame(width: notification.size(scale: scale).width, height: notification.size(scale: scale).height)
         .background(Color.black)
+        .overlay(alignment: .bottomTrailing) {
+            if recordingOptionsOpen, notification.showsJoinOptions, let join = notification.joinAction {
+                recordingOptions(join)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: s(8)))
         .overlay(RoundedRectangle(cornerRadius: s(8)).stroke(Color.white.opacity(0.42), lineWidth: 1))
     }
@@ -1739,19 +1763,143 @@ private struct OverlayNotificationView: View {
                         Text(notification.body)
                             .font(Brand.swiftUIMonoFont(size: 12 * scale))
                             .foregroundColor(.white.opacity(0.60))
-                            .lineLimit(2)
+                            .lineLimit(recordingOptionsOpen ? 1 : 2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                dismissButton
+                if !recordingOptionsOpen { dismissButton }
             }
+            .padding(.trailing, recordingOptionsOpen ? s(recordingOptionsWidth + 8) : 0)
             HStack(spacing: s(8)) {
+                if notification.joinAction != nil, let status = joinChoiceStatus {
+                    Text(status)
+                        .font(Brand.swiftUIMonoFont(size: s(11)))
+                        .foregroundColor(.white.opacity(0.66))
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 0)
-                meetingCardActions
+                if notification.showsJoinOptions, let join = notification.joinAction {
+                    splitJoinControl(join)
+                } else {
+                    meetingCardActions
+                }
             }
+            .frame(maxHeight: notification.joinAction == nil ? nil : .infinity, alignment: .bottom)
         }
         .padding(s(14))
+    }
+
+    private var joinChoiceStatus: String? {
+        if notification.meetingJoinMode == "ask" { return nil }
+        if notification.prefersHD && notification.screenDetailAction == nil {
+            return uiText("HD unavailable")
+        }
+        if notification.meetingJoinMode == "always-hd" { return nil }
+        switch notification.meetingJoinLastChoice {
+        case "hd": return uiText("Last used: HD")
+        case "standard": return uiText("Last used: standard")
+        default: return nil
+        }
+    }
+
+    private func splitJoinControl(_ join: OverlayNotificationAction) -> some View {
+        let hd = notification.prefersHD
+        let primaryLabel = hd ? uiText("Join with HD") : join.label
+        return HStack(spacing: 0) {
+            Button {
+                onAction(notification.joining(join, captureScreenDetail: hd))
+            } label: {
+                HStack(spacing: s(7)) {
+                    if let image = join.meetingProvider?.image {
+                        Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+                            .frame(width: s(18), height: s(18)).accessibilityHidden(true)
+                    } else {
+                        Image(systemName: "video.fill").font(.system(size: s(16)))
+                            .frame(width: s(18), height: s(18)).accessibilityHidden(true)
+                    }
+                    Text(primaryLabel).lineLimit(1)
+                }
+                .padding(.horizontal, s(12))
+                .frame(height: s(36))
+                .background(hoveredMeetingAction == "join-primary" ? Color.black.opacity(0.08) : Color.clear)
+                .contentShape(Rectangle())
+            }
+            .onHover { hoveredMeetingAction = $0 ? "join-primary" : nil }
+
+            Rectangle().fill(Color.black.opacity(0.15))
+                .frame(width: 1, height: s(36)).accessibilityHidden(true)
+
+            Button {
+                recordingOptionsOpen.toggle()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: s(12), weight: .medium))
+                    .frame(width: s(35), height: s(36))
+                    .background(hoveredMeetingAction == "join-options" ? Color.black.opacity(0.08) : Color.clear)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(uiText("Recording options"))
+            .accessibilityAddTraits(recordingOptionsOpen ? .isSelected : [])
+            .onHover { hoveredMeetingAction = $0 ? "join-options" : nil }
+        }
+        .font(Brand.swiftUIMonoFont(size: s(13), weight: .medium))
+        .foregroundColor(.black)
+        .buttonStyle(.plain)
+        .background(Color.white.opacity(0.92))
+        .clipShape(RoundedRectangle(cornerRadius: s(6)))
+    }
+
+    private func recordingOptions(_ join: OverlayNotificationAction) -> some View {
+        let hd = notification.prefersHD
+        return VStack(spacing: 0) {
+            recordingOption(join, hd: false, selected: !hd,
+                            label: notification.meetingJoinMode == "always-hd" ? uiText("Join without HD") : join.label,
+                            help: uiText("Standard screen capture"))
+            recordingOption(join, hd: true, selected: hd, label: uiText("Join with HD"),
+                            help: uiText("Smoother replay · more storage"))
+        }
+        .padding(s(3))
+        .frame(width: s(recordingOptionsWidth))
+        .background(RoundedRectangle(cornerRadius: s(6)).fill(Color(white: 0.09)))
+        .overlay(RoundedRectangle(cornerRadius: s(6)).stroke(Color(white: 0.33), lineWidth: 1))
+        .padding(.trailing, s(14))
+        .padding(.bottom, s(54))
+        .onExitCommand { recordingOptionsOpen = false }
+    }
+
+    private func recordingOption(_ join: OverlayNotificationAction, hd: Bool, selected: Bool,
+                                 label: String, help: String) -> some View {
+        let hoverID = hd ? "join-hd-option" : "join-standard-option"
+        return Button {
+            recordingOptionsOpen = false
+            onAction(notification.joining(join, captureScreenDetail: hd))
+        } label: {
+            HStack(spacing: s(6)) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: s(11), weight: .medium))
+                    .opacity(selected ? 1 : 0)
+                    .frame(width: s(14))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(label).font(Brand.swiftUIMonoFont(size: s(12), weight: .medium))
+                    Text(help).font(Brand.swiftUIMonoFont(size: s(10)))
+                        .foregroundColor(.white.opacity(0.66))
+                }
+                .lineLimit(1)
+            }
+            .padding(.horizontal, s(6))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: s(30))
+            .background(RoundedRectangle(cornerRadius: s(4)).fill(
+                hoveredMeetingAction == hoverID ? Color.white.opacity(0.12) : Color.clear
+            ))
+            .contentShape(Rectangle())
+        }
+        .foregroundColor(.white)
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .onHover { hoveredMeetingAction = $0 ? hoverID : nil }
     }
 
     /// Action choices share a light surface and keep each notification's label
@@ -2017,6 +2165,7 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
     /// Notification currently shown from the pill. Held here rather than on
     /// `metrics` so showing one does not re-render the pill itself.
     private var activeNotification: OverlayNotification?
+    private var notificationPresentation = 0
 
     override init() {
         super.init()
@@ -3417,6 +3566,7 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
             notificationDismissWorkItem?.cancel()
             notificationDismissWorkItem = nil
             activeNotification = parsed
+            notificationPresentation &+= 1
             ensureNotificationPanel()
             updateNotificationContent()
             positionNotificationPanel()
@@ -3516,6 +3666,7 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
             },
             onDismiss: { [weak self] in self?.dismissOverlayNotification() }
         )
+        .id(notificationPresentation)
         if let hosting = notificationHostingView {
             hosting.rootView = AnyView(view)
         } else {

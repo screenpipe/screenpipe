@@ -15,7 +15,7 @@ const openNoteActions: NotificationAction[] = [
   { id: "open-live-notes", action: "open-live-notes", type: "deeplink", label: "open note", url: "screenpipe://meeting/42", primary: true },
   { id: "record-hd", action: "record-hd", type: "api", label: "open note + HD", url: "/capture/hd/start", method: "POST", body: { meetingId: 42 }, deeplinkUrl: "screenpipe://meeting/42" },
 ];
-const props = { title: "meeting starting in 1 min", body: "Weekly team sync", actions, onDismiss: vi.fn() };
+const props = { title: "meeting starting in 1 min", body: "Weekly team sync", actions, meetingJoinMode: "ask" as const, onDismiss: vi.fn() };
 
 describe("shared desktop join card", () => {
   it("keeps the shared footprint, scaled geometry, and action surface with or without HD", () => {
@@ -47,6 +47,38 @@ describe("shared desktop join card", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Join and take notes with HD screen recording" })));
     expect(onAction).toHaveBeenCalledWith({ ...actions[0], id: "hd", screen_detail: actions[1].body });
   });
+  it("uses standard capture before a choice is recorded", async () => {
+    const onAction = vi.fn().mockResolvedValue(undefined);
+    render(<MeetingJoinNotification {...props} meetingJoinMode={undefined} onAction={onAction} />);
+    expect(screen.getByRole("button", { name: "Recording options" })).toHaveAttribute("aria-expanded", "false");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "join and take notes" })));
+    expect(onAction).toHaveBeenCalledWith(actions[0]);
+  });
+  it("uses a remembered HD choice directly and lets standard replace it through the options", async () => {
+    const onAction = vi.fn().mockResolvedValue(undefined);
+    render(<MeetingJoinNotification {...props} meetingJoinMode="remember" meetingJoinLastChoice="hd" onAction={onAction} />);
+    expect(screen.getByText("Last used: HD")).toBeInTheDocument();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Join with HD" })));
+    expect(onAction).toHaveBeenLastCalledWith({ ...actions[0], id: "hd", screen_detail: actions[1].body });
+    const options = screen.getByRole("button", { name: "Recording options" });
+    fireEvent.click(options);
+    const standard = screen.getByRole("button", { name: /standard screen capture/i });
+    expect(standard).toHaveFocus();
+    fireEvent.keyDown(standard, { key: "Escape" });
+    expect(options).toHaveFocus();
+    expect(options).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(options);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /standard screen capture/i })));
+    expect(onAction).toHaveBeenLastCalledWith(actions[0]);
+  });
+  it("falls back to standard capture when the preferred HD action is unavailable", async () => {
+    const onAction = vi.fn().mockResolvedValue(undefined);
+    render(<MeetingJoinNotification {...props} actions={[actions[0]]} meetingJoinMode="always-hd" onAction={onAction} />);
+    expect(screen.getByText("HD unavailable")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Recording options" })).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "join and take notes" })));
+    expect(onAction).toHaveBeenCalledWith(actions[0]);
+  });
   it("prevents a second join while the first request is pending", async () => {
     let finish!: () => void;
     const onAction = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
@@ -58,7 +90,7 @@ describe("shared desktop join card", () => {
   });
   it("only offers HD when the notification includes an eligible capture action", () => {
     render(<MeetingJoinNotification {...props} actions={[actions[0]]} onAction={vi.fn()} />);
-    expect(screen.queryByText("join + HD")).toBeNull();
+    expect(screen.queryByText("Join with HD")).toBeNull();
     expect(meetingJoinChoices([actions[0], { ...actions[1], url: "/unrelated" }])?.hd).toBeNull();
   });
   it("keeps the HD choice visible while truncating a long join label", () => {
