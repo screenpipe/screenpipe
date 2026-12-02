@@ -59,3 +59,18 @@ it("omits generic bookkeeping but retains useful actions and unknown failures", 
   expect(update.mock.lastCall![0].at(-1)).toEqual({ id: "failed", label: "An update action failed", status: "error" });
   expect(JSON.stringify(update.mock.calls)).not.toMatch(/private-operation|secret|Completed a background step/);
 });
+
+it("shows Mastra draft activity and identifies a failed attempt without exposing tool payloads", async () => {
+  const update = vi.fn();
+  await subscribeWorkflowActivity("workflow-discover:8", update);
+  const receive = vi.mocked(registerObserver).mock.calls[0][0];
+  const envelope: AgentEventEnvelope = {
+    source: "pipe", sessionId: "pipe:workflow-discover:8",
+    event: { type: "tool_execution_start", toolName: "workflow_workspace", toolCallId: "a", args: { action: "propose", payload: "private draft" } },
+  };
+  receive(envelope);
+  expect(update.mock.lastCall![0]).toEqual([{ id: "a", label: "Saving a workflow draft", status: "running" }]);
+  receive({ ...envelope, event: { type: "tool_execution_end", toolName: "workflow_workspace", toolCallId: "a", isError: true } });
+  expect(update.mock.lastCall![0]).toEqual([{ id: "a", label: "Couldn’t save a workflow draft on this attempt", status: "error" }]);
+  expect(JSON.stringify(update.mock.calls)).not.toContain("private draft");
+});

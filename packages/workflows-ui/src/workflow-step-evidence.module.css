@@ -10,12 +10,21 @@
 .evidence .enlarge { position: absolute; right: 8px; bottom: 8px; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--ink); cursor: pointer; }
 .evidence .enlarge:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .viewer { box-sizing: border-box; width: min(1280px, calc(100vw - 32px)); max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); margin: auto; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+.viewer[open] { display: flex; flex-direction: column; overflow: hidden; }
 .viewer::backdrop { background: #0009; }
-.viewerToolbar { display: flex; justify-content: flex-end; margin-bottom: 8px; }
-.viewerToolbar button { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--ink); cursor: pointer; }
-.viewerToolbar button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.viewer > img { display: block; max-width: 100%; max-height: calc(100vh - 108px); width: auto; height: auto; object-fit: contain; margin: 0 auto; }
-@media (pointer: coarse) { .evidence .enlarge, .viewerToolbar button { width: 44px; height: 44px; } }
+.viewerToolbar { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.viewerZoom { display: flex; gap: 4px; }
+.viewerToolbar button { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; height: 32px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; }
+.viewerToolbar button[aria-pressed="true"] { background: var(--ink); color: var(--panel); }
+.viewerToolbar button:disabled { opacity: .5; cursor: default; }
+.viewerToolbar button:focus-visible, .viewerViewport:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.viewerViewport { min-height: 0; overflow: auto; }
+.viewerViewport img { display: block; max-width: none; height: auto; margin: 0 auto; }
+.viewerViewport[data-fit="true"] img { max-width: 100%; max-height: calc(100vh - 108px); width: auto; object-fit: contain; }
+@media (pointer: coarse) {
+  .evidence .enlarge, .viewerToolbar button { min-width: 44px; height: 44px; }
+  .viewerViewport[data-fit="true"] img { max-height: calc(100vh - 120px); }
+}
 .figure figcaption { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11px; line-height: 1.5; color: var(--muted); }
 .figure figcaption > span { min-width: 0; overflow-wrap: anywhere; }
 .links { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 12px; font-size: 11px; color: var(--muted); }

@@ -2,7 +2,7 @@
 // https://screenpipe.com
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Loader2, ArrowUp, ArrowDown, Trash2, Play, X, Maximize2 } from "lucide-react";
 import type { WorkflowMap, WorkflowStage, WorkflowScreenshot } from "./model";
 import type { WorkflowsPlatform } from "./platform";
@@ -115,18 +115,56 @@ function EvidenceFigure({ capture, stage, platform, suffix, selected, opening, s
   const [failed, setFailed] = useState(false);
   const [ratio, setRatio] = useState("16 / 10");
   const viewer = useRef<HTMLDialogElement>(null);
+  const [zoom, setZoom] = useState<"fit" | 1 | 2>("fit");
+  const [imageWidth, setImageWidth] = useState(0);
+  const viewport = useRef<HTMLDivElement>(null);
+  const zoomAnchor = useRef<{ x: number; y: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    const anchor = zoomAnchor.current;
+    zoomAnchor.current = null;
+    if (!el || !anchor) return;
+    el.scrollLeft = el.scrollWidth * anchor.x - el.clientWidth / 2;
+    el.scrollTop = el.scrollHeight * anchor.y - el.clientHeight / 2;
+  }, [zoom]);
+  function changeZoom(next: typeof zoom) {
+    const el = viewport.current;
+    if (!el || next === zoom) return;
+    zoomAnchor.current = {
+      x: el.scrollWidth > el.clientWidth ? (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth : 0.5,
+      y: el.scrollHeight > el.clientHeight ? (el.scrollTop + el.clientHeight / 2) / el.scrollHeight : 0.5,
+    };
+    setZoom(next);
+  }
+  function openViewer() {
+    zoomAnchor.current = null;
+    setZoom("fit");
+    viewer.current?.showModal();
+    viewport.current?.scrollTo?.(0, 0);
+  }
   useEffect(() => setFailed(false), [url]);
   return <figure ref={preview.ref} className={`${styles.figure} ${selected ? styles.selected : ""}`}>
     {url && !failed ? <div className={styles.imageSurface}><button className={styles.imageButton} type="button" aria-label={`Select screenshot${suffix} for ${stage.name}`} aria-pressed={selected} onClick={select}
       onKeyDown={event => { if (selected && actions && ["Delete", "Backspace"].includes(event.key)) { event.preventDefault(); event.stopPropagation(); actions.remove(); } }}>
       <img src={url} alt={`Captured reference${suffix} for ${stage.name}`} loading="lazy" decoding="async" draggable={false} data-lm-disable="true" onLoad={event => { const image = event.currentTarget; if (image.naturalWidth && image.naturalHeight) setRatio(`${image.naturalWidth} / ${image.naturalHeight}`); }} onError={() => setFailed(true)} />
     </button>
-      <button type="button" className={styles.enlarge} aria-label={`Enlarge screenshot${suffix} for ${stage.name}`} title="Enlarge screenshot" onClick={() => viewer.current?.showModal()}><Maximize2 size={16} /></button>
+      <button type="button" className={styles.enlarge} aria-label={`Enlarge screenshot${suffix} for ${stage.name}`} title="Enlarge screenshot" onClick={openViewer}><Maximize2 size={16} /></button>
       <dialog ref={viewer} className={styles.viewer} aria-label={`Enlarged screenshot${suffix} for ${stage.name}`}
         onKeyDown={event => event.stopPropagation()}
         onClick={event => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
-        <div className={styles.viewerToolbar}><button type="button" autoFocus aria-label="Close screenshot" onClick={() => viewer.current?.close()}><X size={18} /></button></div>
-        <img src={url} alt={`Captured reference${suffix} for ${stage.name}`} draggable={false} />
+        <div className={styles.viewerToolbar}>
+          <div className={styles.viewerZoom} role="group" aria-label="Screenshot zoom">
+            <button type="button" aria-pressed={zoom === "fit"} onClick={() => changeZoom("fit")}>Fit</button>
+            <button type="button" aria-pressed={zoom === 1} disabled={!imageWidth} onClick={() => changeZoom(1)}>100%</button>
+            <button type="button" aria-pressed={zoom === 2} disabled={!imageWidth} onClick={() => changeZoom(2)}>200%</button>
+          </div>
+          <button type="button" autoFocus aria-label="Close screenshot" onClick={() => viewer.current?.close()}><X size={18} /></button>
+        </div>
+        <div ref={viewport} className={styles.viewerViewport} data-fit={zoom === "fit"} tabIndex={0} role="region" aria-label="Screenshot preview">
+          <img src={url} alt={`Captured reference${suffix} for ${stage.name}`} draggable={false} data-lm-disable="true"
+            style={zoom === "fit" ? undefined : { width: imageWidth * zoom }}
+            onLoad={event => setImageWidth(event.currentTarget.naturalWidth)} />
+        </div>
       </dialog>
     </div> : <div className={styles.previewStatus} role="status" style={preview.status === "loading" && !failed ? { aspectRatio: ratio } : undefined}>
       {failed || preview.status === "error" ? "Could not load the source screenshot." : preview.status === "loading" ? "Loading source screenshot…" : "This screenshot is no longer available."}

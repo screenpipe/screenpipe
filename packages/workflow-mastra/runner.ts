@@ -54,8 +54,8 @@ async function main() {
     return { snapshotId, ...page(text, 0) };
   }
 
-  async function tracked<T>(toolName: string, callId: string | undefined, run: () => Promise<T>) {
-    emit({ type: "tool_execution_start", toolName, toolCallId: callId });
+  async function tracked<T>(toolName: string, callId: string | undefined, run: () => Promise<T>, action?: string) {
+    emit({ type: "tool_execution_start", toolName, toolCallId: callId, ...(action && { args: { action } }) });
     try {
       const result = await run();
       emit({ type: "tool_execution_end", toolName, toolCallId: callId, isError: false });
@@ -83,7 +83,7 @@ async function main() {
     execute: (input, context) => tracked(workspace.name, context?.agent?.toolCallId, async () => {
       const result = await workspace.execute("", input, context?.abortSignal ?? timeout());
       return preserve(result.content[0].text);
-    }),
+    }, input.action),
   });
 
   const read_snapshot = createTool({
