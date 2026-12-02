@@ -1781,7 +1781,7 @@ impl ManagedPiRepair {
         {
             Ok(()) => {
                 *failure = None;
-                info!("Managed Pi repair succeeded; verified package is ready");
+                warn!(%reason, outcome = "repaired", "Managed Pi integrity failure recovered");
                 Ok(())
             }
             Err(error) => {
@@ -7185,6 +7185,7 @@ printf '%s\n' '{"type":"agent_end"}'
         let current = logs.join("screenpipe-app.2026-12-02.log");
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
             .with_writer(std::fs::File::create(&current).unwrap())
             .finish();
         let repair = super::ManagedPiRepair::default();
@@ -7207,15 +7208,21 @@ printf '%s\n' '{"type":"agent_end"}'
                 })
                 .unwrap();
         });
+        let raw_log = std::fs::read_to_string(&current).unwrap();
+        assert!(raw_log.contains("Managed Pi integrity failure recovered"));
         std::fs::rename(&current, logs.join("screenpipe-app.2026-12-02.1.log")).unwrap();
         std::fs::write(&current, "Pi runtime available after in-app repair\n").unwrap();
-        let report = crate::diagnostic_logs::collect_redacted_from_dirs(&[logs])
-            .await
-            .unwrap();
+        let report = crate::diagnostic_logs::collect_redacted_from_dirs_at_root(
+            &[logs],
+            dir.path().to_path_buf(),
+        )
+        .await
+        .unwrap();
         assert!(report.contains("Managed Pi repair failed"));
         assert!(report.contains("missing Pi entrypoint"));
         assert!(report.contains("os error 5"));
-        assert!(report.contains("Managed Pi repair succeeded"));
+        assert!(report.contains("Managed Pi integrity failure recovered"));
+        assert!(report.contains("outcome=\"repaired\""));
         assert!(!report.contains("private-person@example.com"));
     }
 
