@@ -17,6 +17,8 @@ const bridge = vi.hoisted(() => ({
   hide: vi.fn().mockResolvedValue(undefined),
   show: vi.fn().mockResolvedValue(undefined),
   execute: vi.fn().mockResolvedValue(undefined),
+  storeSet: vi.fn().mockResolvedValue(undefined),
+  storeSave: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn((_name, callback) => {
@@ -31,6 +33,9 @@ vi.mock("@/lib/utils/tauri", () => ({
     hideNotificationPanel: bridge.hide,
     showNotificationPanel: bridge.show,
   },
+}));
+vi.mock("@tauri-apps/plugin-store", () => ({
+  load: vi.fn().mockResolvedValue({ set: bridge.storeSet, save: bridge.storeSave }),
 }));
 vi.mock("posthog-js", () => ({ default: { capture: vi.fn() } }));
 vi.mock("localforage", () => ({
@@ -155,19 +160,33 @@ describe("compact notification panel", () => {
 
 describe("meeting join notification delivery", () => {
   const meeting = {
-    ...payload, type: "meeting", title: "meeting starting in 1 min",
+    ...payload, meetingJoinMode: "ask", type: "meeting", title: "meeting starting in 1 min",
     actions: [
       { type: "meeting_join", id: "join", label: "join and take notes", url: "https://meet.google.com/abc-defg-hij?authuser=work%40example.test", primary: true },
       { type: "api", id: "hd", label: "+ HD", url: "/capture/hd/start", method: "POST", body: { boundTo: "prewarm_pending" } },
     ],
   };
-  it("renders the split card and dispatches join + HD from the incoming notification", async () => {
+  it("dispatches remembered HD from the incoming notification with a single click", async () => {
     render(<NotificationPanelPage />);
-    await deliver(meeting);
-    fireEvent.click(screen.getByRole("button", { name: "Join and take notes with HD screen recording" }));
+    const remembered = { ...meeting, meetingJoinMode: "remember", meetingJoinLastChoice: "hd" };
+    await deliver(remembered);
+    fireEvent.click(screen.getByRole("button", { name: "Join with HD" }));
     await waitFor(() => expect(bridge.hide).toHaveBeenCalledTimes(1));
     expect(bridge.execute).toHaveBeenCalledWith(expect.objectContaining({ type: "meeting_join", url: meeting.actions[0].url, screen_detail: { boundTo: "prewarm_pending" } }), expect.anything());
     expect(screen.queryByRole("button", { name: "Notification options" })).toBeNull();
+  });
+  it("persists the chosen mode for other notification surfaces after opening the call", async () => {
+    bridge.execute.mockImplementationOnce(async (_action, context) => context.onMeetingOpened?.());
+    render(<NotificationPanelPage />);
+    const remembered = {
+      ...meeting, meetingJoinMode: "remember", meetingJoinLastChoice: "hd",
+      actions: [{ ...meeting.actions[0], remember_meeting_join_choice: true }, meeting.actions[1]],
+    };
+    await deliver(remembered);
+    fireEvent.click(screen.getByRole("button", { name: "Recording options" }));
+    fireEvent.click(screen.getByRole("button", { name: /standard screen capture/i }));
+    await waitFor(() => expect(bridge.storeSave).toHaveBeenCalledOnce());
+    expect(bridge.storeSet).toHaveBeenCalledWith("lastChoice", "standard");
   });
   it("keeps the join action available after the scheduled handoff", async () => {
     vi.useFakeTimers();

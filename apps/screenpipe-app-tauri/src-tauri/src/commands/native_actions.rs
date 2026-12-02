@@ -868,6 +868,12 @@ pub(crate) fn dispatch_notification_action(json: String) {
             .and_then(|v| v.get("screen_detail"))
             .filter(|v| v.is_object())
             .cloned();
+        let remember_choice = parsed
+            .as_ref()
+            .and_then(|v| v.get("remember_meeting_join_choice"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let joined_with_hd = screen_detail.is_some();
         let app_clone = app.clone();
         std::thread::spawn(move || {
             use tauri_plugin_opener::OpenerExt;
@@ -880,6 +886,8 @@ pub(crate) fn dispatch_notification_action(json: String) {
                     "failed to open meeting link from notification: {}",
                     e.to_string().replace(&meeting_url, "[meeting URL]")
                 );
+            } else if remember_choice {
+                crate::notifications::meeting_join::remember(&app_clone, joined_with_hd);
             }
 
             if let Some(error) = capture_error {

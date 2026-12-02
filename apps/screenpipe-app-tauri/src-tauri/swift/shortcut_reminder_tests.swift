@@ -618,10 +618,15 @@ private func testJoinScreenDetailChoice() {
     """
     let notification = OverlayNotification.parse(json)!
     let join = notification.actions[0]
+    expect(notification.showsJoinOptions && !notification.prefersHD, "missing history starts with standard capture and both options")
+    let remembered = OverlayNotification.parse(json.replacingOccurrences(of: "\"id\":\"choice\"", with: "\"id\":\"choice\",\"meetingJoinMode\":\"remember\",\"meetingJoinLastChoice\":\"hd\""))!
+    expect(remembered.showsJoinOptions && remembered.prefersHD, "remembered HD must become the one-click action")
+    let ask = OverlayNotification.parse(json.replacingOccurrences(of: "\"id\":\"choice\"", with: "\"id\":\"choice\",\"meetingJoinMode\":\"ask\",\"meetingJoinLastChoice\":\"hd\""))!
+    expect(!ask.showsJoinOptions && !ask.prefersHD, "ask must keep both actions directly available")
     let displayed = notification.displayActions
     expect(displayed.count == 2, "meeting must expose two one-click join choices")
     expect(displayed[0] == join, "ordinary Join must remain unchanged")
-    expect(displayed[1].label == "join + HD", "capture choice must explicitly say it joins")
+    expect(displayed[1].label == "Join with HD", "capture choice must explicitly say it joins")
     expect(displayed[1].meetingProvider == .googleMeet, "both join choices must show the service icon")
     let detailPayload = try! JSONSerialization.jsonObject(with: Data(displayed[1].payload.utf8)) as! [String: Any]
     expect(detailPayload["type"] as? String == "meeting_join", "screen-detail button must join directly")
@@ -635,6 +640,7 @@ private func testJoinScreenDetailChoice() {
     expect((payload["screen_detail"] as? [String: Any])?["boundTo"] as? String == "prewarm_pending", "combined Join lost capture scope")
     expect(combined.meetingProvider == .googleMeet, "combined Join lost its icon")
     let withoutHD = OverlayNotification.parse(json.replacingOccurrences(of: "/capture/hd/start", with: "/unrelated"))!
+    expect(!withoutHD.showsJoinOptions, "missing HD must render the regular action directly")
     expect(withoutHD.screenDetailAction == nil, "unrelated API action must not become a capture setting")
     expect(withoutHD.displayActions == withoutHD.actions, "ineligible notifications must keep their actions")
     expect(withoutHD.joining(withoutHD.actions[0], captureScreenDetail: true) == withoutHD.actions[0], "capture cannot be added without the offered HD action")

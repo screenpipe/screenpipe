@@ -44,6 +44,15 @@ describe("cross-platform combined join", () => {
     expect(mocks.fetch.mock.calls[0][1].signal.aborted).toBe(true);
     expect(onScreenDetailError).toHaveBeenCalledTimes(1);
   });
+  it("reports an opened call only after the opener succeeds", async () => {
+    const onMeetingOpened = vi.fn();
+    mocks.open.mockRejectedValueOnce(new Error("could not open"));
+    await expect(executeNotificationAction({ type: "meeting_join", url: action.url }, { onMeetingOpened })).rejects.toThrow("could not open");
+    expect(onMeetingOpened).not.toHaveBeenCalled();
+    await executeNotificationAction({ type: "meeting_join", url: action.url }, { onMeetingOpened });
+    expect(onMeetingOpened).toHaveBeenCalledTimes(1);
+    expect(mocks.open.mock.invocationCallOrder[1]).toBeLessThan(onMeetingOpened.mock.invocationCallOrder[0]);
+  });
   it("normal joining does not request capture", async () => {
     await executeNotificationAction({ type: "meeting_join", url: action.url });
     expect(mocks.fetch).not.toHaveBeenCalled();

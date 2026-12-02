@@ -3,6 +3,13 @@
 
 import type { NotificationAction } from "./actions";
 
+export type MeetingJoinMode = "remember" | "ask" | "always-hd";
+export type MeetingJoinChoice = "standard" | "hd";
+
+export function normalizeMeetingJoinMode(value: unknown): MeetingJoinMode {
+  return value === "ask" || value === "always-hd" ? value : "remember";
+}
+
 export function meetingProvider(url: string): string | null {
   try {
     const destination = new URL(url);

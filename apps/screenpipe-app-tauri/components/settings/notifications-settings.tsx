@@ -5,6 +5,7 @@
 
 import React from "react";
 import { useSettings, Settings } from "@/lib/hooks/use-settings";
+import { normalizeMeetingJoinMode } from "@/lib/notifications/meeting-join";
 import { Switch } from "@/components/ui/switch";
 import type { SettingsField } from "./settings-search";
 import { NotificationSamplePreview } from "./setting-previews";
@@ -277,6 +278,24 @@ export function NotificationsSettings() {
                       <option value={300}>{ui("5 minutes before")}</option>
                     </select>
                   </label>
+                )}
+                {category.id === "meetingReminders" && (
+                  <div className="mt-2 text-xs text-muted-foreground">
+                    <label className="flex items-center gap-2">
+                      {ui("Meeting screen capture")}
+                      <select
+                        className="border border-border bg-background px-2 py-1 text-foreground disabled:opacity-50"
+                        disabled={!categoryEnabled(prefs, category)}
+                        value={normalizeMeetingJoinMode(prefs.meetingJoinMode)}
+                        onChange={(event) => writePrefs({ meetingJoinMode: normalizeMeetingJoinMode(event.target.value) })}
+                      >
+                        <option value="remember">{ui("Remember last choice")}</option>
+                        <option value="ask">{ui("Ask each time")}</option>
+                        <option value="always-hd">{ui("Always use HD")}</option>
+                      </select>
+                    </label>
+                    <p className="mt-1">{ui("HD uses more storage for smoother replay.")}</p>
+                  </div>
                 )}
                 {/* Progressive disclosure: pipe notifications expand into
                     a searchable per-pipe override list. */}
