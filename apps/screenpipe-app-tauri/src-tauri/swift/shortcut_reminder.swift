@@ -2165,6 +2165,7 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
     /// Notification currently shown from the pill. Held here rather than on
     /// `metrics` so showing one does not re-render the pill itself.
     private var activeNotification: OverlayNotification?
+    private var notificationPresentation = 0
 
     override init() {
         super.init()
@@ -3565,6 +3566,7 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
             notificationDismissWorkItem?.cancel()
             notificationDismissWorkItem = nil
             activeNotification = parsed
+            notificationPresentation &+= 1
             ensureNotificationPanel()
             updateNotificationContent()
             positionNotificationPanel()
@@ -3664,7 +3666,7 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
             },
             onDismiss: { [weak self] in self?.dismissOverlayNotification() }
         )
-        .id(notification.id)
+        .id(notificationPresentation)
         if let hosting = notificationHostingView {
             hosting.rootView = AnyView(view)
         } else {
