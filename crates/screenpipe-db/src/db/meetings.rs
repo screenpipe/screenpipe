@@ -1602,6 +1602,9 @@ impl DatabaseManager {
 
     /// Merge `ids` into the lowest-id survivor.
     ///
+    /// Only ids that still exist take part: the survivor is the lowest existing
+    /// id, and ids with no row are ignored. Returns `RowNotFound` if none exist.
+    ///
     /// Preserves user-entered metadata across the merge:
     /// - `meeting_start` = MIN across all rows
     /// - `meeting_end`   = MAX across all rows (NULLs treated as `meeting_start`)
@@ -1617,7 +1620,6 @@ impl DatabaseManager {
             return Err(SqlxError::RowNotFound);
         }
         let mut tx = self.begin_immediate_with_retry().await?;
-        let survivor_id = *ids.iter().min().unwrap();
 
         // Fetch every row being merged so we can combine fields, not just
         // span endpoints. Ordered by meeting_start so concatenated notes
@@ -1635,9 +1637,13 @@ impl DatabaseManager {
             fetch_query = fetch_query.bind(*id);
         }
         let rows: Vec<MeetingRecord> = fetch_query.fetch_all(&mut **tx.conn()).await?;
-        if rows.is_empty() {
+        // Pick the survivor and losers from the rows that actually exist, never
+        // from the raw `ids`. A stale or concurrently deleted id must not become
+        // the survivor: the UPDATE would hit zero rows while every real meeting
+        // was deleted as a loser.
+        let Some(survivor_id) = rows.iter().map(|r| r.id).min() else {
             return Err(SqlxError::RowNotFound);
-        }
+        };
 
         // Span: min/max across all rows. Missing ends collapse to their start.
         let merged_start: String = rows
@@ -1719,9 +1725,9 @@ impl DatabaseManager {
         .await?;
 
         // Delete the non-survivor rows.
-        let losers: Vec<i64> = ids
+        let losers: Vec<i64> = rows
             .iter()
-            .copied()
+            .map(|r| r.id)
             .filter(|&id| id != survivor_id)
             .collect();
         if !losers.is_empty() {
