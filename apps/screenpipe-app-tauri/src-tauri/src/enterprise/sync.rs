@@ -854,6 +854,237 @@ pub(crate) fn http_error_detail(operation: &str, error: reqwest::Error) -> Strin
     detail
 }
 
+/// The two built-in origins serve the same Enterprise control plane. Match
+/// the complete URL so custom hosts, paths, ports and queries stay untouched.
+pub(crate) fn alternate_enterprise_endpoint(endpoint: &str, expected_path: &str) -> Option<String> {
+    let (path, other_origin) = if let Some(path) = endpoint.strip_prefix("https://screenpipe.com") {
+        (path, "https://screenpi.pe")
+    } else {
+        (
+            endpoint.strip_prefix("https://screenpi.pe")?,
+            "https://screenpipe.com",
+        )
+    };
+    (path == expected_path).then(|| format!("{other_origin}{path}"))
+}
+
+async fn send_enterprise_upload_request(
+    client: &reqwest::Client,
+    request: reqwest::RequestBuilder,
+    endpoint: &str,
+    expected_path: &str,
+    operation: &str,
+) -> Result<reqwest::Response, String> {
+    let alternate = alternate_enterprise_endpoint(endpoint, expected_path);
+    send_with_enterprise_transport_fallback(client, request, alternate.as_deref(), operation).await
+}
+
+async fn send_with_enterprise_transport_fallback(
+    client: &reqwest::Client,
+    request: reqwest::RequestBuilder,
+    alternate: Option<&str>,
+    operation: &str,
+) -> Result<reqwest::Response, String> {
+    let request = request
+        .build()
+        .map_err(|error| http_error_detail(operation, error))?;
+    let read_only = request.method() == reqwest::Method::GET;
+    let fallback = alternate.and_then(|endpoint| {
+        let mut fallback = request.try_clone()?;
+        *fallback.url_mut() = reqwest::Url::parse(endpoint).ok()?;
+        Some(fallback)
+    });
+    match client.execute(request).await {
+        Ok(response) => Ok(response),
+        Err(error) => {
+            // GET is read-only. A POST can use the alternate only when
+            // establishing the connection failed before any data was sent.
+            let fallback =
+                fallback.filter(|_| error.is_connect() || (read_only && error.is_request()));
+            let cause = http_error_detail(operation, error);
+            let Some(fallback) = fallback else {
+                return Err(cause);
+            };
+            warn!("enterprise sync: {cause}; trying alternate endpoint");
+            client.execute(fallback).await.map_err(|error| {
+                let alternate = http_error_detail("alternate Enterprise request", error);
+                format!("{cause}; {alternate}")
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod upload_transport_tests {
+    use super::*;
+    use wiremock::matchers::{body_string, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn disconnected_endpoint() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    #[test]
+    fn enterprise_upload_transport_stays_on_the_original_route_and_trusted_hosts() {
+        let route = "/api/enterprise/storage-binding/mode";
+        let primary = format!("https://screenpipe.com{route}");
+        let secondary = format!("https://screenpi.pe{route}");
+        assert_eq!(
+            alternate_enterprise_endpoint(&primary, route).as_deref(),
+            Some(secondary.as_str())
+        );
+        assert_eq!(
+            alternate_enterprise_endpoint(&secondary, route).as_deref(),
+            Some(primary.as_str())
+        );
+        assert!(alternate_enterprise_endpoint(&primary, "/api/enterprise/ingest").is_none());
+        for origin in [
+            "http://screenpipe.com",
+            "https://screenpipe.com.evil.example",
+            "https://screenpipe.com@customer.example",
+            "https://screenpipe.com:443",
+            "https://enterprise.customer.example",
+        ] {
+            assert!(alternate_enterprise_endpoint(&format!("{origin}{route}"), route).is_none());
+        }
+        assert!(alternate_enterprise_endpoint(&format!("{primary}?override=1"), route).is_none());
+    }
+
+    #[tokio::test]
+    async fn enterprise_upload_transport_recovers_mode_lookup_and_delivers_recording_batch() {
+        let alternate = MockServer::start().await;
+        let mode = "/api/enterprise/storage-binding/mode";
+        let registration = "/api/enterprise/device-sources";
+        let ingest = "/api/enterprise/ingest";
+        let payload = "{\"device_id\":\"fixture-source\"}\n";
+        Mock::given(method("GET"))
+            .and(path(mode))
+            .and(header("X-License-Key", "fixture-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("hosted_ingest"))
+            .expect(1)
+            .mount(&alternate)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(registration))
+            .and(header("X-License-Key", "fixture-key"))
+            .and(body_string(
+                "{\"device_id\":\"fixture-device\",\"source_id\":\"fixture-source\"}",
+            ))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&alternate)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(ingest))
+            .and(header("X-License-Key", "fixture-key"))
+            .and(header("X-Screenpipe-Stable-Device-Id", "fixture-device"))
+            .and(body_string(payload))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&alternate)
+            .await;
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let primary = disconnected_endpoint();
+        let resolved = send_with_enterprise_transport_fallback(
+            &http,
+            http.get(format!("{primary}{mode}"))
+                .header("X-License-Key", "fixture-key"),
+            Some(&format!("{}{mode}", alternate.uri())),
+            "resolve Enterprise upload mode",
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved.text().await.unwrap(), "hosted_ingest");
+        let registered = send_with_enterprise_transport_fallback(
+            &http,
+            http.post(format!("{primary}{registration}"))
+                .header("X-License-Key", "fixture-key")
+                .body("{\"device_id\":\"fixture-device\",\"source_id\":\"fixture-source\"}"),
+            Some(&format!("{}{registration}", alternate.uri())),
+            "register device source",
+        )
+        .await
+        .unwrap();
+        assert!(registered.status().is_success());
+        let receipt = send_with_enterprise_transport_fallback(
+            &http,
+            http.post(format!("{primary}{ingest}"))
+                .header("X-License-Key", "fixture-key")
+                .header("X-Screenpipe-Stable-Device-Id", "fixture-device")
+                .body(payload.as_bytes().to_vec()),
+            Some(&format!("{}{ingest}", alternate.uri())),
+            "upload telemetry",
+        )
+        .await
+        .unwrap();
+        assert!(receipt.status().is_success());
+        alternate.verify().await;
+    }
+
+    #[tokio::test]
+    async fn enterprise_upload_transport_does_not_replay_a_denial_or_ambiguous_post() {
+        let primary = MockServer::start().await;
+        let alternate = MockServer::start().await;
+        Mock::given(path("/mode"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&primary)
+            .await;
+        Mock::given(path("/ingest"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(1)))
+            .mount(&primary)
+            .await;
+        Mock::given(path("/slow-mode"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(1)))
+            .mount(&primary)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/slow-mode"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&alternate)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&alternate)
+            .await;
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = send_with_enterprise_transport_fallback(
+            &http,
+            http.get(format!("{}/mode", primary.uri())),
+            Some(&alternate.uri()),
+            "resolve Enterprise upload mode",
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+        let retried = send_with_enterprise_transport_fallback(
+            &http,
+            http.get(format!("{}/slow-mode", primary.uri()))
+                .timeout(Duration::from_millis(250)),
+            Some(&format!("{}/slow-mode", alternate.uri())),
+            "resolve Enterprise upload mode",
+        )
+        .await
+        .unwrap();
+        assert!(retried.status().is_success());
+        let error = send_with_enterprise_transport_fallback(
+            &http,
+            http.post(format!("{}/ingest", primary.uri()))
+                .timeout(Duration::from_millis(250))
+                .body("pending"),
+            Some(&alternate.uri()),
+            "upload telemetry",
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+        assert_eq!(alternate.received_requests().await.unwrap().len(), 1);
+        alternate.verify().await;
+    }
+}
+
 /// Preserve the originating local recording failure before retention redacts URLs.
 pub(crate) fn local_api_http_error(operation: &str, error: reqwest::Error) -> EnterpriseSyncError {
     EnterpriseSyncError::LocalApi(http_error_detail(operation, error))
@@ -950,11 +1181,15 @@ async fn post_jsonl_with_identity(
     if let Some(device) = stable_device_id {
         request = request.header("X-Screenpipe-Stable-Device-Id", device);
     }
-    let resp = request
-        .body(body)
-        .send()
-        .await
-        .map_err(|e| EnterpriseSyncError::Ingest(http_error_detail("upload telemetry", e)))?;
+    let resp = send_enterprise_upload_request(
+        client,
+        request.body(body),
+        url,
+        "/api/enterprise/ingest",
+        "upload telemetry",
+    )
+    .await
+    .map_err(EnterpriseSyncError::Ingest)?;
 
     let status = resp.status();
     if status.is_success() {
@@ -1094,13 +1329,20 @@ async fn prepare_upload_identity(
     let source_id = local.upload_source_id().await?;
     let base = control_plane_base(&cfg.ingest_url)
         .ok_or_else(|| EnterpriseSyncError::Configuration("invalid control plane URL".into()))?;
-    let response = http
-        .post(format!("{base}/api/enterprise/device-sources"))
+    let endpoint = format!("{base}/api/enterprise/device-sources");
+    let request = http
+        .post(&endpoint)
         .header("X-License-Key", &cfg.license_key)
-        .json(&serde_json::json!({"source_id": source_id, "device_id": cfg.device_id}))
-        .send()
-        .await
-        .map_err(|e| EnterpriseSyncError::Ingest(http_error_detail("register device source", e)))?;
+        .json(&serde_json::json!({"source_id": source_id, "device_id": cfg.device_id}));
+    let response = send_enterprise_upload_request(
+        http,
+        request,
+        &endpoint,
+        "/api/enterprise/device-sources",
+        "register device source",
+    )
+    .await
+    .map_err(EnterpriseSyncError::Ingest)?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Err(EnterpriseSyncError::IngestAuthRejected);
     }
