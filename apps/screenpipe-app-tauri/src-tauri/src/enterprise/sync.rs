@@ -3192,6 +3192,7 @@ pub async fn run(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     on_auth_rejected: Option<Arc<dyn Fn() + Send + Sync>>,
     recording_startup_delay: Duration,
+    policy_http: tokio::sync::watch::Sender<Option<reqwest::Client>>,
 ) {
     info!(
         "enterprise sync: starting for device={} ingest_url={}",
@@ -3199,6 +3200,7 @@ pub async fn run(
     );
 
     let http = enterprise_http_client();
+    policy_http.send_replace(Some(http.clone()));
 
     let (screenshot_config, screenshot_updates) = tokio::sync::watch::channel(cfg.clone());
     let mut log_request_loop = screenshot_delivery::Worker(tokio::spawn(run_log_request_loop(
