@@ -250,6 +250,9 @@ use tracing::{debug, error, info, warn};
 
 /// Signals that the background Pi install has finished (success or failure).
 static PI_INSTALL_DONE: AtomicBool = AtomicBool::new(false);
+static MANAGED_PI_REPAIR: ManagedPiRepair = ManagedPiRepair {
+    failure: std::sync::Mutex::new(None),
+};
 static REQUIRED_PI_PACKAGE_INSTALL_LOCK: std::sync::OnceLock<Mutex<()>> =
     std::sync::OnceLock::new();
 static PI_EXTENSION_SAFE_MODE_PROJECTS: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> =
@@ -914,6 +917,7 @@ pub struct PiManager {
     launch_fingerprint: Option<u64>,
     app_handle: AppHandle,
     last_activity: std::time::Instant,
+    managed_package: Option<std::fs::File>,
     /// Guard: ensures only one `pi_terminated` event is emitted per session.
     terminated_emitted: Arc<AtomicBool>,
     /// Channels waiting for RPC responses, keyed by request ID.
@@ -977,6 +981,7 @@ impl PiManager {
             launch_fingerprint: None,
             app_handle,
             last_activity: std::time::Instant::now(),
+            managed_package: None,
             terminated_emitted: Arc::new(AtomicBool::new(false)),
             pending_responses: Arc::new(std::sync::Mutex::new(HashMap::new())),
             queue_handle: None,
@@ -1003,6 +1008,7 @@ impl PiManager {
                     );
                     self.child = None;
                     self.stdin = None;
+                    self.managed_package = None;
                     false
                 }
                 Ok(None) => true, // Still running
@@ -1012,6 +1018,7 @@ impl PiManager {
                 }
             }
         } else {
+            self.managed_package = None;
             false
         }
     }
@@ -1092,6 +1099,7 @@ impl PiManager {
             }
             let _ = child.wait();
         }
+        self.managed_package = None;
         self.stdin = None;
         self.is_acp = false;
         self.project_dir = None;
@@ -1458,11 +1466,23 @@ fn local_pi_install_integrity_error(install_dir: &Path) -> Option<String> {
     None
 }
 
-fn clear_pi_install_artifacts(install_dir: &Path) {
-    let _ = std::fs::remove_dir_all(install_dir.join("node_modules"));
-    let _ = std::fs::remove_file(install_dir.join("bun.lock"));
-    let _ = std::fs::remove_file(install_dir.join("bun.lockb"));
-    let _ = std::fs::remove_file(install_dir.join("package-lock.json"));
+fn remove_pi_artifact(result: std::io::Result<()>, name: &str) -> Result<(), String> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Could not remove managed Pi {name}: {error}")),
+    }
+}
+
+fn clear_pi_install_artifacts(install_dir: &Path) -> Result<(), String> {
+    remove_pi_artifact(
+        std::fs::remove_dir_all(install_dir.join("node_modules")),
+        "node_modules",
+    )?;
+    for name in ["bun.lock", "bun.lockb", "package-lock.json"] {
+        remove_pi_artifact(std::fs::remove_file(install_dir.join(name)), name)?;
+    }
+    Ok(())
 }
 
 /// Local alias so the many call sites below stay unchanged while there is only
@@ -1604,7 +1624,7 @@ fn run_pi_package_install(install_dir: &Path, bun: &str) -> Result<(), String> {
         "Pi install verification failed; self-healing (clearing node_modules + lockfiles): {}",
         e
     );
-    clear_pi_install_artifacts(install_dir);
+    clear_pi_install_artifacts(install_dir)?;
     seed_pi_package_json(install_dir);
     let second = run_pi_package_install_once(install_dir, bun);
     let Err(e) = second else {
@@ -1619,8 +1639,11 @@ fn run_pi_package_install(install_dir: &Path, bun: &str) -> Result<(), String> {
         "Pi install still failing verification; self-healing (wiping bun cache too): {}",
         e
     );
-    clear_pi_install_artifacts(install_dir);
-    let _ = std::fs::remove_dir_all(install_dir.join(".bun-cache"));
+    clear_pi_install_artifacts(install_dir)?;
+    remove_pi_artifact(
+        std::fs::remove_dir_all(install_dir.join(".bun-cache")),
+        ".bun-cache",
+    )?;
     seed_pi_package_json(install_dir);
     match run_pi_package_install_once(install_dir, bun) {
         Ok(()) => {
@@ -1691,9 +1714,121 @@ fn run_pi_package_install_once(install_dir: &Path, bun: &str) -> Result<(), Stri
 
 fn repair_local_pi_install(install_dir: &Path, bun: &str, reason: &str) -> Result<(), String> {
     warn!("Repairing local pi-agent install: {}", reason);
-    clear_pi_install_artifacts(install_dir);
+    clear_pi_install_artifacts(install_dir)?;
     seed_pi_package_json(install_dir);
     run_pi_package_install(install_dir, bun)
+}
+
+#[derive(Default)]
+struct ManagedPiRepair {
+    failure: std::sync::Mutex<Option<(String, String)>>,
+}
+
+fn managed_package_lease(install_dir: &Path, exclusive: bool) -> Result<std::fs::File, String> {
+    screenpipe_core::agents::pi::try_lock_managed_pi_package(install_dir, exclusive)
+        .map_err(|error| format!("Could not lock the managed Pi package: {error}"))?
+        .ok_or_else(|| {
+            "The managed Pi package is in use by another agent or installer. Pi repair is deferred."
+                .to_string()
+        })
+}
+
+impl ManagedPiRepair {
+    fn ensure(
+        &self,
+        install_dir: &Path,
+        retry_failed: bool,
+        repair: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use std::sync::TryLockError;
+        let (mut failure, retry_failed) = match self.failure.try_lock() {
+            Ok(failure) => (failure, retry_failed),
+            Err(TryLockError::WouldBlock) => (
+                self.failure
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()),
+                false,
+            ),
+            Err(TryLockError::Poisoned(error)) => (error.into_inner(), retry_failed),
+        };
+        {
+            let _lease = managed_package_lease(install_dir, false)?;
+            if local_pi_install_integrity_error(install_dir).is_none() {
+                *failure = None;
+                return Ok(());
+            }
+        }
+
+        let _lease = managed_package_lease(install_dir, true)?;
+        let Some(reason) = local_pi_install_integrity_error(install_dir) else {
+            *failure = None;
+            return Ok(());
+        };
+        // An automatic caller may be a timer. Preserve the failed attempt
+        // until the install is observed healthy or Install Pi is requested
+        // again, instead of re-running the package manager on each tick.
+        if !retry_failed {
+            if let Some((failed_reason, error)) = failure.as_ref() {
+                if *failed_reason == reason {
+                    return Err(error.clone());
+                }
+            }
+        }
+
+        info!(%reason, "Managed Pi repair started");
+        match repair(&reason)
+            .and_then(|()| local_pi_install_integrity_error(install_dir).map_or(Ok(()), Err))
+        {
+            Ok(()) => {
+                *failure = None;
+                info!("Managed Pi repair succeeded; verified package is ready");
+                Ok(())
+            }
+            Err(error) => {
+                let error = format!("Managed Pi repair failed ({reason}): {error}");
+                warn!("{error}");
+                *failure = Some((reason, error.clone()));
+                Err(error)
+            }
+        }
+    }
+}
+
+async fn prepare_managed_pi_for_start(state: &PiState, retry_failed: bool) -> Result<(), String> {
+    // Preserve the existing startup wait, without holding the session pool.
+    if !PI_INSTALL_DONE.load(Ordering::SeqCst) && find_pi_executable().is_none() {
+        info!("Pi not found yet, waiting for background install to finish...");
+        for _ in 0..60 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            if PI_INSTALL_DONE.load(Ordering::SeqCst) {
+                break;
+            }
+        }
+    }
+    let Some(install_dir) = pi_local_install_dir().filter(|dir| dir.join("package.json").exists())
+    else {
+        return Ok(());
+    };
+    if local_pi_install_integrity_error(&install_dir).is_some() {
+        reap_exited_managed_pi_sessions(state).await;
+    }
+    tokio::task::spawn_blocking(move || {
+        MANAGED_PI_REPAIR.ensure(&install_dir, retry_failed, |reason| {
+            let bun = find_bun_executable().ok_or("Bundled Bun was not found")?;
+            repair_local_pi_install(&install_dir, &bun, reason)
+        })
+    })
+    .await
+    .map_err(|error| format!("Managed Pi repair worker failed: {error}"))?
+}
+
+async fn reap_exited_managed_pi_sessions(state: &PiState) {
+    let mut pool = state.0.lock().await;
+    for manager in pool.sessions.values_mut() {
+        if manager.managed_package.is_some() {
+            manager.is_running();
+        }
+    }
 }
 
 /// Find the JS entrypoint for the locally-installed pi package.
@@ -3027,6 +3162,13 @@ pub async fn pi_start_inner(
             .map(|agent| agent.id.as_str())
             == Some("pi-acp");
 
+    if !use_acp || is_pi_acp {
+        // Private background turns (first-run summaries, Activity and
+        // workflow generation) may retry on a timer. Interactive starts
+        // may try again after an earlier repair fails.
+        prepare_managed_pi_for_start(state, !session_id.starts_with("__title:")).await?;
+    }
+
     if !ai_search && (!use_acp || is_pi_acp) {
         if provider_config.as_ref().and_then(|config| config.allowed_tools.as_ref())
             .is_some_and(|tools| tools.iter().any(|tool| tool == "refine_workflow")) {
@@ -3129,6 +3271,29 @@ pub async fn pi_start_inner(
         None => ("screenpipe".to_string(), "auto".to_string()),
     };
 
+    // Hold a shared lease from executable resolution through the child’s
+    // lifetime so installer work never replaces modules under a running Pi.
+    let managed_package = if !use_acp || is_pi_acp {
+        pi_local_install_dir()
+            .filter(|dir| dir.join("package.json").exists())
+            .map(|dir| managed_package_lease(&dir, false))
+            .transpose()?
+    } else {
+        None
+    };
+    let pi_path = if use_acp {
+        String::new()
+    } else {
+        find_pi_executable().ok_or_else(|| {
+            if find_bun_executable().is_none() {
+                return "Pi could not start because bundled Bun was not found.".to_string();
+            }
+            take_pi_install_error()
+                .map(|error| format!("Pi could not start. Install error: {error}"))
+                .unwrap_or_else(|| "Pi could not start because the installation is missing.".to_string())
+        })?
+    };
+
     info!("pi_start stage=waiting_for_pool session='{}'", sid);
     let mut pool = state.0.lock().await;
     if crate::search_only::is_active() {
@@ -3228,39 +3393,6 @@ pub async fn pi_start_inner(
     // Insert a fresh PiManager for this session
     pool.sessions
         .insert(sid.clone(), PiManager::new(app.clone()));
-
-    // ACP uses this executable's hidden Rust runtime; raw Pi keeps the existing
-    // self-healing package installation path.
-    let pi_path = if use_acp {
-        String::new()
-    } else {
-        match find_pi_executable() {
-            Some(p) => p,
-            None => {
-                if !PI_INSTALL_DONE.load(Ordering::SeqCst) {
-                    info!("Pi not found yet, waiting for background install to finish...");
-                    for _ in 0..60 {
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                        if PI_INSTALL_DONE.load(Ordering::SeqCst) {
-                            break;
-                        }
-                    }
-                }
-                find_pi_executable()
-                    .ok_or_else(|| {
-                        let bun_found = find_bun_executable().is_some();
-                        if bun_found {
-                            let install_err = take_pi_install_error()
-                                .map(|e| format!(" Install error: {}", e))
-                                .unwrap_or_default();
-                            format!("Pi not found after install attempt.{} Try restarting the app or delete ~/.screenpipe/pi-agent and restart.", install_err)
-                        } else {
-                            format!("Pi not found: bun is not installed. Screenpipe needs bun to run the AI assistant. Expected bundled bun next to the app executable.")
-                        }
-                    })?
-            }
-        }
-    };
 
     screenpipe_core::agents::pi_compaction::ensure_for_entrypoint(Path::new(&pi_path))
         .map_err(|error| format!("Failed to prepare Pi compaction: {error}"))?;
@@ -3810,6 +3942,7 @@ pub async fn pi_start_inner(
         m.queue_task = Some(queue_task);
 
         m.child = Some(child);
+        m.managed_package = managed_package;
         m.stdin = None; // stdin is now owned by the queue
         m.is_acp = use_acp;
         m.starting = true;
@@ -4232,6 +4365,7 @@ pub async fn pi_start_inner(
                         error!("Pi process exited immediately with code {} — check 'Pi stderr:' warnings above for details (bun path: {})", code, bun_path);
                         m.child = None;
                         m.stdin = None;
+                        m.managed_package = None;
                         m.starting = false;
                         m.release_when_idle = false;
                         let install_hint = take_pi_install_error()
@@ -5571,27 +5705,20 @@ fn package_command_failure(action: &str, output: &Output) -> String {
     )
 }
 
-fn ensure_pi_cli_for_package_command() -> Result<(String, String), String> {
-    let bun = find_bun_executable().ok_or(
-        "Could not find bundled bun. Restart screenpipe or reinstall the app before installing Pi extensions.",
-    )?;
+fn ensure_pi_cli_for_package_command() -> Result<(String, String, std::fs::File), String> {
+    let bun =
+        find_bun_executable().ok_or("Could not find bundled Bun for the Pi extension command.")?;
     let install_dir = pi_local_install_dir()
         .ok_or_else(|| "Cannot determine home directory for Pi install".to_string())?;
     std::fs::create_dir_all(&install_dir)
-        .map_err(|e| format!("Failed to create Pi install dir: {}", e))?;
+        .map_err(|error| format!("Failed to create Pi install directory: {error}"))?;
 
-    seed_pi_package_json(&install_dir);
-    if let Some(integrity_error) = local_pi_install_integrity_error(&install_dir) {
-        repair_local_pi_install(&install_dir, &bun, &integrity_error)?;
-    }
-
-    let pi_path = find_local_pi_entrypoint()
-        .or_else(find_pi_executable)
-        .ok_or_else(|| {
-            "Pi could not be installed. Restart screenpipe and try again.".to_string()
-        })?;
-
-    Ok((bun, pi_path))
+    MANAGED_PI_REPAIR.ensure(&install_dir, false, |reason| {
+        repair_local_pi_install(&install_dir, &bun, reason)
+    })?;
+    let lease = managed_package_lease(&install_dir, false)?;
+    let pi_path = find_local_pi_entrypoint().ok_or("The managed Pi entrypoint is unavailable.")?;
+    Ok((bun, pi_path, lease))
 }
 
 fn prepend_to_command_path(cmd: &mut Command, path: &Path) {
@@ -5606,7 +5733,7 @@ fn prepend_to_command_path(cmd: &mut Command, path: &Path) {
 }
 
 fn run_pi_package_command_blocking(args: Vec<String>) -> Result<(), String> {
-    let (bun, pi_path) = ensure_pi_cli_for_package_command()?;
+    let (bun, pi_path, _lease) = ensure_pi_cli_for_package_command()?;
     screenpipe_core::agents::pi::ensure_pi_package_manager_settings(
         &get_pi_config_dir()?,
         &bun,
@@ -5909,11 +6036,13 @@ pub async fn pi_install(app: AppHandle) -> Result<(), String> {
         pi_local_install_dir().ok_or("Cannot determine home directory for Pi install")?;
     std::fs::create_dir_all(&install_dir)
         .map_err(|e| format!("Failed to create Pi install dir: {}", e))?;
+    reap_exited_managed_pi_sessions(app.state::<PiState>().inner()).await;
 
     let app_handle = app.clone();
     std::thread::spawn(move || {
-        seed_pi_package_json(&install_dir);
-        match run_pi_package_install(&install_dir, &bun) {
+        match MANAGED_PI_REPAIR.ensure(&install_dir, true, |reason| {
+            repair_local_pi_install(&install_dir, &bun, reason)
+        }) {
             Ok(()) => {
                 info!("Pi installed successfully");
                 let _ = app_handle.emit("pi_installed", true);
@@ -6071,164 +6200,63 @@ pub fn ensure_pi_installed_background() {
             });
     }
 
-    // If Pi is already installed locally, check if it needs dependency fixes,
-    // a version upgrade, or a repair after a partial/interrupted install.
-    if find_local_pi_entrypoint().is_some() {
-        if let Some(install_dir) = pi_local_install_dir() {
-            if let Some(integrity_error) = local_pi_install_integrity_error(&install_dir) {
-                if let Some(bun) = find_bun_executable() {
-                    let _ = std::thread::Builder::new()
-                        .name("pi-repair".to_string())
-                        .spawn(move || {
-                            match repair_local_pi_install(&install_dir, &bun, &integrity_error) {
-                                Ok(()) => info!("Pi repair install successful"),
-                                Err(e) => {
-                                    error!("Pi repair install failed: {}", e);
-                                    set_pi_install_error(e);
-                                }
-                            }
-                            PI_INSTALL_DONE.store(true, Ordering::SeqCst);
-                        });
-                } else {
-                    set_pi_install_error(format!(
-                        "Pi install is corrupt ({}) and bundled bun was not found",
-                        integrity_error
-                    ));
-                    PI_INSTALL_DONE.store(true, Ordering::SeqCst);
-                }
-                return;
-            }
-
-            let pkg_path = install_dir.join("package.json");
-            let pkg_contents = pkg_path
-                .exists()
-                .then(|| std::fs::read_to_string(&pkg_path).ok())
-                .flatten()
-                .unwrap_or_default();
-            let needs_lru_fix = !pkg_contents.is_empty() && !pkg_contents.contains("overrides");
-            let needs_anthropic_sdk =
-                !pkg_contents.is_empty() && !pkg_contents.contains("@anthropic-ai/sdk");
-            let needs_upgrade = !is_local_pi_version_current(&install_dir);
-
-            if !needs_upgrade {
-                if let Err(error) = screenpipe_core::agents::pi_compaction::ensure(&install_dir) {
-                    set_pi_install_error(format!("Failed to prepare Pi compaction: {error}"));
-                    PI_INSTALL_DONE.store(true, Ordering::SeqCst);
-                    return;
-                }
-            }
-
-            if needs_lru_fix || needs_anthropic_sdk || needs_upgrade {
-                if needs_lru_fix {
-                    info!("Pi installed but missing lru-cache overrides — patching");
-                }
-                if needs_anthropic_sdk {
-                    info!("Pi installed but missing @anthropic-ai/sdk dependency — patching");
-                }
-                if needs_upgrade {
-                    info!(
-                        "Pi version mismatch — upgrading to {} in background",
-                        PI_PACKAGE
-                    );
-                }
-                seed_pi_package_json(&install_dir);
-                // Drop bun.lock whenever ANY patch fires — a stale lockfile
-                // pins the resolved tree to the prior version graph, so a
-                // version bump without lockfile invalidation leaves bun
-                // reinstalling the same broken set.
-                if needs_lru_fix || needs_anthropic_sdk || needs_upgrade {
-                    let _ = std::fs::remove_file(install_dir.join("bun.lock"));
-                    let _ = std::fs::remove_file(install_dir.join("bun.lockb"));
-                }
-                // Run upgrade/reinstall in background but do NOT set PI_INSTALL_DONE
-                // until it completes — otherwise pi_start will launch the stale version
-                // while node_modules is being overwritten, causing import errors.
-                if let Some(bun) = find_bun_executable() {
-                    let _ = std::thread::Builder::new()
-                        .name("pi-upgrade".to_string())
-                        .spawn(move || {
-                            match run_pi_package_install(&install_dir, &bun) {
-                                Ok(()) => {
-                                    info!("Pi upgrade/fix: install successful");
-                                }
-                                Err(e) => {
-                                    error!("Pi upgrade/fix: install failed: {}", e);
-                                    set_pi_install_error(e);
-                                }
-                            }
-                            PI_INSTALL_DONE.store(true, Ordering::SeqCst);
-                        });
-                } else {
-                    PI_INSTALL_DONE.store(true, Ordering::SeqCst);
-                }
-            } else {
-                debug!("Pi already installed locally, skipping background install");
-                PI_INSTALL_DONE.store(true, Ordering::SeqCst);
-            }
-        } else {
-            PI_INSTALL_DONE.store(true, Ordering::SeqCst);
-        }
-        return;
-    }
-
-    match std::thread::Builder::new()
+    let result = std::thread::Builder::new()
         .name("pi-install".to_string())
-        .spawn(move || {
-            let result = std::panic::catch_unwind(|| {
-                let bun = match find_bun_executable() {
-                    Some(b) => b,
-                    None => {
-                        warn!("Bun not found at any known path, cannot install Pi. Checked: bundled exe dir, ~/.bun/bin/bun.exe, ~/AppData/Local/bun/bin/bun.exe");
-                        return;
-                    }
-                };
-
-                let install_dir = match pi_local_install_dir() {
-                    Some(d) => d,
-                    None => {
-                        warn!("Cannot determine home directory for Pi install");
-                        return;
-                    }
-                };
-
-                if let Err(e) = std::fs::create_dir_all(&install_dir) {
-                    warn!("Failed to create Pi install dir {}: {}", install_dir.display(), e);
-                    return;
+        .spawn(|| {
+            match std::panic::catch_unwind(install_pi_at_startup) {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    warn!("Pi background install did not finish: {error}");
+                    set_pi_install_error(error);
                 }
-
-                info!(
-                    "Pi not found — installing into {} via bundled package manager",
-                    install_dir.display()
-                );
-
-                // Seed package.json with overrides to fix lru-cache resolution on Windows
-                seed_pi_package_json(&install_dir);
-
-                match run_pi_package_install(&install_dir, &bun) {
-                    Ok(()) => {
-                        info!("Pi installed successfully into {}", install_dir.display());
-                    }
-                    Err(e) => {
-                        error!("Pi background install failed: {}", e);
-                        set_pi_install_error(e);
-                    }
-                }
-            });
-
-            if let Err(e) = result {
-                error!("Pi background install panicked (non-fatal): {:?}", e);
+                Err(error) => error!("Pi background install panicked: {error:?}"),
             }
-
-            // Always mark done, even on failure, so pi_start stops waiting
             PI_INSTALL_DONE.store(true, Ordering::SeqCst);
-        })
-    {
-        Ok(_) => { /* thread running */ }
-        Err(e) => {
-            error!("Failed to spawn pi-install thread (non-fatal): {}", e);
-            PI_INSTALL_DONE.store(true, Ordering::SeqCst);
-        }
+        });
+    if let Err(error) = result {
+        error!("Failed to spawn pi-install thread: {error}");
+        PI_INSTALL_DONE.store(true, Ordering::SeqCst);
     }
+}
+
+fn install_pi_at_startup() -> Result<(), String> {
+    let _install = MANAGED_PI_REPAIR
+        .failure
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let install_dir = pi_local_install_dir()
+        .ok_or_else(|| "Cannot determine home directory for Pi install".to_string())?;
+    std::fs::create_dir_all(&install_dir)
+        .map_err(|error| format!("Failed to create Pi install directory: {error}"))?;
+
+    let _lease = managed_package_lease(&install_dir, true)?;
+    if install_dir.join("package.json").exists() || find_local_pi_entrypoint().is_some() {
+        if let Some(reason) = local_pi_install_integrity_error(&install_dir) {
+            let bun = find_bun_executable().ok_or("Bundled Bun was not found")?;
+            repair_local_pi_install(&install_dir, &bun, &reason)?;
+            info!("Pi startup repair succeeded; verified package is ready");
+            return Ok(());
+        }
+        screenpipe_core::agents::pi_compaction::ensure(&install_dir)
+            .map_err(|error| format!("Failed to prepare Pi compaction: {error}"))?;
+
+        let manifest =
+            std::fs::read_to_string(install_dir.join("package.json")).unwrap_or_default();
+        if manifest.is_empty()
+            || (manifest.contains("overrides") && manifest.contains("@anthropic-ai/sdk"))
+        {
+            return Ok(());
+        }
+        // An outdated manifest can leave Bun reusing the previous tree.
+        let _ = std::fs::remove_file(install_dir.join("bun.lock"));
+        let _ = std::fs::remove_file(install_dir.join("bun.lockb"));
+    }
+
+    let bun = find_bun_executable().ok_or("Bundled Bun was not found")?;
+    seed_pi_package_json(&install_dir);
+    run_pi_package_install(&install_dir, &bun)?;
+    info!("Pi startup install succeeded; verified package is ready");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -7076,6 +7104,119 @@ printf '%s\n' '{"type":"agent_end"}'
             "export class AgentSessionRuntime {}",
         )
         .expect("write agent session runtime");
+    }
+
+    fn write_pi_dependencies(install_dir: &std::path::Path) {
+        for (name, version) in [
+            (
+                "@earendil-works/pi-ai",
+                super::PI_AI_PACKAGE.rsplit('@').next().unwrap(),
+            ),
+            ("@anthropic-ai/sdk", "0.91.1"),
+            ("cross-spawn", "7.0.6"),
+        ] {
+            write_package_json(
+                &super::node_module_package_dir(install_dir, name),
+                name,
+                version,
+            );
+        }
+    }
+
+    #[test]
+    fn managed_pi_repair_restores_missing_entrypoint_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let repair = super::ManagedPiRepair::default();
+        let lease = super::managed_package_lease(dir.path(), false).unwrap();
+        let deferred = repair.ensure(dir.path(), false, |_| panic!("active Pi owns the lease"));
+        assert!(deferred.unwrap_err().contains("repair is deferred"));
+        drop(lease);
+
+        repair
+            .ensure(dir.path(), false, |reason| {
+                assert!(reason.contains("missing Pi entrypoint"));
+                write_pi_package(dir.path());
+                write_pi_dependencies(dir.path());
+                Ok(())
+            })
+            .unwrap();
+        repair
+            .ensure(dir.path(), false, |_| {
+                panic!("healthy package needs no repair")
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn managed_pi_repair_joins_an_in_progress_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir.path();
+        let repair = super::ManagedPiRepair::default();
+        let (installing, started) = std::sync::mpsc::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let repair = &repair;
+            let install = scope.spawn(move || {
+                repair.ensure(package, false, |_| {
+                    installing.send(()).unwrap();
+                    wait.recv().unwrap();
+                    write_pi_package(package);
+                    write_pi_dependencies(package);
+                    Ok(())
+                })
+            });
+            started.recv().unwrap();
+            let second = scope.spawn(move || {
+                repair.ensure(package, true, |_| panic!("the first repair owns installation"))
+            });
+            resume.send(()).unwrap();
+            install.join().unwrap().unwrap();
+            second.join().unwrap().unwrap();
+        });
+    }
+
+    #[tokio::test]
+    async fn managed_pi_repair_preserves_failure_and_recovery_in_support_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        let package = dir.path().join("pi-agent");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::create_dir_all(&package).unwrap();
+        let current = logs.join("screenpipe-app.2026-12-02.log");
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::fs::File::create(&current).unwrap())
+            .finish();
+        let repair = super::ManagedPiRepair::default();
+        tracing::subscriber::with_default(subscriber, || {
+            let error = repair.ensure(&package, false, |_| {
+                Err("bun could not complete package installation (os error 5) for private-person@example.com".to_string())
+            }).unwrap_err();
+            assert!(error.contains("missing Pi entrypoint"));
+            assert_eq!(
+                repair.ensure(&package, false, |_| panic!(
+                    "background retries reuse failure"
+                )),
+                Err(error)
+            );
+            repair
+                .ensure(&package, true, |_| {
+                    write_pi_package(&package);
+                    write_pi_dependencies(&package);
+                    Ok(())
+                })
+                .unwrap();
+        });
+        std::fs::rename(&current, logs.join("screenpipe-app.2026-12-02.1.log")).unwrap();
+        std::fs::write(&current, "Pi runtime available after in-app repair\n").unwrap();
+        let report = crate::diagnostic_logs::collect_redacted_from_dirs(&[logs])
+            .await
+            .unwrap();
+        assert!(report.contains("Managed Pi repair failed"));
+        assert!(report.contains("missing Pi entrypoint"));
+        assert!(report.contains("os error 5"));
+        assert!(report.contains("Managed Pi repair succeeded"));
+        assert!(!report.contains("private-person@example.com"));
     }
 
     /// Regression guard for the empty "Pi background install failed: " log
