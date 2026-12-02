@@ -2923,10 +2923,8 @@ mod imp {
                                 .license_key
                                 .starts_with(ee_sync::PERSONAL_DEVICE_KEY_PREFIX) =>
                     {
-                        if let (Some(expected_clerk), Some(remote_owner)) =
-                            (intent.clerk_id.as_deref(), remote.owner_clerk_id.as_deref())
-                        {
-                            if expected_clerk != remote_owner {
+                        if let Some(remote_owner) = remote.owner_clerk_id.as_deref() {
+                            if intent.clerk_id.as_deref() != Some(remote_owner) {
                                 warn!("personal cloud sync: device-config owner mismatch; skipping upload");
                                 continue;
                             }
