@@ -308,12 +308,16 @@ async fn fetch_desired_mode_from_server(
 ) -> Result<ServerModeHint, EnterpriseSyncError> {
     let endpoint = sibling_enterprise_endpoint(ingest_url, "storage-binding/mode");
     let client = super::enterprise_http_client_with_timeout(MODE_RESOLVE_TIMEOUT);
-    let resp = client
-        .get(&endpoint)
-        .header("x-license-key", license_key)
-        .send()
-        .await
-        .map_err(|e| EnterpriseSyncError::Network(e.to_string()))?;
+    let request = client.get(&endpoint).header("x-license-key", license_key);
+    let resp = super::send_enterprise_upload_request(
+        &client,
+        request,
+        &endpoint,
+        "/api/enterprise/storage-binding/mode",
+        "resolve Enterprise upload mode",
+    )
+    .await
+    .map_err(EnterpriseSyncError::Network)?;
     if matches!(
         resp.status(),
         reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN

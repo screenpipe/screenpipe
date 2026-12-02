@@ -1661,24 +1661,10 @@ mod imp {
         }
     }
 
-    /// These two production names serve the same control plane. Never redirect
-    /// credentials from a custom deployment, path, port, or query string.
-    fn alternate_authorization_endpoint(endpoint: &str) -> Option<&'static str> {
-        match endpoint {
-            "https://screenpipe.com/api/enterprise/policy" => {
-                Some("https://screenpi.pe/api/enterprise/policy")
-            }
-            "https://screenpi.pe/api/enterprise/policy" => {
-                Some("https://screenpipe.com/api/enterprise/policy")
-            }
-            "https://screenpipe.com/api/enterprise/heartbeat" => {
-                Some("https://screenpi.pe/api/enterprise/heartbeat")
-            }
-            "https://screenpi.pe/api/enterprise/heartbeat" => {
-                Some("https://screenpipe.com/api/enterprise/heartbeat")
-            }
-            _ => None,
-        }
+    fn alternate_authorization_endpoint(endpoint: &str) -> Option<String> {
+        ee_sync::alternate_enterprise_endpoint(endpoint, "/api/enterprise/policy").or_else(|| {
+            ee_sync::alternate_enterprise_endpoint(endpoint, "/api/enterprise/heartbeat")
+        })
     }
 
     async fn send_native_policy_request(
@@ -1720,7 +1706,7 @@ mod imp {
         let response = send_native_policy_request(
             http,
             policy_url,
-            alternate_authorization_endpoint(policy_url),
+            alternate_authorization_endpoint(policy_url).as_deref(),
             device_id,
             credential,
         )
@@ -1875,7 +1861,7 @@ mod imp {
                     return Err(NativePolicyFetchError::Unavailable(cause));
                 };
                 warn!("enterprise: {cause}; trying alternate heartbeat endpoint");
-                crate::enterprise::recording_events::send_heartbeat(request(alternate), pending)
+                crate::enterprise::recording_events::send_heartbeat(request(&alternate), pending)
                     .await
                     .map_err(|error| {
                         let alternate_cause =
@@ -4488,8 +4474,8 @@ mod imp {
             for route in ["policy", "heartbeat"] {
                 let primary = format!("https://screenpipe.com/api/enterprise/{route}");
                 let secondary = format!("https://screenpi.pe/api/enterprise/{route}");
-                assert_eq!(alternate(&primary), Some(secondary.as_str()));
-                assert_eq!(alternate(&secondary), Some(primary.as_str()));
+                assert_eq!(alternate(&primary), Some(secondary));
+                assert_eq!(alternate(&secondary), Some(primary));
             }
             for endpoint in [
                 "http://screenpipe.com/api/enterprise/policy",
