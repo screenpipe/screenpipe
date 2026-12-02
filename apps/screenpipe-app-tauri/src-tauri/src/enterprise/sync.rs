@@ -3515,6 +3515,7 @@ pub(crate) mod tests {
             shutdown,
             None,
             Duration::from_secs(60),
+            tokio::sync::watch::channel(None).0,
         )));
         tokio::time::timeout(Duration::from_secs(10), async {
             report_started.notified().await;
@@ -4970,6 +4971,7 @@ pub(crate) mod tests {
             shutdown,
             None,
             Duration::ZERO,
+            tokio::sync::watch::channel(None).0,
         ));
         tokio::time::timeout(Duration::from_secs(10), async {
             while !std::fs::read_to_string(&log_path)
@@ -6279,6 +6281,7 @@ pub(crate) mod tests {
             shutdown,
             None,
             Duration::ZERO,
+            tokio::sync::watch::channel(None).0,
         ));
 
         // Ten failures cover the old doubling sequence through its hour cap.
@@ -9198,7 +9201,14 @@ pub(crate) mod tests {
         let dir = TempDir::new().unwrap();
         let cfg = frame_test_cfg(&server.uri(), &dir);
         let (_stop, shutdown) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(run(cfg, Arc::new(Stalled), shutdown, None, Duration::ZERO));
+        let worker = tokio::spawn(run(
+            cfg,
+            Arc::new(Stalled),
+            shutdown,
+            None,
+            Duration::ZERO,
+            tokio::sync::watch::channel(None).0,
+        ));
         let result = tokio::time::timeout(Duration::from_secs(3), uploaded.notified()).await;
         worker.abort();
         let _ = worker.await;
