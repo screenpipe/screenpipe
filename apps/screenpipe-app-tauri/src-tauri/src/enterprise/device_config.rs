@@ -30,6 +30,8 @@ pub struct RemoteDeviceConfig {
     #[serde(default)]
     pub workspace_kind: Option<String>,
     #[serde(default)]
+    pub owner_clerk_id: Option<String>,
+    #[serde(default)]
     pub enabled_at: Option<String>,
     #[serde(default)]
     pub ingest_url: Option<String>,

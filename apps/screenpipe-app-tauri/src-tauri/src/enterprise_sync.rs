@@ -2736,6 +2736,7 @@ mod imp {
 
     struct PersonalCloudIntent {
         account_id: String,
+        clerk_id: Option<String>,
         token: String,
         device_id: String,
         device_label: String,
@@ -2759,9 +2760,6 @@ mod imp {
     }
 
     fn personal_cloud_intent(app: &tauri::AppHandle) -> Option<PersonalCloudIntent> {
-        if crate::app_mode::is_managed(app) {
-            return None;
-        }
         let settings = crate::store::SettingsStore::get(app).ok().flatten()?;
         if settings
             .extra
@@ -2790,6 +2788,9 @@ mod imp {
                 .enterprise_account
                 .as_ref()
                 .is_some_and(is_screenpipe_enterprise_account);
+        if crate::app_mode::is_managed(app) && !screenpipe_account {
+            return None;
+        }
         let enterprise_entitlement = settings
             .user
             .entitlement
@@ -2844,9 +2845,17 @@ mod imp {
             .and_then(serde_json::Value::as_str)
             .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
             .map(|value| value.with_timezone(&chrono::Utc));
+        let clerk_id = settings
+            .user
+            .clerk_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
 
         Some(PersonalCloudIntent {
             account_id: account_id.to_string(),
+            clerk_id,
             token,
             device_id: settings.device_id,
             device_label,
@@ -2857,13 +2866,13 @@ mod imp {
     fn personal_intent_matches(
         app: &tauri::AppHandle,
         expected_account: &str,
-        expected_token: &str,
         expected_device: &str,
+        expected_enabled_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> bool {
         personal_cloud_intent(app).is_some_and(|current| {
             current.account_id == expected_account
-                && current.token == expected_token
                 && current.device_id == expected_device
+                && current.device_enabled_at == expected_enabled_at
         })
     }
 
@@ -2914,11 +2923,19 @@ mod imp {
                                 .license_key
                                 .starts_with(ee_sync::PERSONAL_DEVICE_KEY_PREFIX) =>
                     {
+                        if let (Some(expected_clerk), Some(remote_owner)) =
+                            (intent.clerk_id.as_deref(), remote.owner_clerk_id.as_deref())
+                        {
+                            if expected_clerk != remote_owner {
+                                warn!("personal cloud sync: device-config owner mismatch; skipping upload");
+                                continue;
+                            }
+                        }
                         if !personal_intent_matches(
                             &app,
                             &intent.account_id,
-                            &intent.token,
                             &intent.device_id,
+                            intent.device_enabled_at,
                         ) {
                             let _ = ee_sync::Cursor::clear_file(&cursor_path);
                             continue;
@@ -2950,15 +2967,14 @@ mod imp {
                             device_label: intent.device_label,
                             ingest_url,
                             cursor_path: cursor_path.clone(),
-                            upload_mode:
-                                crate::enterprise::upload::EnterpriseUploadMode::HostedIngest,
+                            upload_mode: ee_sync::EnterpriseUploadMode::HostedIngest,
                             log_dirs: Vec::new(),
                         };
                         let mut cursor = ee_sync::Cursor::load(&cursor_path);
                         cursor.clamp_to_consent_floor(consent_floor, stable_device);
                         let expected_account = intent.account_id.clone();
-                        let expected_token = intent.token.clone();
                         let expected_device = intent.device_id.clone();
+                        let expected_enabled_at = intent.device_enabled_at;
                         let mut halted_for_consent = false;
                         let result = ee_sync::run_sync_burst_while(
                             &cfg,
@@ -2969,8 +2985,8 @@ mod imp {
                                 let ok = personal_intent_matches(
                                     &app,
                                     &expected_account,
-                                    &expected_token,
                                     &expected_device,
+                                    expected_enabled_at,
                                 );
                                 if !ok {
                                     halted_for_consent = true;

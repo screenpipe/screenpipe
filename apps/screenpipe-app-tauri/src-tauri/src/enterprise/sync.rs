@@ -1239,7 +1239,39 @@ async fn run_one_sync_inner(
     include_snapshot: bool,
     backfill: Option<&backfill::BackfillRequest>,
 ) -> Result<SyncTickReport, EnterpriseSyncError> {
-    match run_one_sync_page(cfg, cursor, local, http, include_snapshot, backfill).await {
+    let mut always = || true;
+    run_one_sync_inner_with_guard(
+        cfg,
+        cursor,
+        local,
+        http,
+        include_snapshot,
+        backfill,
+        &mut always,
+    )
+    .await
+}
+
+async fn run_one_sync_inner_with_guard(
+    cfg: &EnterpriseSyncConfig,
+    cursor: &mut Cursor,
+    local: &dyn LocalApiClient,
+    http: &reqwest::Client,
+    include_snapshot: bool,
+    backfill: Option<&backfill::BackfillRequest>,
+    should_continue: &mut (dyn FnMut() -> bool + Send),
+) -> Result<SyncTickReport, EnterpriseSyncError> {
+    match run_one_sync_page(
+        cfg,
+        cursor,
+        local,
+        http,
+        include_snapshot,
+        backfill,
+        should_continue,
+    )
+    .await
+    {
         Err(error) if error.is_read_refresh() => {
             debug!("enterprise sync: source changed during read; checkpoint retained for the next cycle");
             Ok(SyncTickReport {
@@ -1258,6 +1290,7 @@ async fn run_one_sync_page(
     http: &reqwest::Client,
     include_snapshot: bool,
     backfill: Option<&backfill::BackfillRequest>,
+    should_continue: &mut (dyn FnMut() -> bool + Send),
 ) -> Result<SyncTickReport, EnterpriseSyncError> {
     if let EnterpriseUploadMode::Blocked(reason) = &cfg.upload_mode {
         return Err(EnterpriseSyncError::Configuration(reason.clone()));
@@ -1965,6 +1998,9 @@ async fn run_one_sync_page(
                         continue;
                     }
                     if let Some(request_body) = pieces.pop() {
+                        if !should_continue() {
+                            return Err(EnterpriseSyncError::IngestAuthRejected);
+                        }
                         if protected {
                             if let Some(export) = &export {
                                 drop(export.admit().await?);
@@ -2242,7 +2278,7 @@ pub async fn run_sync_burst_while<F>(
     mut should_continue: F,
 ) -> Result<SyncBurstReport, EnterpriseSyncError>
 where
-    F: FnMut() -> bool,
+    F: FnMut() -> bool + Send,
 {
     let mut burst = SyncBurstReport::default();
     let mut include_snapshot = true;
@@ -2251,7 +2287,16 @@ where
         if crate::search_only::is_active() || !should_continue() {
             break;
         }
-        let page = run_one_sync_inner(cfg, cursor, local, http, include_snapshot, None).await?;
+        let page = run_one_sync_inner_with_guard(
+            cfg,
+            cursor,
+            local,
+            http,
+            include_snapshot,
+            None,
+            &mut should_continue,
+        )
+        .await?;
         include_snapshot = false;
         let more_pending = page.may_have_more();
         burst.total.add_assign(&page);
@@ -5584,6 +5629,7 @@ pub(crate) mod tests {
         let remote = super::super::device_config::RemoteDeviceConfig {
             license_key: "sek_rotated".to_string(),
             workspace_kind: Some("enterprise".to_string()),
+            owner_clerk_id: None,
             enabled_at: None,
             ingest_url: Some("https://new.example/api/enterprise/ingest".to_string()),
             org_name: Some("Acme".to_string()),
