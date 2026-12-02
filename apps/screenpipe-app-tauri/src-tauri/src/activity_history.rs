@@ -1099,9 +1099,33 @@ pub(crate) async fn run_background_pi(
     selected_preset_key: Option<&str>,
     task_system_prompt: &str,
 ) -> Result<String, String> {
+    run_background_pi_after_start(
+        app,
+        session_prefix,
+        project_directory_name,
+        async { Ok(Some(prompt)) },
+        timeout,
+        selected_preset_key,
+        task_system_prompt,
+    )
+    .await?
+    .ok_or_else(|| "Activity generation has no prompt".to_string())
+}
+
+/// Wait for the selected runtime to start before gathering expensive prompt
+/// evidence. A caller with no evidence can close the session without a turn.
+pub(crate) async fn run_background_pi_after_start(
+    app: &AppHandle,
+    session_prefix: &str,
+    project_directory_name: &str,
+    prompt: impl std::future::Future<Output = Result<Option<String>, String>>,
+    timeout: Option<std::time::Duration>,
+    selected_preset_key: Option<&str>,
+    task_system_prompt: &str,
+) -> Result<Option<String>, String> {
     let settings = SettingsStore::get(app)?.ok_or("Settings are not available")?;
     let (config, token) = provider_config(&settings, selected_preset_key, task_system_prompt)?;
-    run_background_pi_with_config(
+    run_background_pi_with_config_after_start(
         app,
         session_prefix,
         project_directory_name,
@@ -1125,6 +1149,38 @@ pub(crate) async fn run_background_pi_with_config(
     config: PiProviderConfig,
     token: Option<String>,
 ) -> Result<String, String> {
+    run_background_pi_with_config_after_start(
+        app,
+        session_prefix,
+        project_directory_name,
+        async { Ok(Some(prompt)) },
+        timeout,
+        config,
+        token,
+    )
+    .await?
+    .ok_or_else(|| "Activity generation has no prompt".to_string())
+}
+
+async fn after_background_pi_starts<T>(
+    start: impl std::future::Future<Output = Result<bool, String>>,
+    run: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    if !start.await? {
+        return Err("AI did not start".to_string());
+    }
+    run.await
+}
+
+async fn run_background_pi_with_config_after_start(
+    app: &AppHandle,
+    session_prefix: &str,
+    project_directory_name: &str,
+    prompt: impl std::future::Future<Output = Result<Option<String>, String>>,
+    timeout: Option<std::time::Duration>,
+    config: PiProviderConfig,
+    token: Option<String>,
+) -> Result<Option<String>, String> {
     let is_agent = config.backend.is_some();
     let session_id = format!("__title:{session_prefix}-{}", uuid::Uuid::new_v4());
     let project_dir = screenpipe_core::paths::default_screenpipe_data_dir()
@@ -1133,7 +1189,7 @@ pub(crate) async fn run_background_pi_with_config(
         .to_string();
     let state = app.state::<PiState>();
     let mut events = pi::subscribe_internal_agent_events();
-    let started = pi::pi_start_inner(
+    let start = pi::pi_start_inner(
         app.clone(),
         state.inner(),
         &session_id,
@@ -1141,19 +1197,25 @@ pub(crate) async fn run_background_pi_with_config(
         token,
         Some(config),
         None,
-    )
-    .await
-    .map_err(|error| agent_failure(is_agent, error))?;
-    if !started.running {
-        return Err("AI did not start".to_string());
-    }
-    let prompt_result =
-        pi::pi_prompt_inner(app, state.inner(), &session_id, prompt, None, None).await;
-    if let Err(error) = prompt_result {
-        let mut pool = state.0.lock().await;
-        if let Some(manager) = pool.sessions.get_mut(&session_id) {
-            manager.stop().await;
+    );
+    let start = async {
+        start
+            .await
+            .map(|info| info.running)
+            .map_err(|error| agent_failure(is_agent, error))
+    };
+    let prompt = match after_background_pi_starts(start, prompt).await {
+        Ok(Some(prompt)) => prompt,
+        result => {
+            stop_background_pi(state.inner(), &session_id).await;
+            return result;
         }
+    };
+
+    if let Err(error) =
+        pi::pi_prompt_inner(app, state.inner(), &session_id, prompt, None, None).await
+    {
+        stop_background_pi(state.inner(), &session_id).await;
         return Err(agent_failure(is_agent, error));
     }
 
@@ -1196,11 +1258,15 @@ pub(crate) async fn run_background_pi_with_config(
         None => Ok(wait_for_result.await),
     };
 
-    let mut pool = state.0.lock().await;
-    if let Some(manager) = pool.sessions.get_mut(&session_id) {
+    stop_background_pi(state.inner(), &session_id).await;
+    result?.map(Some)
+}
+
+async fn stop_background_pi(state: &PiState, session_id: &str) {
+    let manager = state.0.lock().await.sessions.remove(session_id);
+    if let Some(mut manager) = manager {
         manager.stop().await;
     }
-    result?
 }
 
 async fn run_pi(app: &AppHandle, session_prefix: &str, prompt: String) -> Result<String, String> {
@@ -1994,6 +2060,28 @@ pub fn start(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn first_run_summary_waits_for_runtime_before_reading_evidence() {
+        let reads = std::cell::Cell::new(0);
+        for start in [Err("missing Pi entrypoint".to_string()), Ok(false)] {
+            let result = after_background_pi_starts(async { start }, async {
+                reads.set(reads.get() + 1);
+                Ok(Some("prepared prompt"))
+            })
+            .await;
+            assert!(result.is_err());
+            assert_eq!(reads.get(), 0);
+        }
+
+        let result = after_background_pi_starts(async { Ok(true) }, async {
+            reads.set(reads.get() + 1);
+            Ok(Some("prepared prompt"))
+        })
+        .await;
+        assert_eq!(result, Ok(Some("prepared prompt")));
+        assert_eq!(reads.get(), 1);
+    }
 
     #[test]
     fn allowance_context_ignores_token_refresh_but_detects_provider_and_plan_changes() {
