@@ -48,3 +48,14 @@ it("preserves the legacy meeting opt-out until reminders are explicitly enabled"
   view.rerender(<NotificationsSettings />);
   expect(screen.getByLabelText("Meeting reminder timing")).toBeEnabled();
 });
+
+it("defaults to remembering and can explicitly select always HD", () => {
+  mocks.settings = { notificationPrefs: { meetingReminders: true, displayChanges: false } };
+  render(<NotificationsSettings />);
+  const mode = screen.getByLabelText("Meeting screen capture");
+  expect(mode).toHaveValue("remember");
+  fireEvent.change(mode, { target: { value: "always-hd" } });
+  expect(mocks.updateSettings).toHaveBeenCalledWith({
+    notificationPrefs: expect.objectContaining({ meetingJoinMode: "always-hd", displayChanges: false }),
+  });
+});

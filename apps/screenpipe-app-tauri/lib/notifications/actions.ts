@@ -52,6 +52,8 @@ export interface NotificationAction {
   method?: string;
   body?: Record<string, unknown>;
   screen_detail?: Record<string, unknown>;
+  /** Set by reminder delivery when both modes are offered and the user wants to remember. */
+  remember_meeting_join_choice?: boolean;
   toast?: string;
   open_in_chat?: boolean;
 }
@@ -209,6 +211,7 @@ export interface ExecuteActionContext {
   /** Fallback target for a "source" action that omits its own url. */
   sourceUrl?: string;
   onScreenDetailError?: () => void;
+  onMeetingOpened?: () => Promise<void>;
 }
 
 /**
@@ -375,6 +378,7 @@ export async function executeNotificationAction(
       if (action.url) {
         const { open } = await import("@tauri-apps/plugin-shell");
         await open(action.url);
+        await ctx.onMeetingOpened?.();
       }
       const deeplink = action.deeplink_url || action.deeplinkUrl;
       if (typeof deeplink === "string" && deeplink.startsWith("screenpipe://")) {

@@ -4375,7 +4375,6 @@ fn meeting_join_notification_payload(payload: &str, scale: f64) -> String {
     meeting_notification_card_payload(payload, scale)
 }
 
-#[cfg(any(test, target_os = "windows"))]
 fn notification_is_meeting_join(payload: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(payload)
         .ok()
@@ -4566,8 +4565,12 @@ pub(crate) async fn deliver_notification_panel(
     // no native standalone panel, so only the overlay branch applies and
     // anything the pill refuses falls through to the webview panel below.
     let meeting_card = notification_is_meeting_card(&payload);
-    #[cfg(target_os = "windows")]
     let meeting_join = notification_is_meeting_join(&payload);
+    let payload = if meeting_join {
+        crate::notifications::meeting_join::with_preference(&app_handle, &payload)
+    } else {
+        payload
+    };
     #[cfg(target_os = "windows")]
     {
         native_actions::install_shortcut_action_callback(&app_handle);
