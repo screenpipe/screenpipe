@@ -1369,6 +1369,7 @@ mod imp {
     }
     use super::NATIVE_POLICY_POLL_INTERVAL;
     const NATIVE_POLICY_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+    const NATIVE_POLICY_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
     const NATIVE_POLICY_STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
     const RECORDING_DISABLED_BY_ADMIN_CODE: &str = "recording_disabled_by_admin";
 
@@ -1667,15 +1668,57 @@ mod imp {
         })
     }
 
+    #[derive(Clone, Copy)]
+    struct NativePolicyHttp<'a> {
+        client: &'a reqwest::Client,
+        timeout: Option<std::time::Duration>,
+    }
+
+    impl<'a> From<&'a reqwest::Client> for NativePolicyHttp<'a> {
+        fn from(client: &'a reqwest::Client) -> Self {
+            Self {
+                client,
+                timeout: None,
+            }
+        }
+    }
+
+    impl<'a> NativePolicyHttp<'a> {
+        fn for_watcher(
+            standalone: &'a reqwest::Client,
+            sync_client: Option<&'a reqwest::Client>,
+        ) -> Self {
+            match sync_client {
+                Some(client) => Self {
+                    client,
+                    timeout: Some(NATIVE_POLICY_REQUEST_TIMEOUT),
+                },
+                None => standalone.into(),
+            }
+        }
+
+        fn request(self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
+            let request = self.client.request(method, url);
+            match self.timeout {
+                Some(timeout) => request.timeout(timeout),
+                None => request,
+            }
+        }
+    }
+
     async fn send_native_policy_request(
-        http: &reqwest::Client,
+        http: NativePolicyHttp<'_>,
         policy_url: &str,
         alternate_url: Option<&str>,
         device_id: &str,
         credential: &EnterprisePolicyCredential,
     ) -> Result<reqwest::Response, NativePolicyFetchError> {
         let request = |url: &str| {
-            apply_enterprise_credential(http.get(url).header("X-Device-Id", device_id), credential)
+            apply_enterprise_credential(
+                http.request(reqwest::Method::GET, url)
+                    .header("X-Device-Id", device_id),
+                credential,
+            )
         };
         match request(policy_url).send().await {
             Ok(response) => Ok(response),
@@ -1697,7 +1740,7 @@ mod imp {
     }
 
     async fn fetch_and_apply_native_policy(
-        http: &reqwest::Client,
+        http: NativePolicyHttp<'_>,
         policy_url: &str,
         device_id: &str,
         credential: &EnterprisePolicyCredential,
@@ -1822,7 +1865,7 @@ mod imp {
     }
 
     async fn send_enrollment_heartbeat(
-        http: &reqwest::Client,
+        http: NativePolicyHttp<'_>,
         heartbeat_url: &str,
         device_id: &str,
         credential: &EnterprisePolicyCredential,
@@ -1842,7 +1885,10 @@ mod imp {
             },
         });
         let request = |url: &str| {
-            apply_enterprise_credential(http.post(url).json(&payload), credential)
+            apply_enterprise_credential(
+                http.request(reqwest::Method::POST, url).json(&payload),
+                credential,
+            )
         };
         let (status, body) = match crate::enterprise::recording_events::send_heartbeat(
             request(heartbeat_url),
@@ -1937,7 +1983,7 @@ mod imp {
 
     async fn resolve_native_authorization(
         app: &tauri::AppHandle,
-        http: &reqwest::Client,
+        http: NativePolicyHttp<'_>,
         policy_url: &str,
         heartbeat_url: &str,
         device_id: &str,
@@ -1961,7 +2007,7 @@ mod imp {
 
     async fn resolve_native_authorization_at(
         app: &tauri::AppHandle,
-        http: &reqwest::Client,
+        http: NativePolicyHttp<'_>,
         policy_url: &str,
         heartbeat_url: &str,
         device_id: &str,
@@ -2223,7 +2269,7 @@ mod imp {
                         std::time::Duration::from_secs(12),
                         resolve_native_authorization(
                             &worker_app,
-                            &http,
+                            (&http).into(),
                             &policy_url,
                             &heartbeat_url,
                             &device_id,
@@ -2315,7 +2361,7 @@ mod imp {
             .map_err(|error| format!("enterprise policy client: {error}"))?;
         let device_id = settings_device_id(app).unwrap_or_else(|| "unknown".to_string());
         let fetched = fetch_and_apply_native_policy(
-            &http,
+            (&http).into(),
             &policy_url,
             &device_id,
             &credential,
@@ -2343,7 +2389,7 @@ mod imp {
                 )
             }
             Ok(policy) => match send_enrollment_heartbeat(
-                &http,
+                (&http).into(),
                 &heartbeat_url,
                 &device_id,
                 &credential,
@@ -2412,16 +2458,16 @@ mod imp {
     /// Own credential and recording-policy refresh for every Enterprise build,
     /// independent of whether a webview exists. Both key and account modes
     /// apply recording settings, observe revocation, and surface recovery UI.
-    fn spawn_native_policy_watcher(app: &tauri::AppHandle) {
+    fn spawn_native_policy_watcher(
+        app: &tauri::AppHandle,
+        sync_http: tokio::sync::watch::Receiver<Option<reqwest::Client>>,
+    ) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             crate::enterprise::runtime_policy::queue_saved_files(&app);
             let (policy_url, heartbeat_url) = authorization_endpoint_urls();
-            let http = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("enterprise policy HTTP client builds");
+            let http = ee_sync::enterprise_http_client_with_timeout(NATIVE_POLICY_REQUEST_TIMEOUT);
+            let mut using_sync_transport = false;
 
             // Ordinary installs retain the startup grace that keeps their
             // control-plane request off the critical boot path. A protected
@@ -2447,9 +2493,17 @@ mod imp {
                 let api = local_api_context_from_app(&app);
                 let logs = crate::log_files::get_screenpipe_data_dir(&app).ok();
                 let measurement = measure_recording(&http, &api, logs.as_deref()).await;
+                // Reuse the actual connection pool used by hosted sync and
+                // support. The watcher can run before upload is configured.
+                let sync_client = sync_http.borrow().clone();
+                if sync_client.is_some() && !using_sync_transport {
+                    info!("enterprise: native policy sharing the sync HTTP client");
+                    using_sync_transport = true;
+                }
+                let policy_http = NativePolicyHttp::for_watcher(&http, sync_client.as_ref());
                 let (request, authorization) = resolve_native_authorization(
                     &app,
-                    &http,
+                    policy_http,
                     &policy_url,
                     &heartbeat_url,
                     &device_id,
@@ -2488,7 +2542,7 @@ mod imp {
                         {
                             for credential in current_policy_credentials() {
                                 if send_enrollment_heartbeat(
-                                    &http,
+                                    policy_http,
                                     &heartbeat_url,
                                     &device_id,
                                     &credential,
@@ -2611,7 +2665,8 @@ mod imp {
         // This watcher is independent of telemetry upload configuration. An
         // account-authenticated enterprise build may have no license key, but
         // it still needs to recover when the server turns hidden UI off.
-        spawn_native_policy_watcher(app);
+        let (sync_http_tx, sync_http_rx) = tokio::sync::watch::channel(None);
+        spawn_native_policy_watcher(app, sync_http_rx);
 
         let app_data_dir = app.path().app_data_dir().ok()?;
         // Use the same device id the heartbeat reports under (settings `deviceId`)
@@ -2771,6 +2826,7 @@ mod imp {
                 rx,
                 Some(on_auth_rejected),
                 std::time::Duration::from_secs(15),
+                sync_http_tx,
             )
             .await;
             recovery.abort();
@@ -2926,7 +2982,7 @@ mod imp {
                     native_health_fixture(status, &body, StatusCode::OK).await;
                 let measurement = super::measure_recording(&http, &api, None).await;
                 super::send_enrollment_heartbeat(
-                    &http,
+                    (&http).into(),
                     &url,
                     "test-device",
                     &super::EnterprisePolicyCredential::LicenseKey("test-key".into()),
@@ -2968,7 +3024,7 @@ mod imp {
                     native_health_fixture(status, body, StatusCode::OK).await;
                 let measurement = super::measure_recording(&http, &api, Some(logs.path())).await;
                 super::send_enrollment_heartbeat(
-                    &http,
+                    (&http).into(),
                     &url,
                     "test-device",
                     &super::EnterprisePolicyCredential::LicenseKey("test-key".into()),
@@ -3018,7 +3074,7 @@ mod imp {
             let logs = tempfile::tempdir().unwrap();
             let measurement = super::measure_recording(&http, &api, Some(logs.path())).await;
             let result = super::send_enrollment_heartbeat(
-                &http,
+                (&http).into(),
                 &url,
                 "test-device",
                 &super::EnterprisePolicyCredential::LicenseKey("test-key".into()),
@@ -3065,7 +3121,7 @@ mod imp {
                     .unwrap();
             });
             let result = super::send_enrollment_heartbeat(
-                &reqwest::Client::new(),
+                (&reqwest::Client::new()).into(),
                 &url,
                 "test-device",
                 &super::EnterprisePolicyCredential::LicenseKey("test-key".into()),
@@ -4235,7 +4291,7 @@ mod imp {
                     .await;
                 let mut applied = None;
                 let policy = super::fetch_and_apply_native_policy(
-                    &http,
+                    (&http).into(),
                     &format!("{}/policy", server.uri()),
                     "fixture-device",
                     &super::EnterprisePolicyCredential::LicenseKey("fixture-key".into()),
@@ -4283,7 +4339,7 @@ mod imp {
                 .mount(&server)
                 .await;
             let fetched = super::fetch_and_apply_native_policy(
-                &reqwest::Client::new(),
+                (&reqwest::Client::new()).into(),
                 &format!("{}/policy", server.uri()),
                 "native-fixture",
                 &super::EnterprisePolicyCredential::LicenseKey("fixture-key".into()),
@@ -4356,7 +4412,7 @@ mod imp {
                     .await;
                 let mut applied = None;
                 let policy = super::fetch_and_apply_native_policy(
-                    &http,
+                    (&http).into(),
                     &format!("{}/policy", server.uri()),
                     "fixture-device",
                     &super::EnterprisePolicyCredential::LicenseKey("fixture-key".into()),
@@ -4412,7 +4468,7 @@ mod imp {
             let results = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 tokio::join!(
                     super::fetch_and_apply_native_policy(
-                        &http,
+                        (&http).into(),
                         &older_url,
                         "fixture-device",
                         &credential,
@@ -4422,7 +4478,7 @@ mod imp {
                         }
                     ),
                     super::fetch_and_apply_native_policy(
-                        &http,
+                        (&http).into(),
                         &newer_url,
                         "fixture-device",
                         &credential,
@@ -4454,7 +4510,7 @@ mod imp {
             let older = refresh.begin();
             refresh.begin();
             let result = super::fetch_and_apply_native_policy(
-                &reqwest::Client::new(),
+                (&reqwest::Client::new()).into(),
                 &format!("{}/policy", server.uri()),
                 "fixture-device",
                 &super::EnterprisePolicyCredential::LicenseKey("fixture-key".into()),
@@ -4537,7 +4593,7 @@ mod imp {
                 super::EnterprisePolicyCredential::LicenseKey("private-fixture-license".into());
             let alternate_url = format!("{}/policy", alternate.uri());
             let policy = send_native_policy_request(
-                &http,
+                (&http).into(),
                 &disconnected_url,
                 Some(&alternate_url),
                 "fixture-device",
@@ -4553,7 +4609,7 @@ mod imp {
             assert!(!policy.recording_allowed);
 
             let denied = send_native_policy_request(
-                &http,
+                (&http).into(),
                 &format!("{}/policy", denying_server.uri()),
                 Some(&alternate_url),
                 "fixture-device",
@@ -4584,6 +4640,79 @@ mod imp {
         }
 
         #[tokio::test]
+        async fn native_policy_uses_the_sync_transport_after_standalone_connect_failure() {
+            use super::{NativePolicyHttp, NATIVE_POLICY_REQUEST_TIMEOUT};
+            use wiremock::{
+                matchers::{header, method, path},
+                Mock, MockServer, ResponseTemplate,
+            };
+
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/policy"))
+                .and(header("X-Device-Id", "fixture-device"))
+                .and(header("X-License-Key", "fixture-key"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "hiddenSections": ["tray", "app_ui"],
+                    "recordingAllowed": false,
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let host = "enterprise-policy-test.invalid";
+            let url = format!("http://{host}/policy");
+            let disconnected = tokio::net::TcpSocket::new_v4().unwrap();
+            disconnected.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let standalone = reqwest::Client::builder()
+                .no_proxy()
+                .resolve(host, disconnected.local_addr().unwrap())
+                .build()
+                .unwrap();
+            let sync_client = reqwest::Client::builder()
+                .no_proxy()
+                .resolve(host, *server.address())
+                .build()
+                .unwrap();
+            let credential = super::EnterprisePolicyCredential::LicenseKey("fixture-key".into());
+            let standalone_http = NativePolicyHttp::for_watcher(&standalone, None);
+            let failure = super::fetch_and_apply_native_policy(
+                standalone_http,
+                &url,
+                "fixture-device",
+                &credential,
+                |_| panic!("an unavailable policy must not be applied"),
+            )
+            .await;
+            assert!(matches!(
+                failure,
+                Err(NativePolicyFetchError::Unavailable(_))
+            ));
+
+            let shared_http = NativePolicyHttp::for_watcher(&standalone, Some(&sync_client));
+            let request = shared_http
+                .request(reqwest::Method::GET, &url)
+                .build()
+                .unwrap();
+            assert_eq!(request.timeout(), Some(&NATIVE_POLICY_REQUEST_TIMEOUT));
+            let mut applied = None;
+            let policy = super::fetch_and_apply_native_policy(
+                shared_http,
+                &url,
+                "fixture-device",
+                &credential,
+                |policy| {
+                    applied = Some(policy.hidden_sections.clone());
+                    true
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(applied.unwrap(), ["tray", "app_ui"]);
+            assert!(!policy.recording_allowed);
+        }
+
+        #[tokio::test]
         async fn ai_tool_policy_fetch_failures_preserve_last_decision() {
             use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
             let server = MockServer::start().await;
@@ -4609,7 +4738,7 @@ mod imp {
                     .await;
                 let mut called = false;
                 let result = super::fetch_and_apply_native_policy(
-                    &http,
+                    (&http).into(),
                     &format!("{}/policy", server.uri()),
                     "fixture-device",
                     &super::EnterprisePolicyCredential::LicenseKey("fixture-key".into()),
@@ -4647,7 +4776,7 @@ mod imp {
             let result = tokio::time::timeout(
                 std::time::Duration::from_secs(5),
                 super::fetch_and_apply_native_policy(
-                    &http,
+                    (&http).into(),
                     &url,
                     "fixture-device",
                     &credential,
@@ -4803,7 +4932,7 @@ mod imp {
                     // webview. Each fresh response must preserve the same choice.
                     for _ in 0..2 {
                         let policy = super::fetch_and_apply_native_policy(
-                            &http,
+                            (&http).into(),
                             &format!("{}/policy", server.uri()),
                             "fixture-device",
                             &super::EnterprisePolicyCredential::LicenseKey("fixture-key".into()),
