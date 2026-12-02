@@ -35,6 +35,9 @@ mod imp {
     const DEFAULT_API_BASE: &str = "https://screenpipe.com";
     const LOCAL_STATE_INTERVAL: Duration = Duration::from_secs(5);
     const REQUEST_POLL_INTERVAL: Duration = Duration::from_secs(60);
+    // The control plane considers devices offline after five minutes without a
+    // heartbeat. Leave room for request latency and the local state loop.
+    const IDLE_REQUEST_POLL_INTERVAL: Duration = Duration::from_secs(180);
     const CONSENT_RETRY_INTERVAL: Duration = Duration::from_secs(30);
     const REVOCATION_CHECK_INTERVAL: Duration = Duration::from_millis(200);
     const REVOCATION_SYNC_TIMEOUT: Duration = Duration::from_secs(10);
@@ -119,6 +122,16 @@ mod imp {
     struct PollResult {
         server_enabled: bool,
         request: Option<PendingRequest>,
+    }
+
+    fn request_poll_interval(result: &Result<PollResult>) -> Duration {
+        match result {
+            Ok(PollResult {
+                server_enabled: true,
+                request: None,
+            }) => IDLE_REQUEST_POLL_INTERVAL,
+            _ => REQUEST_POLL_INTERVAL,
+        }
     }
 
     #[derive(Debug, Serialize)]
@@ -534,7 +547,9 @@ mod imp {
             }
 
             if Instant::now() >= next_poll {
-                match api.poll(&ctx).await {
+                let poll_result = api.poll(&ctx).await;
+                let poll_interval = request_poll_interval(&poll_result);
+                match poll_result {
                     Ok(PollResult {
                         server_enabled: false,
                         ..
@@ -587,7 +602,7 @@ mod imp {
                 }
                 // Measure from the end of the attempt so a slow redaction or
                 // upload failure cannot turn into a tight retry loop.
-                next_poll = Instant::now() + REQUEST_POLL_INTERVAL;
+                next_poll = Instant::now() + poll_interval;
             }
 
             tokio::time::sleep(LOCAL_STATE_INTERVAL).await;
@@ -678,6 +693,31 @@ mod imp {
                 ..Default::default()
             };
             assert!(not_requested.active_request().is_none());
+        }
+
+        #[test]
+        fn only_idle_enabled_polls_use_the_longer_interval() {
+            let idle = Ok(PollResult {
+                server_enabled: true,
+                request: None,
+            });
+            assert_eq!(request_poll_interval(&idle), Duration::from_secs(180));
+
+            let pending = Ok(PollResult {
+                server_enabled: true,
+                request: Some(PendingRequest {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    requested_at: None,
+                }),
+            });
+            let disabled = Ok(PollResult {
+                server_enabled: false,
+                request: None,
+            });
+            let failed = Err(anyhow::anyhow!("network unavailable"));
+            for result in [pending, disabled, failed] {
+                assert_eq!(request_poll_interval(&result), Duration::from_secs(60));
+            }
         }
 
         #[tokio::test]
