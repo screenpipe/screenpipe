@@ -4708,7 +4708,7 @@ mod imp {
             )
             .await
             .unwrap();
-            assert_eq!(applied.unwrap(), ["tray", "app_ui"]);
+            assert_eq!(applied.unwrap(), ["app_ui", "tray"]);
             assert!(!policy.recording_allowed);
         }
 
