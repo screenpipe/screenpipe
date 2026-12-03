@@ -464,9 +464,10 @@ describe("AccountSection subscription/login gating", () => {
     expect(screen.queryByTestId(ACTIVE_CARD)).not.toBeInTheDocument();
     expect(screen.queryByTestId("account-data-sync-setting")).not.toBeInTheDocument();
     expect(screen.getByTestId("account-data-sync-locked")).toBeInTheDocument();
-    // Branch-3 named-plan badge still renders for the paying Basic user.
     expect(screen.getByText("Active")).toBeInTheDocument();
-    expect(screen.getByTestId("account-plan-standard")).toHaveAttribute(
+    const personalPlan = screen.getByTestId("account-plan-standard");
+    expect(personalPlan).toHaveTextContent("personal");
+    expect(personalPlan).toHaveAttribute(
       "data-current", "true",
     );
     expect(screen.queryByText(/One-time purchase/)).not.toBeInTheDocument();

@@ -307,11 +307,11 @@ describe("UpgradeQuotaBanner", () => {
       "logged_in",
       "free",
       "basic",
-      "Basic",
+      "Personal",
       "https://screenpi.pe/account/billing",
     ],
     [
-      "Basic",
+      "Personal",
       "logged_in",
       "basic",
       "business",
@@ -477,7 +477,7 @@ describe("UpgradeQuotaBanner", () => {
     };
 
     renderBanner();
-    fireEvent.click(screen.getByRole("button", { name: "Upgrade to Basic" }));
+    fireEvent.click(screen.getByRole("button", { name: "Upgrade to Personal" }));
 
     await waitFor(() =>
       expect(mocks.openExternalUrl).toHaveBeenCalledWith(
