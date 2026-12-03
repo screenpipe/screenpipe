@@ -43,7 +43,11 @@ describe("passive team identity", () => {
     }));
     const { result } = renderHook(() => useTeamSummary(base));
     await waitFor(() => expect(result.current?.kind).toBe("team"));
-    expect(result.current).toMatchObject({ teamId: "studio", canInvite: expected });
+    expect(result.current).toMatchObject({
+      teamId: "studio",
+      canInvite: expected,
+      isBusiness: plan === "team",
+    });
   });
   it("shows invitation only after confirmed absent membership", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply(null)));
