@@ -80,59 +80,154 @@ impl Worker {
                 let _admission = token.admit(&db.pool).await?;
             }
             drop(token);
+            let frame_elements = self.fetch_frame_elements_if_enabled(id).await?;
             let detection = async {
-                if let Some(text) = payload.full_text.as_mut().filter(|s| !s.is_empty()) {
-                    *text = complete.redact(text).await?.redacted;
-                }
-                if columns.accessibility_text {
-                    if let Some(text) = payload
-                        .accessibility_text
-                        .as_mut()
-                        .filter(|s| !s.is_empty())
-                    {
-                        *text = complete.redact(text).await?.redacted;
-                    }
-                }
+                // Validate structured JSON surfaces upfront so malformed blobs
+                // defer completion even when the frame has no detected PII
+                // (`redact_tree_json_with_fields` short-circuits on empty maps).
                 if columns.accessibility_tree {
                     if let Some(json) = payload
                         .accessibility_tree_json
-                        .as_mut()
+                        .as_deref()
                         .filter(|s| !s.is_empty())
                     {
-                        if let Some(clean) =
-                            crate::tree_json::redact_tree_json_with_redactor_fields(
-                                json,
-                                &complete,
-                                &columns.a11y_json_fields(),
-                            )
-                            .await?
-                        {
-                            *json = clean;
+                        serde_json::from_str::<serde_json::Value>(json)?;
+                    }
+                }
+                if let Some(json) = payload.text_json.as_deref().filter(|s| !s.is_empty()) {
+                    serde_json::from_str::<serde_json::Value>(json)?;
+                }
+
+                let base_text = payload.full_text.as_deref().unwrap_or_default();
+                let mut augmented = crate::a11y_context::augment_text(
+                    base_text,
+                    payload.accessibility_tree_json.as_deref(),
+                );
+                let elements_covered = super::append_novel_frame_strings(
+                    &mut augmented.text,
+                    &frame_elements,
+                    window.as_deref(),
+                    url.as_deref(),
+                    columns,
+                );
+
+                match self
+                    .redactor
+                    .redact_complete_with_map(&augmented.text)
+                    .await?
+                {
+                    Some((out, mut map)) => {
+                        map.extend_pairs(augmented.secret_pairs(&out.spans));
+                        if let Some(text) = payload.full_text.as_mut().filter(|s| !s.is_empty()) {
+                            *text = map.apply(text);
                         }
+                        if columns.accessibility_text {
+                            if let Some(text) = payload
+                                .accessibility_text
+                                .as_mut()
+                                .filter(|s| !s.is_empty())
+                            {
+                                *text = map.apply(text);
+                            }
+                        }
+                        if columns.accessibility_tree {
+                            if let Some(json) = payload
+                                .accessibility_tree_json
+                                .as_mut()
+                                .filter(|s| !s.is_empty())
+                            {
+                                if let Some(clean) = crate::tree_json::redact_tree_json_with_fields(
+                                    json,
+                                    &map,
+                                    &columns.a11y_json_fields(),
+                                )? {
+                                    *json = clean;
+                                }
+                            }
+                        }
+                        if let Some(json) = payload.text_json.as_mut().filter(|s| !s.is_empty()) {
+                            if let Some(clean) = crate::ocr_json::redact_ocr_text_json(json, &map)?
+                            {
+                                *json = clean;
+                            }
+                        }
+                        if columns.window_name {
+                            if let Some(text) = window.as_mut().filter(|s| !s.is_empty()) {
+                                *text = map.apply(text);
+                            }
+                        }
+                        if columns.browser_url {
+                            if let Some(text) = url.as_mut().filter(|s| !s.is_empty()) {
+                                *text = map.apply(text);
+                            }
+                        }
+                        Ok::<Option<crate::RedactionMap>, anyhow::Error>(
+                            elements_covered.then_some(map),
+                        )
+                    }
+                    None => {
+                        // Span-less enclave fallback: drive `CompleteRedactor`
+                        // over each surface directly; `elements` stays handled
+                        // by `process_elements`.
+                        if let Some(text) = payload.full_text.as_mut().filter(|s| !s.is_empty()) {
+                            *text = complete.redact(text).await?.redacted;
+                        }
+                        if columns.accessibility_text {
+                            if let Some(text) = payload
+                                .accessibility_text
+                                .as_mut()
+                                .filter(|s| !s.is_empty())
+                            {
+                                *text = complete.redact(text).await?.redacted;
+                            }
+                        }
+                        if columns.accessibility_tree {
+                            if let Some(json) = payload
+                                .accessibility_tree_json
+                                .as_mut()
+                                .filter(|s| !s.is_empty())
+                            {
+                                if let Some(clean) =
+                                    crate::tree_json::redact_tree_json_with_redactor_fields(
+                                        json,
+                                        &complete,
+                                        &columns.a11y_json_fields(),
+                                    )
+                                    .await?
+                                {
+                                    *json = clean;
+                                }
+                            }
+                        }
+                        if let Some(json) = payload.text_json.as_mut().filter(|s| !s.is_empty()) {
+                            if let Some(clean) =
+                                crate::ocr_json::redact_ocr_text_json_with_redactor(json, &complete)
+                                    .await?
+                            {
+                                *json = clean;
+                            }
+                        }
+                        if columns.window_name {
+                            if let Some(text) = window.as_mut().filter(|s| !s.is_empty()) {
+                                *text = complete.redact(text).await?.redacted;
+                            }
+                        }
+                        if columns.browser_url {
+                            if let Some(text) = url.as_mut().filter(|s| !s.is_empty()) {
+                                *text = complete.redact(text).await?.redacted;
+                            }
+                        }
+                        Ok::<Option<crate::RedactionMap>, anyhow::Error>(None)
                     }
                 }
-                if let Some(json) = payload.text_json.as_mut().filter(|s| !s.is_empty()) {
-                    if let Some(clean) =
-                        crate::ocr_json::redact_ocr_text_json_with_redactor(json, &complete).await?
-                    {
-                        *json = clean;
-                    }
-                }
-                if columns.window_name {
-                    if let Some(text) = window.as_mut().filter(|s| !s.is_empty()) {
-                        *text = complete.redact(text).await?.redacted;
-                    }
-                }
-                if columns.browser_url {
-                    if let Some(text) = url.as_mut().filter(|s| !s.is_empty()) {
-                        *text = complete.redact(text).await?.redacted;
-                    }
-                }
-                Ok::<_, anyhow::Error>(())
             }
             .await;
             match detection {
-                Ok(()) => {
+                Ok(elements_map) => {
+                    if let Some(map) = elements_map.as_ref().filter(|_| !frame_elements.is_empty())
+                    {
+                        self.propagate_frame_elements(&frame_elements, map).await?;
+                    }
                     if db
                         .replace_frame_payload(
                             &payload,

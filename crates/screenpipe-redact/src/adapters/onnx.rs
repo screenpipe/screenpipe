@@ -692,7 +692,13 @@ mod runtime {
 
             let (win, stride) = window_shape(max_len);
 
-            let mut spans = Vec::new();
+            struct WindowSlice {
+                ids: Vec<u32>,
+                mask: Vec<u32>,
+                offsets: Vec<(usize, usize)>,
+            }
+
+            let mut prepared: Vec<WindowSlice> = Vec::new();
             let mut start = 0usize;
             loop {
                 let end = (start + win).min(content_len);
@@ -706,15 +712,29 @@ mod runtime {
                 win_ids.push(eos);
                 win_off.push((0, 0));
                 let win_mask = vec![1u32; wlen];
-
-                let label_ids = self.run_window(&win_ids, &win_mask)?;
-                let mut ws = bio_decode(text, &label_ids, &win_off, &self.id2label);
-                spans.append(&mut ws);
+                prepared.push(WindowSlice {
+                    ids: win_ids,
+                    mask: win_mask,
+                    offsets: win_off,
+                });
 
                 if end >= content_len {
                     break;
                 }
                 start += stride;
+            }
+
+            let mut spans = Vec::new();
+            for chunk in prepared.chunks(ONNX_INFERENCE_BATCH_SIZE) {
+                let refs: Vec<(&[u32], &[u32])> = chunk
+                    .iter()
+                    .map(|w| (w.ids.as_slice(), w.mask.as_slice()))
+                    .collect();
+                let label_batches = self.run_windows(&refs)?;
+                for (w, label_ids) in chunk.iter().zip(label_batches) {
+                    let mut ws = bio_decode(text, &label_ids, &w.offsets, &self.id2label);
+                    spans.append(&mut ws);
+                }
             }
             Ok(spans)
         }
