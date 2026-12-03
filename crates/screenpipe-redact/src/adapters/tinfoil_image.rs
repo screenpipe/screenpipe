@@ -63,7 +63,7 @@ const DEFAULT_REPO: &str = "screenpipe/privacy-filter";
 // attestation and concurrent queueing.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const TINFOIL_IMAGE_NAME: &str = "tinfoil_image";
-pub(crate) const TINFOIL_IMAGE_VERSION: u32 = 4; // V5 768px rfdetr_v114b + zero-text ax_nodes role fusion
+pub(crate) const TINFOIL_IMAGE_VERSION: u32 = 5; // V5 768px rfdetr_v122a + zero-text ax_nodes role fusion
 /// Same rationale as the text adapter — see
 /// [`crate::adapters::tinfoil`] for the full incident note. Keep this
 /// in lockstep with that constant so both modalities pick up enclave

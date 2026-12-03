@@ -56,8 +56,8 @@ use crate::{RedactError, RedactedSpan, RedactionOutput, Redactor, SpanLabel};
 // Keep the `_onnx` suffix: `Pipeline::name` matches on the "onnx"
 // substring to report `pipeline+onnx` (the previous name,
 // `v45_phase5_pruned`, silently broke that match).
-const ONNX_REDACTOR_NAME: &str = "v53_multilingual_sensitive_int8_onnx";
-pub(crate) const ONNX_REDACTOR_VERSION: u32 = 9;
+const ONNX_REDACTOR_NAME: &str = "v61_multilingual_sensitive_int8_onnx";
+pub(crate) const ONNX_REDACTOR_VERSION: u32 = 10;
 
 /// Configuration for an ONNX text redactor.
 #[derive(Debug, Clone)]
@@ -84,15 +84,15 @@ impl Default for OnnxConfig {
 }
 
 impl OnnxConfig {
-    /// `~/.screenpipe/models/v53_multilingual_sensitive_int8/` by convention.
+    /// `~/.screenpipe/models/v61_multilingual_sensitive_int8/` by convention.
     pub fn default_model_dir() -> PathBuf {
         dirs::home_dir()
             .map(|h| {
                 h.join(".screenpipe")
                     .join("models")
-                    .join("v53_multilingual_sensitive_int8")
+                    .join("v61_multilingual_sensitive_int8")
             })
-            .unwrap_or_else(|| PathBuf::from(".screenpipe/models/v53_multilingual_sensitive_int8"))
+            .unwrap_or_else(|| PathBuf::from(".screenpipe/models/v61_multilingual_sensitive_int8"))
     }
 
     fn resolve_model_file(&self) -> PathBuf {
@@ -110,26 +110,25 @@ impl OnnxConfig {
         self.model_dir.join("tokenizer.json")
     }
 
-    /// Immutable commit-pinned repository URL where the canonical v53 ONNX
+    /// Immutable commit-pinned repository URL where the canonical v61 ONNX
     /// artifacts live (matching `RfdetrConfig`'s `models-static` hosting).
     pub const HF_REPO_BASE: &'static str =
-        "https://raw.githubusercontent.com/screenpipe/privacy-filter/de7eb5b344f370b26efdaf6c74471f7431072443/v53_multilingual_sensitive_int8";
+        "https://raw.githubusercontent.com/screenpipe/privacy-filter/fa60392b187158e3e81226085d3967001e66b1a9/v61_multilingual_sensitive_int8";
 
     /// Files to download on first run: `(filename, expected_sha256)`.
     ///
-    /// `v53_multilingual_sensitive_int8`: 6-layer H=384 XLM-R 27-tag BIO
-    /// student (42.88 MiB QInt8 / 35.64 MB gzip, 0 heuristics): 1,001-case
-    /// bench strict zero-leak 82.1% (+7.1 pp vs v50, +1.2 pp vs v52),
-    /// oversmash 8.2% (18/220, 0 regressions vs v52), Macro F1 0.768 (+0.9 pp
-    /// vs v52), real local desktop eval (`realtext-local-v1`) consensus
-    /// zero-leak 70.9% (+5.4 pp vs v52) at 4.3% clean-UI oversmash,
-    /// secret_bare 20/20 (0 FP), sensitive_negative 0/15 FP,
-    /// HIPAA 91.4% / GDPR 91.6% / SOC 2 91.4% / PCI DSS 93.4%.
+    /// `v61_multilingual_sensitive_int8`: 6-layer H=384 XLM-R 27-tag BIO
+    /// student (42.88 MiB QInt8 / 35.64 MB gzip, 0 heuristics, 256-tok
+    /// repetitive-prefix invariant): 1,001-case bench strict zero-leak 82.6%
+    /// (645/781, +4 vs v53), oversmash 8.2% (18/220), Macro F1 0.776 (+0.8 pp
+    /// vs v53), real local desktop eval (`realtext-local-v1`) consensus
+    /// zero-leak 72.7% (40/55, +1.8 pp vs v53) at 4.3% clean-UI oversmash
+    /// (6/139, 0/20 OCR), secret_bare 20/20 (0 FP), sensitive_negative 0/15 FP.
     pub const FILES: &'static [(&'static str, &'static str)] = &[
         // QInt8 vocab-pruned 6-layer H=384 model (~42.9 MiB).
         (
             "model_quantized.onnx",
-            "f8a680c8bc031b544b8b479facb3e20d97525b490620cfaf66769f1f1166348b",
+            "74db5b9a25811616428866a297664758a90db1606d3f6bee0ca570e641ce5597",
         ),
         // SentencePiece tokenizer (HF fast format). ~17 MB.
         (
