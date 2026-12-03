@@ -1720,19 +1720,26 @@ mod imp {
                 credential,
             )
         };
-        match request(policy_url).send().await {
+        let primary = request(policy_url).build().map_err(|error| {
+            NativePolicyFetchError::Unavailable(ee_sync::http_error_detail("policy request", error))
+        })?;
+        match ee_sync::execute_enterprise_request(http.client, primary, "policy request").await {
             Ok(response) => Ok(response),
-            Err(error) => {
+            Err(cause) => {
                 // An HTTP response is authoritative. Retry only when the
                 // request failed before receiving one, including a timeout.
-                let alternate = alternate_url.filter(|_| error.is_request());
-                let cause = ee_sync::http_error_detail("policy request", error);
+                let alternate = alternate_url.filter(|_| cause.starts_with("[alternate-safe]"));
                 let Some(alternate) = alternate else {
                     return Err(NativePolicyFetchError::Unavailable(cause));
                 };
                 warn!("enterprise: {cause}; trying alternate policy endpoint");
-                request(alternate).send().await.map_err(|error| {
-                    let alternate_cause = ee_sync::http_error_detail("alternate policy request", error);
+                let request = request(alternate).build().map_err(|error| {
+                    NativePolicyFetchError::Unavailable(ee_sync::http_error_detail(
+                        "alternate policy request",
+                        error,
+                    ))
+                })?;
+                ee_sync::execute_enterprise_request(http.client, request, "alternate policy request").await.map_err(|alternate_cause| {
                     NativePolicyFetchError::Unavailable(format!("{cause}; {alternate_cause}"))
                 })
             }

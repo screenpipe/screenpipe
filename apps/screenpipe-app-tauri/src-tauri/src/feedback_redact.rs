@@ -244,6 +244,19 @@ async fn enrich_chunks_with_deadline(
 /// to the Tinfoil enclave. The complete bounded bundle is processed in one
 /// local pass so a secret cannot straddle independently-redacted chunks.
 pub(crate) async fn redact_diagnostics_locally(text: String) -> Result<String, String> {
+    // These transport headers are never intentionally logged, but dependency
+    // diagnostics can render header-like text. Strip their values before the
+    // general PII pipeline so Enterprise license and proxy credentials have a
+    // deterministic fail-closed boundary.
+    let transport_secrets =
+        regex::Regex::new(r"(?i)((?:x-license-key|proxy-authorization)\s*[:=]\s*)\S+")
+            .expect("static transport-secret regex");
+    let text = transport_secrets
+        .replace_all(&text, "$1[REDACTED]")
+        .into_owned();
+    let url_queries = regex::Regex::new(r"(?i)(https?://[^\s?#]+)\?[^\s]+")
+        .expect("static diagnostic URL-query regex");
+    let text = url_queries.replace_all(&text, "$1?[REDACTED]").into_owned();
     let regex = REGEX.get_or_init(|| async { regex_pipeline() }).await;
     let redacted = redact_one(regex, regex, &text).await;
     info!(
