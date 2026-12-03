@@ -1678,7 +1678,7 @@ mod imp {
         fn from(client: &'a reqwest::Client) -> Self {
             Self {
                 client,
-                timeout: None,
+                timeout: Some(std::time::Duration::from_secs(9)),
             }
         }
     }
@@ -1693,7 +1693,10 @@ mod imp {
                     client,
                     timeout: Some(NATIVE_POLICY_REQUEST_TIMEOUT),
                 },
-                None => standalone.into(),
+                None => Self {
+                    client: standalone,
+                    timeout: Some(NATIVE_POLICY_REQUEST_TIMEOUT),
+                },
             }
         }
 

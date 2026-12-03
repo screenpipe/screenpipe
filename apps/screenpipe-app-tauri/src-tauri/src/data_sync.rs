@@ -583,12 +583,15 @@ mod imp {
         config: &SyncConfig,
         http: &reqwest::Client,
     ) -> Result<Option<DateTime<Utc>>, String> {
-        let response = http
-            .get(&config.status_url)
-            .bearer_auth(&config.token)
-            .header("X-Screenpipe-Device-Id", &config.device_id)
-            .header("X-Screenpipe-Device-Label", &config.device_label)
-            .send()
+        let response = crate::outbound_http::send(
+            http,
+            http.get(&config.status_url)
+                .bearer_auth(&config.token)
+                .header("X-Screenpipe-Device-Id", &config.device_id)
+                .header("X-Screenpipe-Device-Label", &config.device_label),
+            "data sync status request",
+            Duration::from_secs(30),
+        )
             .await
             .map_err(|error| format!("data sync status request failed: {error}"))?;
         if !response.status().is_success() {
@@ -852,16 +855,19 @@ mod imp {
                 .admit(&db.pool)
                 .await
                 .map_err(|error| error.to_string())?;
-            let upload = http
-                .post(&config.ingest_url)
-                .bearer_auth(&config.token)
-                .header("Content-Type", "application/x-ndjson")
-                .header("X-Screenpipe-Device-Id", &config.device_id)
-                .header("X-Screenpipe-Device-Label", &config.device_label)
-                .header("X-Screenpipe-Version", &config.app_version)
-                .header("X-Screenpipe-Platform", std::env::consts::OS)
-                .body(chunk)
-                .send();
+            let upload = crate::outbound_http::send(
+                http,
+                http.post(&config.ingest_url)
+                    .bearer_auth(&config.token)
+                    .header("Content-Type", "application/x-ndjson")
+                    .header("X-Screenpipe-Device-Id", &config.device_id)
+                    .header("X-Screenpipe-Device-Label", &config.device_label)
+                    .header("X-Screenpipe-Version", &config.app_version)
+                    .header("X-Screenpipe-Platform", std::env::consts::OS)
+                    .body(chunk),
+                "data sync ingest request",
+                Duration::from_secs(30),
+            );
             drop(admission);
             let response = upload
                 .await

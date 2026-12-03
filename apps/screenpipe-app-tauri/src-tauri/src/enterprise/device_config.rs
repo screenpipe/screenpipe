@@ -78,12 +78,18 @@ pub async fn fetch_remote_device_config(
 ) -> Result<RemoteDeviceConfig, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = client
-        .get(url)
-        .bearer_auth(bearer)
-        .send()
+    let resp = crate::outbound_http::send_no_redirect(
+        &client,
+        client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(15))
+            .bearer_auth(bearer),
+        "fetch account device configuration",
+        std::time::Duration::from_secs(15),
+    )
         .await
         .map_err(|e| format!("network: {e}"))?;
     let status = resp.status();

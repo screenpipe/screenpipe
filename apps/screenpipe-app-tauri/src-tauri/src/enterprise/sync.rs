@@ -332,7 +332,10 @@ impl Cursor {
     }
 
     fn first_upload_cutoff(&self) -> String {
-        self.boundary.account_enrolled_at.clone().unwrap_or_else(|| {
+        self.boundary
+            .account_enrolled_at
+            .clone()
+            .unwrap_or_else(|| {
             (chrono::Utc::now() - chrono::Duration::from_std(SAFE_BACKFILL).unwrap())
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
         })
@@ -854,6 +857,34 @@ pub(crate) fn http_error_detail(operation: &str, error: reqwest::Error) -> Strin
     detail
 }
 
+fn transport_failure_outcome(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        return "timeout";
+    }
+    let mut text = error.to_string().to_ascii_lowercase();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        text.push(' ');
+        text.push_str(&cause.to_string().to_ascii_lowercase());
+        source = cause.source();
+    }
+    if text.contains("dns") || text.contains("name resolution") || text.contains("resolve host") {
+        "dns_failure"
+    } else if text.contains("tls")
+        || text.contains("certificate")
+        || text.contains("rustls")
+        || text.contains("handshake")
+    {
+        "tls_failure"
+    } else if error.is_connect() {
+        "connect_failure"
+    } else if error.is_request() {
+        "request_failure"
+    } else {
+        "transport_failure"
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn proxy_lookup_url(url: &reqwest::Url) -> Result<String, String> {
     let host = url
@@ -939,6 +970,45 @@ fn safe_route_label(route: &str) -> Result<String, String> {
     Ok(format!("{host}:{port}"))
 }
 
+#[cfg(target_os = "windows")]
+fn routed_client(route: &str, follow_redirects: bool) -> Result<reqwest::Client, String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static CLIENTS: OnceLock<Mutex<HashMap<(String, bool), reqwest::Client>>> = OnceLock::new();
+    let clients = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (route.to_string(), follow_redirects);
+    if let Some(client) = clients
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&key)
+    {
+        return Ok(client.clone());
+    }
+
+    let redirect = if follow_redirects {
+        reqwest::redirect::Policy::limited(10)
+    } else {
+        reqwest::redirect::Policy::none()
+    };
+    let mut builder = reqwest::Client::builder().no_proxy().redirect(redirect);
+    if !route.eq_ignore_ascii_case("direct://") {
+        builder = builder.proxy(
+            reqwest::Proxy::all(route)
+                .map_err(|_| "proxy discovery returned an unsupported route".to_string())?,
+        );
+    }
+    let client = builder
+        .build()
+        .map_err(|error| format!("build routed HTTP client: {error}"))?;
+    let mut clients = clients.lock().unwrap_or_else(|error| error.into_inner());
+    if clients.len() >= 32 {
+        clients.clear();
+    }
+    clients.insert(key, client.clone());
+    Ok(client)
+}
+
 fn enterprise_transport_log(
     operation: &str,
     destination: &str,
@@ -954,20 +1024,35 @@ fn enterprise_transport_log(
 /// Windows PAC/WPAD routes. Discovery runs away from the async runtime. The
 /// URL exposed to WinHTTP contains only scheme, hostname, port and `/`.
 #[cfg(target_os = "windows")]
-pub(crate) async fn execute_enterprise_request(
+pub(crate) async fn execute_routed_request(
     _client: &reqwest::Client,
     request: reqwest::Request,
     operation: &str,
+    follow_redirects: bool,
 ) -> Result<reqwest::Response, String> {
     let destination = request.url().host_str().unwrap_or("unknown").to_string();
+    if matches!(request.url().host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+        || matches!(request.url().host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback())
+        || request.url().host_str() == Some("localhost")
+    {
+        let read_only = request.method() == reqwest::Method::GET;
+        return _client.execute(request).await.map_err(|error| {
+            let marker = if error.is_connect() || (read_only && error.is_request()) {
+                "alternate-safe"
+            } else {
+                "not-replayable"
+            };
+            format!("[{marker}] {}", http_error_detail(operation, error))
+        });
+    }
     let lookup_url = proxy_lookup_url(request.url())?;
-    // Enterprise clients use this existing 60s deadline unless the native
-    // policy watcher put its 30s deadline directly on the request. Discovery
-    // and all ordered route attempts share that one budget.
+    // Every routed call must put its profile deadline on the request. Reqwest
+    // does not expose a Client's builder defaults, so silently substituting a
+    // 60s timeout here would stretch startup/storage-policy budgets.
     let timeout = request
         .timeout()
         .copied()
-        .unwrap_or(Duration::from_secs(60));
+        .ok_or_else(|| format!("{operation}: routed request has no total deadline"))?;
     let deadline = tokio::time::Instant::now() + timeout;
     let environment_route = explicit_environment_route(&lookup_url)?;
     let discovery = tokio::task::spawn_blocking(move || match environment_route {
@@ -981,14 +1066,21 @@ pub(crate) async fn execute_enterprise_request(
         .map_err(|error| format!("{operation}: proxy discovery worker failed: {error}"))??;
 
     let read_only = request.method() == reqwest::Method::GET;
+    let replayable = request.try_clone().is_some();
+    let mut original = Some(request);
     let mut causes = Vec::new();
     let mut alternate_safe = true;
     for route in routes {
         let label = safe_route_label(&route)?;
-        let Some(mut attempt) = request.try_clone() else {
-            return Err(format!(
-                "{operation}: request body cannot be retried safely"
-            ));
+        let mut attempt = if replayable {
+            original
+                .as_ref()
+                .and_then(reqwest::Request::try_clone)
+                .expect("replayability checked before route attempts")
+        } else if let Some(request) = original.take() {
+            request
+        } else {
+            break;
         };
         let remaining = deadline
             .checked_duration_since(tokio::time::Instant::now())
@@ -996,17 +1088,8 @@ pub(crate) async fn execute_enterprise_request(
                 format!("{operation}: request deadline exhausted after proxy discovery")
             })?;
         *attempt.timeout_mut() = Some(remaining);
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none());
-        if !route.eq_ignore_ascii_case("direct://") {
-            let proxy = reqwest::Proxy::all(&route)
-                .map_err(|_| format!("{operation}: proxy route {label} is unsupported"))?;
-            builder = builder.proxy(proxy);
-        }
-        let client = builder
-            .build()
-            .map_err(|error| format!("{operation}: build route {label}: {error}"))?;
+        let client = routed_client(&route, follow_redirects)
+            .map_err(|error| format!("{operation}: route {label}: {error}"))?;
         match client.execute(attempt).await {
             Ok(response) => {
                 info!(
@@ -1021,16 +1104,12 @@ pub(crate) async fn execute_enterprise_request(
                 return Ok(response);
             }
             Err(error) => {
-                let retryable = error.is_connect() || (read_only && error.is_request());
-                let outcome = if error.is_timeout() {
-                    "timeout"
-                } else if error.is_connect() {
-                    "connect_failure"
-                } else if error.is_request() {
-                    "request_failure"
-                } else {
-                    "transport_failure"
-                };
+                // PAC failover is only safe before a connection was
+                // established. Read-only requests may still use the existing
+                // alternate-origin fallback, but are not replayed through a
+                // second proxy after an ambiguous send.
+                let retryable = error.is_connect() && replayable;
+                let outcome = transport_failure_outcome(&error);
                 let cause = http_error_detail(operation, error);
                 info!(
                     "{}",
@@ -1038,7 +1117,7 @@ pub(crate) async fn execute_enterprise_request(
                 );
                 causes.push(format!("route {label}: {cause}"));
                 if !retryable {
-                    alternate_safe = false;
+                    alternate_safe = read_only;
                     break;
                 }
             }
@@ -1052,20 +1131,40 @@ pub(crate) async fn execute_enterprise_request(
     Err(format!("[{marker}] {}", causes.join("; ")))
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) async fn execute_enterprise_request(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    operation: &str,
+) -> Result<reqwest::Response, String> {
+    execute_routed_request(client, request, operation, false).await
+}
+
 #[cfg(not(target_os = "windows"))]
 pub(crate) async fn execute_enterprise_request(
     client: &reqwest::Client,
     request: reqwest::Request,
     operation: &str,
 ) -> Result<reqwest::Response, String> {
+    let read_only = request.method() == reqwest::Method::GET;
     client.execute(request).await.map_err(|error| {
-        let marker = if error.is_connect() {
+        let marker = if error.is_connect() || (read_only && error.is_request()) {
             "alternate-safe"
         } else {
             "not-replayable"
         };
         format!("[{marker}] {}", http_error_detail(operation, error))
     })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) async fn execute_routed_request(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    operation: &str,
+    _follow_redirects: bool,
+) -> Result<reqwest::Response, String> {
+    execute_enterprise_request(client, request, operation).await
 }
 
 /// The two built-in origins serve the same Enterprise control plane. Match
@@ -1099,10 +1198,15 @@ pub(super) async fn send_with_enterprise_transport_fallback(
     alternate: Option<&str>,
     operation: &str,
 ) -> Result<reqwest::Response, String> {
-    let request = request
+    let mut request = request
         .build()
         .map_err(|error| http_error_detail(operation, error))?;
-    let read_only = request.method() == reqwest::Method::GET;
+    // This transport's ordinary sync/support profile is 60 seconds. More
+    // constrained callers put their own total budget on the RequestBuilder;
+    // keep it intact so PAC discovery and all route attempts share it.
+    if request.timeout().is_none() {
+        *request.timeout_mut() = Some(Duration::from_secs(60));
+    }
     let fallback = alternate.and_then(|endpoint| {
         let mut fallback = request.try_clone()?;
         *fallback.url_mut() = reqwest::Url::parse(endpoint).ok()?;
@@ -1116,7 +1220,7 @@ pub(super) async fn send_with_enterprise_transport_fallback(
             // The route executor already refuses PAC failover after an HTTP
             // response or a non-connect POST failure. Alternate built-in
             // origins therefore inherit the same replay boundary.
-            let fallback = fallback.filter(|_| read_only || cause.starts_with("[alternate-safe]"));
+            let fallback = fallback.filter(|_| cause.starts_with("[alternate-safe]"));
             let Some(fallback) = fallback else {
                 return Err(cause);
             };
@@ -1207,6 +1311,7 @@ mod upload_transport_tests {
                 "{}/policy?license=request-secret",
                 destination.uri()
             ))
+            .timeout(Duration::from_secs(10))
             .build()
             .unwrap();
         let response = execute_enterprise_request(&client, request, "PAC acceptance")
@@ -1278,6 +1383,7 @@ mod upload_transport_tests {
         let client = enterprise_http_client_with_timeout(Duration::from_secs(15));
         let request = client
             .get(format!("{}/policy", destination.uri()))
+            .timeout(Duration::from_secs(15))
             .build()
             .unwrap();
         let response = execute_enterprise_request(&client, request, "WPAD acceptance")
@@ -3061,13 +3167,22 @@ async fn submit_device_logs(
     let identifier = enterprise_log_identifier(&cfg.device_id);
 
     // 1. signed upload URL
-    let signed: serde_json::Value = match http
-        .post(format!("{base}/api/logs"))
-        .json(&serde_json::json!({ "identifier": identifier, "type": "machine" }))
-        .send()
+    let signed: serde_json::Value = match crate::outbound_http::send_no_redirect(
+        http,
+        http.post(format!("{base}/api/logs"))
+            .json(&serde_json::json!({ "identifier": identifier, "type": "machine" })),
+        "request managed support upload",
+        Duration::from_secs(60),
+    )
         .await
-        .and_then(|r| r.error_for_status())
     {
+        Ok(r) if !r.status().is_success() => {
+            warn!(
+                "enterprise sync: device-log url request failed: HTTP {}",
+                r.status()
+            );
+            return None;
+        }
         Ok(r) => match r.json().await {
             Ok(v) => v,
             Err(e) => {
@@ -3101,22 +3216,35 @@ async fn submit_device_logs(
             return None;
         }
     };
-    if let Err(e) = http
-        .put(&signed_url)
+    match crate::outbound_http::send_no_redirect(
+        http,
+        http.put(&signed_url)
         .header("Content-Type", "text/plain")
-        .body(body)
-        .send()
+            .body(body),
+        "upload managed support bundle",
+        Duration::from_secs(60),
+    )
         .await
-        .and_then(|r| r.error_for_status())
     {
-        warn!("enterprise sync: device-log upload failed: {e}");
+        Ok(response) if response.status().is_success() => {}
+        Ok(response) => {
+            warn!(
+                "enterprise sync: device-log upload failed: HTTP {}",
+                response.status()
+            );
+            return None;
+        }
+        Err(error) => {
+            warn!("enterprise sync: device-log upload failed: {error}");
         return None;
+    }
     }
 
     // 3. confirm (this is what files it for support)
     let metadata = crate::diagnostic_logs::device_metadata();
-    if let Err(e) = http
-        .post(format!("{base}/api/logs/confirm"))
+    match crate::outbound_http::send_no_redirect(
+        http,
+        http.post(format!("{base}/api/logs/confirm"))
         .json(&serde_json::json!({
             "path": path,
             "identifier": identifier,
@@ -3125,13 +3253,24 @@ async fn submit_device_logs(
             "os_version": metadata.os_version,
             "app_version": metadata.app_version,
             "feedback_text": feedback,
-        }))
-        .send()
+            })),
+        "confirm managed support bundle",
+        Duration::from_secs(60),
+    )
         .await
-        .and_then(|r| r.error_for_status())
     {
-        warn!("enterprise sync: device-log confirm failed: {e}");
+        Ok(response) if response.status().is_success() => {}
+        Ok(response) => {
+            warn!(
+                "enterprise sync: device-log confirm failed: HTTP {}",
+                response.status()
+            );
+            return None;
+        }
+        Err(error) => {
+            warn!("enterprise sync: device-log confirm failed: {error}");
         return None;
+    }
     }
     Some(path)
 }
@@ -7603,7 +7742,10 @@ pub(crate) mod tests {
 
         assert_eq!(
             local.last_frames_since.lock().unwrap().as_deref(),
-            Some(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true).as_str())
+            Some(
+                at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                    .as_str()
+            )
         );
     }
 
