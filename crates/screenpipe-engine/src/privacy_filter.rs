@@ -95,7 +95,7 @@ struct FilterResponse {
 pub struct PrivacyFilter {
     enclave: String,
     repo: String,
-    /// Optional in-process redactor (`v52_multilingual_sensitive_int8_onnx` /
+    /// Optional in-process redactor (`v53_multilingual_sensitive_int8_onnx` /
     /// regex+AI `Pipeline`) registered when `pii_backend == "local"`. Keeps
     /// `/search?filter_pii=true` and `privacy_filter: true` pipes 100% local
     /// and immune to sleep/wake network drops.

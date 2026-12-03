@@ -2390,7 +2390,7 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
     if !config.async_image_pii_redaction {
         info!(
             "image-PII worker skipped at startup — async_image_pii_redaction=false. \
-             rfdetr_v112c + pii_role_fusion_v4 (~37 MiB) will NOT be downloaded or loaded. \
+             rfdetr_v114b + pii_role_fusion_v4 (~37 MiB) will NOT be downloaded or loaded. \
              Toggle via Settings → Privacy → AI PII removal."
         );
     }
@@ -2471,7 +2471,7 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
                     tracing::warn!(
                         "image-PII redaction enabled but couldn't load model; skipping: {e}. \
                          check network reachability or pre-stage \
-                         rfdetr_v112c.onnx (+ optional pii_role_fusion_v4.onnx) at ~/.screenpipe/models/."
+                         rfdetr_v114b.onnx (+ optional pii_role_fusion_v4.onnx) at ~/.screenpipe/models/."
                     );
                 }
             }
