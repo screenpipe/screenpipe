@@ -7,6 +7,7 @@ import {
 	POSTHOG_DEVICE_ID_KEY,
 	cacheAnalyticsId,
 	readCachedAnalyticsId,
+	getPostHogDesktopConfig,
 } from "@/lib/analytics-id";
 
 // Self-contained localStorage so the test is deterministic regardless of whether
@@ -82,5 +83,36 @@ describe("analytics-id cache (posthog bootstrap id)", () => {
 		installStorage(throwing);
 		expect(() => cacheAnalyticsId("x")).not.toThrow();
 		expect(readCachedAnalyticsId()).toBeUndefined();
+	});
+
+	it("configures PostHog to disable DOM autocapture and mask all text and attributes", () => {
+		const configWithoutId = getPostHogDesktopConfig();
+		expect(configWithoutId.autocapture).toBe(false);
+		expect(configWithoutId.capture_exceptions).toBe(false);
+		expect(configWithoutId.rageclick).toBe(false);
+		expect(configWithoutId.capture_dead_clicks).toBe(false);
+		expect(configWithoutId.capture_heatmaps).toBe(false);
+		expect(configWithoutId.enable_heatmaps).toBe(false);
+		expect(configWithoutId.capture_performance).toBe(false);
+		expect(configWithoutId.disable_session_recording).toBe(true);
+		expect(configWithoutId.enable_recording_console_log).toBe(false);
+		expect(configWithoutId.disable_external_dependency_loading).toBe(true);
+		expect(configWithoutId.mask_all_text).toBe(true);
+		expect(configWithoutId.mask_all_element_attributes).toBe(true);
+		expect(configWithoutId.capture_pageview).toBe(false);
+		expect(configWithoutId.capture_pageleave).toBe(false);
+		expect(configWithoutId.person_profiles).toBe("identified_only");
+		expect(configWithoutId.bootstrap).toBeUndefined();
+
+		const configWithId = getPostHogDesktopConfig("machine-id-xyz");
+		expect(configWithId.autocapture).toBe(false);
+		expect(configWithId.capture_exceptions).toBe(false);
+		expect(configWithId.disable_session_recording).toBe(true);
+		expect(configWithId.mask_all_text).toBe(true);
+		expect(configWithId.mask_all_element_attributes).toBe(true);
+		expect(configWithId.bootstrap).toEqual({
+			distinctID: "machine-id-xyz",
+			isIdentifiedID: false,
+		});
 	});
 });
