@@ -204,11 +204,7 @@ export function DiskUsageSection() {
         </Card>
       </div>
 
-      <RetentionSettings
-        availableBytes={diskUsage?.available_space_bytes}
-        databaseBytes={diskUsage?.other?.database_size_bytes}
-        onStorageChanged={refetch}
-      />
+      <RetentionSettings onStorageChanged={refetch} />
 
       {/* Media Breakdown */}
       <Card className={cn("border-border bg-card", isLoading && "opacity-75")}>
