@@ -3332,7 +3332,7 @@ async fn submit_device_logs(
         "request managed support upload",
         Duration::from_secs(60),
     )
-        .await
+    .await
     {
         Ok(r) if !r.status().is_success() => {
             warn!(
@@ -3377,12 +3377,12 @@ async fn submit_device_logs(
     match crate::outbound_http::send_no_redirect(
         http,
         http.put(&signed_url)
-        .header("Content-Type", "text/plain")
+            .header("Content-Type", "text/plain")
             .body(body),
         "upload managed support bundle",
         Duration::from_secs(60),
     )
-        .await
+    .await
     {
         Ok(response) if response.status().is_success() => {}
         Ok(response) => {
@@ -3394,8 +3394,8 @@ async fn submit_device_logs(
         }
         Err(error) => {
             warn!("enterprise sync: device-log upload failed: {error}");
-        return None;
-    }
+            return None;
+        }
     }
 
     // 3. confirm (this is what files it for support)
@@ -3403,7 +3403,7 @@ async fn submit_device_logs(
     match crate::outbound_http::send_no_redirect(
         http,
         http.post(format!("{base}/api/logs/confirm"))
-        .json(&serde_json::json!({
+            .json(&serde_json::json!({
             "path": path,
             "identifier": identifier,
             "type": "machine",
@@ -3415,7 +3415,7 @@ async fn submit_device_logs(
         "confirm managed support bundle",
         Duration::from_secs(60),
     )
-        .await
+    .await
     {
         Ok(response) if response.status().is_success() => {}
         Ok(response) => {
@@ -3427,8 +3427,8 @@ async fn submit_device_logs(
         }
         Err(error) => {
             warn!("enterprise sync: device-log confirm failed: {error}");
-        return None;
-    }
+            return None;
+        }
     }
     Some(path)
 }
@@ -4597,17 +4597,19 @@ pub(crate) mod tests {
         wiremock::Mock::given(wiremock::matchers::method("GET"))
             .and(wiremock::matchers::path("/api/enterprise/log-requests"))
             .and(wiremock::matchers::header("x-device-id", "dev-1"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({ "requested": true, "requested_at": "2026-12-03T12:00:00Z" })),
-            )
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "requested": true, "requested_at": "2026-12-03T12:00:00Z" }),
+            ))
             .expect(1)
             .mount(&server)
             .await;
 
         // The log worker recovers without running recording sync or changing keys.
         assert!(fulfill_log_requests(&mut cfg, &http, None).await.is_none());
-        assert!(matches!(cfg.upload_mode, EnterpriseUploadMode::HostedIngest));
+        assert!(matches!(
+            cfg.upload_mode,
+            EnterpriseUploadMode::HostedIngest
+        ));
     }
 
     #[tokio::test]

@@ -1749,7 +1749,13 @@ mod imp {
                         error,
                     ))
                 })?;
-                ee_sync::execute_enterprise_request(http.client, request, "alternate policy request").await.map_err(|alternate_cause| {
+                ee_sync::execute_enterprise_request(
+                    http.client,
+                    request,
+                    "alternate policy request",
+                )
+                .await
+                .map_err(|alternate_cause| {
                     NativePolicyFetchError::Unavailable(format!("{cause}; {alternate_cause}"))
                 })
             }
@@ -1917,8 +1923,8 @@ mod imp {
             Err(error) => {
                 // Do not replay enrollment after an ambiguous POST outcome.
                 // A connection error occurs before the heartbeat reached the server.
-                let alternate = alternate_authorization_endpoint(heartbeat_url)
-                    .filter(|_| error.is_connect());
+                let alternate =
+                    alternate_authorization_endpoint(heartbeat_url).filter(|_| error.is_connect());
                 let cause = ee_sync::http_error_detail("heartbeat request", error);
                 let Some(alternate) = alternate else {
                     return Err(NativePolicyFetchError::Unavailable(cause));
@@ -4959,14 +4965,21 @@ mod imp {
                 logs.path().join("screenpipe-app.2026-12-01.1.log"),
             )
             .unwrap();
-            std::fs::write(logs.path().join("screenpipe-app.log"), "INFO app restarted\n").unwrap();
+            std::fs::write(
+                logs.path().join("screenpipe-app.log"),
+                "INFO app restarted\n",
+            )
+            .unwrap();
             let report = crate::diagnostic_logs::collect_redacted_from_dirs_at_root(
                 &[logs.path().into()],
                 logs.path().into(),
             )
             .await
             .unwrap();
-            assert!(report.contains("trying alternate policy endpoint"), "{report}");
+            assert!(
+                report.contains("trying alternate policy endpoint"),
+                "{report}"
+            );
             assert!(report.contains("tcp connect error"), "{report}");
             assert!(report.contains("os error"), "{report}");
             assert!(!report.contains("private-fixture-license"));
