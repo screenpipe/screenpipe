@@ -27,7 +27,6 @@ import {
   Clock,
   Film,
   FileText,
-  Minimize2,
 } from "lucide-react";
 import {
   AlertDialog,
@@ -40,8 +39,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { localFetch } from "@/lib/api";
-import { cn } from "@/lib/utils";
-import { commands, type StorageMigrationStatus } from "@/lib/utils/tauri";
+import { commands } from "@/lib/utils/tauri";
 import { useGT } from "gt-react";
 import { msg, useMessages } from "gt-react";
 import { localizeDefinitions } from "@/lib/i18n/definitions";
@@ -74,12 +72,7 @@ const RECENT_DELETE_OPTIONS = [
   { minutes: 60, label: msg("Last hour", {}) },
 ];
 
-const COMPACT_FREE_SPACE_MULTIPLIER = 2;
-const COMPACT_FREE_SPACE_HEADROOM = 512 * 1024 * 1024;
-
 interface RetentionSettingsProps {
-  availableBytes?: number;
-  databaseBytes?: number;
   onStorageChanged?: () => void;
 }
 
@@ -93,8 +86,6 @@ function formatBytes(bytes: number): string {
 }
 
 export function RetentionSettings({
-  availableBytes,
-  databaseBytes,
   onStorageChanged,
 }: RetentionSettingsProps) {
   const uiLocale = useUiLocale();
@@ -112,10 +103,6 @@ export function RetentionSettings({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [pendingRecent, setPendingRecent] = useState<number | null>(null);
   const [deletingRecent, setDeletingRecent] = useState(false);
-  const [storageStatus, setStorageStatus] = useState<StorageMigrationStatus | null>(null);
-  const [storageError, setStorageError] = useState<string | null>(null);
-  const [pendingCompact, setPendingCompact] = useState<StorageMigrationStatus | null>(null);
-  const [compacting, setCompacting] = useState(false);
   const [lowDiskThreshold, setLowDiskThreshold] = useState<string>(
     "the safety reserve",
   );
@@ -125,16 +112,6 @@ export function RetentionSettings({
   const mode: RetentionMode =
     (settings.localRetentionMode as RetentionMode | undefined) ?? "media";
   const effective: EffectiveMode = enabled ? mode : "off";
-  const compactRequiredBytes =
-    storageStatus && !storageStatus.generation && databaseBytes && databaseBytes > 0
-      ? databaseBytes * COMPACT_FREE_SPACE_MULTIPLIER +
-        COMPACT_FREE_SPACE_HEADROOM
-      : null;
-  const compactHasEnoughSpace =
-    compactRequiredBytes === null ||
-    availableBytes === undefined ||
-    availableBytes >= compactRequiredBytes;
-
   const fetchStatus = useCallback(async () => {
     try {
       const res = await localFetch("/retention/status");
@@ -150,20 +127,6 @@ export function RetentionSettings({
     fetchStatus();
   }, [fetchStatus]);
   useInterval(fetchStatus, 10000);
-
-  const fetchStorageStatus = useCallback(async () => {
-    try {
-      const result = await commands.getStorageMigrationStatus();
-      if (result.status === "error") throw new Error(String(result.error));
-      setStorageStatus(result.data);
-      setStorageError(null);
-    } catch (error) {
-      setStorageStatus(null);
-      setStorageError(String(error));
-    }
-  }, []);
-  useEffect(() => { void fetchStorageStatus(); }, [fetchStorageStatus, settings.dataDir]);
-  useInterval(fetchStorageStatus, 10000);
 
   useEffect(() => {
     let cancelled = false;
@@ -336,57 +299,6 @@ export function RetentionSettings({
       });
     } finally {
       setDeletingRecent(false);
-    }
-  };
-
-  const confirmCompact = async () => {
-    if (!pendingCompact) return;
-    const target = pendingCompact;
-    setPendingCompact(null);
-    setCompacting(true);
-    try {
-      const current = await commands.getStorageMigrationStatus();
-      if (current.status === "error") throw new Error(String(current.error));
-      if (current.data.root !== target.root || current.data.generation !== target.generation) {
-        throw new Error(ui("Storage changed. Review storage and confirm compaction again."));
-      }
-      if (current.data.busy || current.data.pending || current.data.blocked_reason) {
-        throw new Error(current.data.blocked_reason || ui("Storage is busy. Wait for it to finish before compacting."));
-      }
-      if (target.generation) {
-        const result = await commands.compactStorage(target.root, target.generation);
-        if (result.status === "error") throw new Error(String(result.error));
-        toast({
-          title: ui("Database compacted"),
-          description: ui("Your history is ready. Your recording preference has been restored."),
-        });
-        onStorageChanged?.();
-        return;
-      }
-      const res = await localFetch("/data/compact", { method: "POST" });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || `request failed (${res.status})`);
-      }
-      const r = await res.json();
-      const reclaimed = r.bytes_reclaimed || 0;
-      toast({
-        title: ui("Database compacted"),
-        description:
-          reclaimed > 0
-            ? ui("Reclaimed {value1} of disk space.", { value1: formatBytes(reclaimed) })
-            : ui("Already compact — nothing to reclaim right now."),
-      });
-      onStorageChanged?.();
-    } catch (e: any) {
-      toast({
-        title: ui("Failed to compact database"),
-        description: e.message,
-        variant: "destructive",
-      });
-    } finally {
-      setCompacting(false);
-      void fetchStorageStatus();
     }
   };
 
@@ -605,81 +517,8 @@ export function RetentionSettings({
               )}
             </div>
           )}
-
-          {/* Compressed storage needs native offline maintenance; legacy SQLite
-              keeps its existing online VACUUM and scratch-space preflight. */}
-          <div className="flex flex-wrap items-center gap-3 pl-6 border-t border-border pt-3">
-            <div className="flex-1 min-w-[180px]">
-              <p className="text-sm font-medium">Reclaim disk space</p>
-              <p className="text-xs text-muted-foreground">
-                Rebuild the database file so freed space goes back to your
-                drive. Cleanup keeps the database from growing; compacting is
-                what actually shrinks the file.
-              </p>
-              {storageError && <p className="text-xs text-destructive" role="alert">{storageError}</p>}
-              {storageStatus?.blocked_reason && <p className="text-xs text-muted-foreground">{storageStatus.blocked_reason}</p>}
-              {storageStatus?.pending && <p className="text-xs text-muted-foreground">Finish storage migration before compacting.</p>}
-              {compactRequiredBytes !== null &&
-                availableBytes !== undefined && (
-                  <p
-                    className={cn(
-                      "text-xs",
-                      compactHasEnoughSpace
-                        ? "text-muted-foreground"
-                        : "text-destructive",
-                    )}
-                  >
-                    Needs about {formatBytes(compactRequiredBytes)} free while
-                    it runs; you have {formatBytes(availableBytes)}.
-                  </p>
-                )}
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 text-xs"
-              onClick={() => setPendingCompact(storageStatus)}
-              disabled={compacting || !storageStatus || storageStatus.busy || storageStatus.pending || Boolean(storageStatus.blocked_reason) || !compactHasEnoughSpace}
-            >
-              {compacting ? (
-                <Loader2 className="h-3 w-3 mr-1.5 animate-spin" />
-              ) : (
-                <Minimize2 className="h-3 w-3 mr-1.5" />
-              )}
-              Compact database
-            </Button>
-          </div>
         </div>
       </div>
-
-      {/* Compact confirmation */}
-      <AlertDialog
-        open={pendingCompact !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingCompact(null);
-        }}
-      >
-        <AlertDialogContent data-testid="retention-compact-dialog">
-          <AlertDialogHeader>
-            <AlertDialogTitle>Compact the database?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Screenpipe will reclaim unused database space while keeping your
-              history. Recording and history access pause until it finishes,
-              then your recording preference is restored. Keep Screenpipe open.
-              {pendingCompact?.generation && ui(" Available space is checked against the work needed before compaction starts.")}
-              {compactRequiredBytes !== null && availableBytes !== undefined
-                ? ui(" needs about {value1} free; you have {value2}.", { value1: formatBytes(compactRequiredBytes), value2: formatBytes(availableBytes) })
-                : ui(" larger databases take longer.")}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={confirmCompact}>
-              Compact now
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
 
       {/* Recent-delete confirmation */}
       <AlertDialog

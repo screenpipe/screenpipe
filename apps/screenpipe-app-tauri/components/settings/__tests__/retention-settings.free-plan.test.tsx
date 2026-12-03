@@ -30,7 +30,7 @@ vi.mock("@/components/ui/use-toast", () => ({
 }));
 vi.mock("@/lib/api", () => ({ localFetch: mocks.localFetch }));
 vi.mock("@/lib/utils/tauri", () => ({
-  commands: { getLowDiskGuardConfig: mocks.getLowDiskGuardConfig, getStorageMigrationStatus: vi.fn(() => new Promise(() => {})) },
+  commands: { getLowDiskGuardConfig: mocks.getLowDiskGuardConfig },
 }));
 vi.mock("../setting-previews", () => ({
   RetentionModePreview: () => null,
@@ -126,6 +126,16 @@ describe("RetentionSettings account-plan independence", () => {
       screen.getByText(/currently: keeping everything forever/i),
     ).toBeInTheDocument();
     expect(screen.getByTestId("retention-mode-off")).toBeEnabled();
+  });
+
+  it("offers retention cleanup without a manual database compaction action", () => {
+    mocks.settings.localRetentionEnabled = true;
+
+    render(<RetentionSettings />);
+
+    expect(screen.getByRole("button", { name: "Clean up now" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Last 15 min" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Compact database" })).not.toBeInTheDocument();
   });
 
   it("renders the low-disk threshold supplied by the native engine", async () => {
