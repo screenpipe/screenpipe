@@ -2839,22 +2839,10 @@ async fn fulfill_log_requests(
     http: &reqwest::Client,
     already_handled: Option<&str>,
 ) -> Option<String> {
-    // This worker owns a separate config from the recording sync loop. Resolve
-    // its policy before polling: the startup clone is Blocked, and later policy
-    // changes must also reach this worker while recording is unavailable.
-    if let Err(error) = cfg.resolve_support_mode().await {
-        debug!("log-requests: policy resolution failed: {error}");
-        return None;
-    }
-
-    // Only strict write-only storage disables remote support logs.
-    // Existing readable customer-storage orgs deliberately grant Screenpipe
-    // read access so cloud pipes and support workflows continue to work.
-    if matches!(
-        cfg.upload_mode,
-        EnterpriseUploadMode::DirectWriteOnly(_) | EnterpriseUploadMode::Blocked(_)
-    ) {
-        debug!("log-requests: disabled for write-only or unresolved mode");
+    // Local MDM restrictions apply even to a policy-aware server. The v1
+    // endpoint authenticates this device and checks hosted diagnostic access
+    // both when issuing the request and when accepting its bundle.
+    if !EnterpriseUploadMode::local_support_allowed(&cfg.ingest_url) {
         return None;
     }
 
@@ -2870,12 +2858,12 @@ async fn fulfill_log_requests(
     {
         Ok(r) => r,
         Err(e) => {
-            debug!("log-requests: poll failed: {e}");
+            warn!("log-requests: poll failed: {}", e.without_url());
             return None;
         }
     };
     if !resp.status().is_success() {
-        debug!("log-requests: GET {} -> {}", url, resp.status());
+        warn!("log-requests: poll returned HTTP {}", resp.status());
         return None;
     }
     let pending: LogRequestsResponse = match resp.json().await {
@@ -2921,6 +2909,24 @@ async fn fulfill_log_requests(
     };
     if already_handled == Some(requested_at.as_str()) {
         return None; // already serviced this request this session
+    }
+
+    // Legacy servers upload via the generic support endpoint. They still need
+    // a successful, fresh storage-policy check before reading any log files.
+    if let Err(error) = cfg.resolve_support_mode().await {
+        debug!("log-requests: policy resolution failed: {error}");
+        return None;
+    }
+
+    // Only strict write-only storage disables remote support logs.
+    // Existing readable customer-storage orgs deliberately grant Screenpipe
+    // read access so cloud pipes and support workflows continue to work.
+    if matches!(
+        cfg.upload_mode,
+        EnterpriseUploadMode::DirectWriteOnly(_) | EnterpriseUploadMode::Blocked(_)
+    ) {
+        debug!("log-requests: disabled for write-only or unresolved mode");
+        return None;
     }
 
     info!("enterprise sync: admin requested device logs — collecting + uploading");
@@ -3567,17 +3573,25 @@ pub(crate) mod tests {
             .mount(&server)
             .await;
         wiremock::Mock::given(wiremock::matchers::path("/api/enterprise/log-requests"))
-            .respond_with(wiremock::ResponseTemplate::new(200))
-            .expect(0)
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"requested": true, "requested_at": "2026-12-03T12:00:00Z"}),
+            ))
+            .expect(1)
             .mount(&server)
             .await;
         let dir = TempDir::new().unwrap();
-        // A previously readable worker must stop polling when policy changes.
+        // A previously readable worker must stop collecting when policy changes.
         let mut cfg = test_cfg(&dir, format!("{}/api/enterprise/ingest", server.uri()));
 
         let handled = fulfill_log_requests(&mut cfg, &enterprise_http_client(), None).await;
 
         assert!(handled.is_none());
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
         assert!(matches!(
             cfg.upload_mode,
             EnterpriseUploadMode::DirectWriteOnly(_)
@@ -3597,7 +3611,7 @@ pub(crate) mod tests {
                 wiremock::ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({ "desired_mode": "direct_upload_readable" })),
             )
-            .expect(1)
+            .expect(0)
             .mount(&server)
             .await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
@@ -3757,26 +3771,24 @@ pub(crate) mod tests {
 
         for status in [503, 200] {
             server.reset().await;
-            for (path, body) in [
-                (
-                    "/api/enterprise/storage-binding/mode",
-                    serde_json::json!({ "desired_mode": "hosted_ingest" }),
-                ),
-                (
-                    "/api/enterprise/log-requests",
+            wiremock::Mock::given(wiremock::matchers::path(
+                "/api/enterprise/storage-binding/mode",
+            ))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .expect(0)
+            .mount(&server)
+            .await;
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path("/api/enterprise/log-requests"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
                     serde_json::json!({
                         "requested": true, "requested_at": requested_at, "upload_version": 1,
                         "license_id": "workspace-1", "device_id": "canonical-dev-1"
                     }),
-                ),
-            ] {
-                wiremock::Mock::given(wiremock::matchers::method("GET"))
-                    .and(wiremock::matchers::path(path))
-                    .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
-                    .expect(1)
-                    .mount(&server)
-                    .await;
-            }
+                ))
+                .expect(1)
+                .mount(&server)
+                .await;
             wiremock::Mock::given(wiremock::matchers::method("PUT"))
                 .and(wiremock::matchers::path("/api/enterprise/log-requests"))
                 .and(wiremock::matchers::header("x-log-requested-at", requested_at))
@@ -3818,6 +3830,32 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn local_write_only_policy_prevents_support_poll_and_collection() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _mode_env = UploadModeEnvGuard::clear();
+        let server = wiremock::MockServer::start().await;
+        let dir = TempDir::new().unwrap();
+        let mut cfg = test_cfg(&dir, format!("{}/api/enterprise/ingest", server.uri()));
+        for mode in [
+            "direct_upload_write_only",
+            "direct_upload_encrypted",
+            "invalid",
+        ] {
+            std::env::set_var("SCREENPIPE_ENTERPRISE_UPLOAD_MODE", mode);
+            assert!(
+                fulfill_log_requests(&mut cfg, &enterprise_http_client(), None)
+                    .await
+                    .is_none()
+            );
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert!(!dir
+            .path()
+            .join("enterprise_support_log_pending.json")
+            .exists());
+    }
+
+    #[tokio::test]
     async fn log_requests_revoke_stale_readable_policy_and_recover_after_lookup_failure() {
         let _env_lock = ENV_LOCK.lock().unwrap();
         let _mode_env = UploadModeEnvGuard::clear();
@@ -3836,8 +3874,10 @@ pub(crate) mod tests {
             .mount(&server)
             .await;
         wiremock::Mock::given(wiremock::matchers::path("/api/enterprise/log-requests"))
-            .respond_with(wiremock::ResponseTemplate::new(200))
-            .expect(0)
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"requested": true, "requested_at": "2026-12-03T12:00:00Z"}),
+            ))
+            .expect(1)
             .mount(&server)
             .await;
 
@@ -3863,7 +3903,7 @@ pub(crate) mod tests {
             .and(wiremock::matchers::header("x-device-id", "dev-1"))
             .respond_with(
                 wiremock::ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({ "requested": false })),
+                    .set_body_json(serde_json::json!({ "requested": true, "requested_at": "2026-12-03T12:00:00Z" })),
             )
             .expect(1)
             .mount(&server)
@@ -3871,10 +3911,7 @@ pub(crate) mod tests {
 
         // The log worker recovers without running recording sync or changing keys.
         assert!(fulfill_log_requests(&mut cfg, &http, None).await.is_none());
-        assert!(matches!(
-            cfg.upload_mode,
-            EnterpriseUploadMode::HostedIngest
-        ));
+        assert!(matches!(cfg.upload_mode, EnterpriseUploadMode::HostedIngest));
     }
 
     #[tokio::test]
