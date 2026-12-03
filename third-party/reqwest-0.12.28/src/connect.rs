@@ -34,6 +34,10 @@ use crate::error::{cast_to_internal_error, BoxError};
 use crate::proxy::{Intercepted, Matcher as ProxyMatcher};
 use sealed::{Conn, Unnameable};
 
+#[cfg(windows)]
+#[path = "../../windows_proxy_failover.rs"]
+mod windows_proxy_failover;
+
 pub(crate) type HttpConnector = hyper_util::client::legacy::connect::HttpConnector<DynResolver>;
 
 #[derive(Clone)]
@@ -809,6 +813,8 @@ impl ConnectorService {
                     let tls_connector = tokio_native_tls::TlsConnector::from(tls.clone());
                     let inner =
                         hyper_tls::HttpsConnector::from((http.clone(), tls_connector.clone()));
+                    #[cfg(windows)]
+                    let inner = windows_proxy_failover::ClassifyProxyConnect(inner);
                     // TODO: we could cache constructing this
                     let mut tunnel =
                         hyper_util::client::legacy::connect::proxy::Tunnel::new(proxy_dst, inner);
@@ -854,6 +860,8 @@ impl ConnectorService {
                     log::trace!("tunneling HTTPS over proxy");
                     let http = http.clone();
                     let inner = hyper_rustls::HttpsConnector::from((http, tls_proxy.clone()));
+                    #[cfg(windows)]
+                    let inner = windows_proxy_failover::ClassifyProxyConnect(inner);
                     // TODO: we could cache constructing this
                     let mut tunnel =
                         hyper_util::client::legacy::connect::proxy::Tunnel::new(proxy_dst, inner);
@@ -891,7 +899,11 @@ impl ConnectorService {
             Inner::Http(_) => (),
         }
 
-        self.connect_with_maybe_proxy(proxy_dst, true).await
+        let result = self.connect_with_maybe_proxy(proxy_dst, true).await;
+        #[cfg(windows)]
+        return result.map_err(windows_proxy_failover::classify_proxy_connect_error);
+        #[cfg(not(windows))]
+        result
     }
 
     #[cfg(any(unix, target_os = "windows"))]
@@ -951,6 +963,7 @@ impl Service<Uri> for ConnectorService {
                         // is sent. This is connection failover, never a replay.
                         let mut last_error = "Windows returned no proxy routes".into();
                         for route in routes {
+                            let is_proxy_route = route.is_some();
                             let attempt = match route {
                                 Some(proxy) => {
                                     connector
@@ -967,7 +980,15 @@ impl Service<Uri> for ConnectorService {
                             };
                             match attempt {
                                 Ok(connection) => return Ok(connection),
-                                Err(error) => last_error = error,
+                                Err(error)
+                                    if is_proxy_route
+                                        && windows_proxy_failover::is_proven_proxy_unreachable(
+                                            error.as_ref(),
+                                        ) =>
+                                {
+                                    last_error = error
+                                }
+                                Err(error) => return Err(error),
                             }
                         }
                         return Err(last_error);

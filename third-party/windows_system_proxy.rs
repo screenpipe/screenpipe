@@ -152,7 +152,7 @@ mod tests {
     fn serve_once(request_line: &'static str, content_type: &'static str, body: String) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        thread::spawn(move || {
+        thread::spawn(move || loop {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -160,18 +160,87 @@ mod tests {
             let mut reader = BufReader::new(&mut stream);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            assert_eq!(line.trim_end(), request_line);
+            let received = line.trim_end();
+            let is_expected = received == request_line;
+            assert!(is_expected || received == "HEAD / HTTP/1.1", "{received}");
             while line != "\r\n" {
                 line.clear();
                 assert_ne!(reader.read_line(&mut line).unwrap(), 0);
             }
+            let response_body = if is_expected { body.as_str() } else { "" };
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len(),
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len(),
             )
             .unwrap();
+            if is_expected {
+                break;
+            }
+        });
+        address.to_string()
+    }
+
+    fn serve_pac(body: String) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let is_get = line.trim_end() == "GET /proxy.pac HTTP/1.1";
+            assert!(is_get || line.trim_end() == "HEAD /proxy.pac HTTP/1.1");
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            }
+            let response_body = if is_get { body.as_str() } else { "" };
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                response_body.len(),
+            )
+            .unwrap();
+            if is_get {
+                break;
+            }
+        });
+        address.to_string()
+    }
+
+    fn serve_connect_denial(status: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || loop {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let request = line.trim_end().to_owned();
+            while line != "\r\n" {
+                line.clear();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            }
+            if request == "HEAD / HTTP/1.1" {
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+                continue;
+            }
+            assert_eq!(request, "CONNECT denied-fixture.invalid:443 HTTP/1.1");
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            break;
         });
         address.to_string()
     }
@@ -193,16 +262,12 @@ mod tests {
             "text/plain",
             "via PAC".into(),
         );
-        let pac = serve_once(
-            "GET /proxy.pac HTTP/1.1",
-            "application/x-ns-proxy-autoconfig",
-            format!(
-                "function FindProxyForURL(url, host) {{
+        let pac = serve_pac(format!(
+            "function FindProxyForURL(url, host) {{
                     if (url !== 'http://pac-fixture.invalid/') return 'DIRECT';
                     return 'PROXY {failed_route}; PROXY {proxy}';
                 }}"
-            ),
-        );
+        ));
         let _reset = ResetPac;
         proxyres::config::set_auto_config_url_override(Some(&format!("http://{pac}/proxy.pac")));
         let body = crate::Client::new()
@@ -215,5 +280,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(body, "via PAC");
+    }
+
+    #[tokio::test]
+    async fn connect_denial_never_advances_to_direct() {
+        struct ResetPac;
+        impl Drop for ResetPac {
+            fn drop(&mut self) {
+                proxyres::config::set_auto_config_url_override(None);
+            }
+        }
+
+        for status in ["403 Forbidden", "407 Proxy Authentication Required"] {
+            let direct = TcpListener::bind("127.0.0.1:0").unwrap();
+            direct.set_nonblocking(true).unwrap();
+
+            // Positive control: the direct destination is reachable and receipts work.
+            let control = std::net::TcpStream::connect(direct.local_addr().unwrap()).unwrap();
+            let _receipt = direct.accept().unwrap();
+            drop(control);
+
+            let proxy = serve_connect_denial(status);
+            let pac = serve_pac(format!(
+                "function FindProxyForURL(url, host) {{
+                    if (url !== 'https://denied-fixture.invalid/') return 'DIRECT';
+                    return 'PROXY {proxy}; DIRECT';
+                }}"
+            ));
+            let _reset = ResetPac;
+            proxyres::config::set_auto_config_url_override(Some(&format!(
+                "http://{pac}/proxy.pac"
+            )));
+
+            let error = crate::Client::builder()
+                .resolve("denied-fixture.invalid", direct.local_addr().unwrap())
+                .build()
+                .unwrap()
+                .get("https://denied-fixture.invalid/check")
+                .timeout(Duration::from_secs(12))
+                .send()
+                .await
+                .unwrap_err();
+            assert!(error.is_connect(), "{error:?}");
+            thread::sleep(Duration::from_millis(100));
+            assert!(
+                matches!(direct.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+            );
+        }
     }
 }
