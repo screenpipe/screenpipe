@@ -259,6 +259,13 @@ pub(crate) async fn send_heartbeat(
         }
         error
     })?;
+    handle_heartbeat_response(response, pending).await
+}
+
+pub(crate) async fn handle_heartbeat_response(
+    response: reqwest::Response,
+    pending: Option<(PathBuf, Event)>,
+) -> Result<(reqwest::StatusCode, serde_json::Value), reqwest::Error> {
     let status = response.status();
     let body = match response.json::<serde_json::Value>().await {
         Ok(body) => body,
