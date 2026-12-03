@@ -680,7 +680,7 @@ fn overlay_visible(app: &tauri::AppHandle) -> bool {
 /// screen (issue #5127: "if hidden — show whatever visible"). Recovery puts it
 /// back via the `auto_revealed` flag.
 async fn reveal_overlay_if_hidden(app: &tauri::AppHandle) {
-    if overlay_visible(app) {
+    if crate::commands::shortcut_overlay_suppressed_by_policy() || overlay_visible(app) {
         return;
     }
     // Take responsibility for re-hiding only when this reveal overrides the
