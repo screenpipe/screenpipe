@@ -56,8 +56,8 @@ use crate::{RedactError, RedactedSpan, RedactionOutput, Redactor, SpanLabel};
 // Keep the `_onnx` suffix: `Pipeline::name` matches on the "onnx"
 // substring to report `pipeline+onnx` (the previous name,
 // `v45_phase5_pruned`, silently broke that match).
-const ONNX_REDACTOR_NAME: &str = "v52_multilingual_sensitive_int8_onnx";
-pub(crate) const ONNX_REDACTOR_VERSION: u32 = 8;
+const ONNX_REDACTOR_NAME: &str = "v53_multilingual_sensitive_int8_onnx";
+pub(crate) const ONNX_REDACTOR_VERSION: u32 = 9;
 
 /// Configuration for an ONNX text redactor.
 #[derive(Debug, Clone)]
@@ -84,15 +84,15 @@ impl Default for OnnxConfig {
 }
 
 impl OnnxConfig {
-    /// `~/.screenpipe/models/v52_multilingual_sensitive_int8/` by convention.
+    /// `~/.screenpipe/models/v53_multilingual_sensitive_int8/` by convention.
     pub fn default_model_dir() -> PathBuf {
         dirs::home_dir()
             .map(|h| {
                 h.join(".screenpipe")
                     .join("models")
-                    .join("v52_multilingual_sensitive_int8")
+                    .join("v53_multilingual_sensitive_int8")
             })
-            .unwrap_or_else(|| PathBuf::from(".screenpipe/models/v52_multilingual_sensitive_int8"))
+            .unwrap_or_else(|| PathBuf::from(".screenpipe/models/v53_multilingual_sensitive_int8"))
     }
 
     fn resolve_model_file(&self) -> PathBuf {
@@ -110,24 +110,26 @@ impl OnnxConfig {
         self.model_dir.join("tokenizer.json")
     }
 
-    /// Immutable commit-pinned repository URL where the canonical v52 ONNX
+    /// Immutable commit-pinned repository URL where the canonical v53 ONNX
     /// artifacts live (matching `RfdetrConfig`'s `models-static` hosting).
     pub const HF_REPO_BASE: &'static str =
-        "https://raw.githubusercontent.com/screenpipe/privacy-filter/c6421b1beb13d6014632f6d498c81113bee57cbd/v52_multilingual_sensitive_int8";
+        "https://raw.githubusercontent.com/screenpipe/privacy-filter/de7eb5b344f370b26efdaf6c74471f7431072443/v53_multilingual_sensitive_int8";
 
     /// Files to download on first run: `(filename, expected_sha256)`.
     ///
-    /// `v52_multilingual_sensitive_int8`: 6-layer H=384 XLM-R 27-tag BIO
-    /// student (42.88 MiB QInt8, 6.4x-8.0x faster CPU than v50_distilled6l,
-    /// 0 heuristics): 1,001-case bench strict zero-leak 80.9% (+5.9 pp vs v50),
-    /// oversmash 8.2% (18/220 vs v50 9.5%), secret_bare 20/20 (0 FP),
-    /// secret_in_prose 6/6, sensitive_positive 14/15 (0/15 sensitive_negative
-    /// FP), HIPAA 91.2% / GDPR 91.4% / SOC 2 91.3% / PCI DSS 93.4%.
+    /// `v53_multilingual_sensitive_int8`: 6-layer H=384 XLM-R 27-tag BIO
+    /// student (42.88 MiB QInt8 / 35.64 MB gzip, 0 heuristics): 1,001-case
+    /// bench strict zero-leak 82.1% (+7.1 pp vs v50, +1.2 pp vs v52),
+    /// oversmash 8.2% (18/220, 0 regressions vs v52), Macro F1 0.768 (+0.9 pp
+    /// vs v52), real local desktop eval (`realtext-local-v1`) consensus
+    /// zero-leak 70.9% (+5.4 pp vs v52) at 4.3% clean-UI oversmash,
+    /// secret_bare 20/20 (0 FP), sensitive_negative 0/15 FP,
+    /// HIPAA 91.4% / GDPR 91.6% / SOC 2 91.4% / PCI DSS 93.4%.
     pub const FILES: &'static [(&'static str, &'static str)] = &[
         // QInt8 vocab-pruned 6-layer H=384 model (~42.9 MiB).
         (
             "model_quantized.onnx",
-            "c9e198972d97d8bbeb53ef57b8afb43cdb1607f36a01eda8abd55cfad6eafe4a",
+            "f8a680c8bc031b544b8b479facb3e20d97525b490620cfaf66769f1f1166348b",
         ),
         // SentencePiece tokenizer (HF fast format). ~17 MB.
         (
@@ -142,7 +144,7 @@ impl OnnxConfig {
         // full-vocab-id -> 88k pruned-row remap (+ unk_new). ~1.4 MB.
         (
             "remap.json",
-            "ab4f18f221e9e36ad2a94172e8360a0d163fa4ae3ee8a917df6e49c9df983d5f",
+            "34ad6fb9d7785e6290657050d72629a4dcd996beea169202c9afae2ec532709e",
         ),
     ];
 
@@ -690,7 +692,13 @@ mod runtime {
 
             let (win, stride) = window_shape(max_len);
 
-            let mut spans = Vec::new();
+            struct WindowSlice {
+                ids: Vec<u32>,
+                mask: Vec<u32>,
+                offsets: Vec<(usize, usize)>,
+            }
+
+            let mut prepared: Vec<WindowSlice> = Vec::new();
             let mut start = 0usize;
             loop {
                 let end = (start + win).min(content_len);
@@ -704,15 +712,29 @@ mod runtime {
                 win_ids.push(eos);
                 win_off.push((0, 0));
                 let win_mask = vec![1u32; wlen];
-
-                let label_ids = self.run_window(&win_ids, &win_mask)?;
-                let mut ws = bio_decode(text, &label_ids, &win_off, &self.id2label);
-                spans.append(&mut ws);
+                prepared.push(WindowSlice {
+                    ids: win_ids,
+                    mask: win_mask,
+                    offsets: win_off,
+                });
 
                 if end >= content_len {
                     break;
                 }
                 start += stride;
+            }
+
+            let mut spans = Vec::new();
+            for chunk in prepared.chunks(ONNX_INFERENCE_BATCH_SIZE) {
+                let refs: Vec<(&[u32], &[u32])> = chunk
+                    .iter()
+                    .map(|w| (w.ids.as_slice(), w.mask.as_slice()))
+                    .collect();
+                let label_batches = self.run_windows(&refs)?;
+                for (w, label_ids) in chunk.iter().zip(label_batches) {
+                    let mut ws = bio_decode(text, &label_ids, &w.offsets, &self.id2label);
+                    spans.append(&mut ws);
+                }
             }
             Ok(spans)
         }

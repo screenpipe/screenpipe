@@ -7,7 +7,7 @@ import { QUOTA_PLAN_LABELS, quotaPlanLabel } from "./quota-errors";
 
 describe("quotaPlanLabel", () => {
   it("names every plan the gateway can require", () => {
-    expect(quotaPlanLabel("basic")).toBe("Basic");
+    expect(quotaPlanLabel("basic")).toBe("Personal");
     expect(quotaPlanLabel("business")).toBe("Business");
     expect(quotaPlanLabel("business_max")).toBe("Business Max");
     expect(quotaPlanLabel("business_ultra")).toBe("Business Ultra");
@@ -19,7 +19,7 @@ describe("quotaPlanLabel", () => {
     expect(quotaPlanLabel("pro")).toBe("Business");
     expect(quotaPlanLabel("pro_max")).toBe("Business Max");
     expect(quotaPlanLabel("pro_ultra")).toBe("Business Ultra");
-    expect(quotaPlanLabel("standard")).toBe("Basic");
+    expect(quotaPlanLabel("standard")).toBe("Personal");
     expect(quotaPlanLabel("lifetime")).toBe("Lifetime");
     expect(quotaPlanLabel("free")).toBe("Free");
   });

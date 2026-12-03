@@ -163,7 +163,7 @@ fn prefetch_tray_menu_data(app: &AppHandle) -> TrayMenuData {
 }
 
 /// Map an internal plan id to the public pricing-page display name.
-/// The pricing page renames the tiers: standard→"Basic", pro→"Business",
+/// The pricing page renames the tiers: standard→"Personal", pro→"Business",
 /// enterprise→"Enterprise". Keep in sync with `planDisplayName` in
 /// lib/app-entitlement.ts.
 ///
@@ -175,7 +175,7 @@ fn prefetch_tray_menu_data(app: &AppHandle) -> TrayMenuData {
 fn plan_display_name(plan: Option<&str>) -> &'static str {
     let enterprise_build = crate::app_mode::is_enterprise_package();
     match plan.unwrap_or("none").to_ascii_lowercase().as_str() {
-        "standard" | "basic" => "Basic",
+        "standard" | "basic" => "Personal",
         "pro" | "business" => "Business",
         // Business Max/Ultra were added to the web and TS plan maps but never
         // here, so they fell through to `_ => "Free"`: a paying $100/mo Max or
@@ -1584,17 +1584,6 @@ fn create_dynamic_menu(
     );
     menu_builder = menu_builder.item(&PredefinedMenuItem::separator(app)?);
 
-    if !all_capture_disabled
-        && (effective_status == RecordingStatus::Recording
-            || effective_status == RecordingStatus::Starting)
-    {
-        menu_builder = menu_builder.item(
-            &MenuItemBuilder::with_id("privacy_info", ui_text("Your data stays local"))
-                .enabled(false)
-                .build(app)?,
-        );
-    }
-
     menu_builder = menu_builder.item(
         &MenuItemBuilder::with_id("recording_status", status_text)
             .enabled(false)
@@ -2931,7 +2920,8 @@ mod tests {
     /// were on "Free plan".
     #[test]
     fn plan_display_name_covers_every_paid_tier() {
-        assert_eq!(plan_display_name(Some("standard")), "Basic");
+        assert_eq!(plan_display_name(Some("standard")), "Personal");
+        assert_eq!(plan_display_name(Some("basic")), "Personal");
         assert_eq!(plan_display_name(Some("pro")), "Business");
         assert_eq!(plan_display_name(Some("pro_max")), "Business Max");
         assert_eq!(plan_display_name(Some("pro_ultra")), "Business Ultra");

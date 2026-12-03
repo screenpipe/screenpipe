@@ -999,3 +999,51 @@ async fn resident_tombstone_cleanup_is_indexed_batched_and_upgraded_on_reopen_al
         db.close().await;
     }
 }
+
+#[tokio::test]
+async fn element_sealing_uses_partial_index_without_scanning_unredacted_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let db = DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
+        .await
+        .unwrap();
+    db.set_frame_privacy_policy(&crate::storage::PrivacyPolicy {
+        identity: "pipeline+onnx:6008".into(),
+        required_surfaces: 31,
+    })
+    .await
+    .unwrap();
+    db.execute_raw_sql_write(
+        "INSERT INTO frames(id,timestamp,full_text) VALUES(1,'2026-11-30','frame');
+         WITH RECURSIVE n(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM n WHERE id<256)
+         INSERT INTO _bulk_element_rows(id,frame_id,source,role,text,_archive_generation,_archive_deleted)
+           SELECT id,1,'accessibility','AXStaticText','pending unredacted text',1,0 FROM n;",
+    )
+    .await
+    .unwrap();
+
+    let plan: Vec<String> = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN SELECT id FROM _bulk_element_rows INDEXED BY {} WHERE {} AND id>0 AND ({})<=33554432 ORDER BY id LIMIT 1",
+        elements::SEALABLE_REDACTED_INDEX,
+        elements::SEALABLE_REDACTED_PREDICATE,
+        elements::TABLE.all_bytes("")
+    )))
+    .fetch_all(&db.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.try_get(3).unwrap())
+    .collect();
+    assert!(
+        plan.iter()
+            .all(|line| line.contains(elements::SEALABLE_REDACTED_INDEX)),
+        "seal_after must probe partial index instead of full-scanning unredacted rows: {plan:?}"
+    );
+
+    let storage = db.storage.as_ref().unwrap().clone();
+    let writer = db.coordinated_writer();
+    let (sealed, cursor) = elements::seal_after(&storage, &db.pool, &writer, Some(10))
+        .await
+        .unwrap();
+    assert_eq!((sealed, cursor), (0, Some(10)));
+    db.close().await;
+}

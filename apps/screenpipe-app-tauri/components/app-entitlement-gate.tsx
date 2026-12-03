@@ -989,7 +989,7 @@ export function AppEntitlementGate({
               <p className="font-mono text-xs text-muted-foreground">{ui("Recording paused")}</p>
               <AlertDialogTitle>{ui("Upgrade to Business to keep recording")}</AlertDialogTitle>
               <AlertDialogDescription>
-                {ui("Basic supports up to five people per work email domain. Your existing recordings are safe. Upgrade this account to Business to resume recording.")}
+                {ui("Personal supports up to five people per work email domain. Your existing recordings are safe. Upgrade this account to Business to resume recording.")}
               </AlertDialogDescription>
             </div>
             <div className="flex flex-col gap-2">

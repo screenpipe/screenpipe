@@ -781,19 +781,25 @@
 .catalogRefreshNotice { color: var(--muted); font-size: 12px; }
 .catalogRefreshNotice { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; padding: 10px 0; }
 .catalogRefreshNotice button { color: inherit; background: none; border: 0; text-decoration: underline; cursor: pointer; }
-.catalogLoadError {
+.catalogLoadNotice {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  padding: 14px 16px;
+  min-height: 60px;
+  padding: 12px 16px;
 }
-.catalogLoadError > svg { color: var(--muted); flex: none; }
-.catalogLoadError > div { flex: 1 1 220px; }
-.catalogLoadError h2 { font-size: 14px; margin: 0; }
-.catalogLoadError p { color: var(--muted); margin: 4px 0 0; font-size: 12px; }
+.catalogLoadingNotice { margin-bottom: 16px; }
+.catalogLoadNotice > svg { color: var(--muted); flex: none; }
+.catalogLoadNotice > div { flex: 1; min-width: min(160px, 100%); }
+.catalogNoticeTitle { font-size: 14px; font-weight: 500; margin: 0; }
+.catalogNoticeDetail { color: var(--muted); margin: 4px 0 0; font-size: 12px; line-height: 1.5; }
+@media (prefers-reduced-motion: no-preference) {
+  .catalogSpinner { animation: catalogSpin 1.2s linear infinite; }
+}
+@keyframes catalogSpin { to { transform: rotate(360deg); } }
 @keyframes catalogPulse { 0%, 100% { opacity: .5; } 50% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .skeletonBar { animation: none; } }
 .filterBar { border: 0; padding-left: 0; background: transparent; }

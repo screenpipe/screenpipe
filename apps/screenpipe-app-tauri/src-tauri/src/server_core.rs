@@ -26,6 +26,7 @@ use screenpipe_engine::{
     start_power_manager_with_pref, start_sleep_monitor, RecordingConfig, ResourceTelemetryReporter,
     SCServer,
 };
+use tauri::Manager;
 use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
@@ -349,7 +350,7 @@ impl ServerCore {
         // PiExecutor, the Tauri command writer) share one storage cell.
         cloud_token_handle: std::sync::Arc<arc_swap::ArcSwap<Option<String>>>,
         history_access: screenpipe_engine::history_access::HistoryAccessPolicy,
-        workflow_catalog_dir: Option<std::path::PathBuf>,
+        app: &tauri::AppHandle,
         runtime_lifetime: tokio::sync::oneshot::Sender<()>,
     ) -> Result<Self, String> {
         screenpipe_engine::meeting_watcher::set_capture_stopped(true);
@@ -673,7 +674,11 @@ impl ServerCore {
         server.diagnostic_shutdown = diagnostic_shutdown.clone();
         server.diagnostic_report_interval =
             screenpipe_engine::telemetry_reporting::DESKTOP_DIAGNOSTIC_REPORT_INTERVAL;
-        server.workflow_catalog_dir = workflow_catalog_dir;
+        server.workflow_catalog_dir = app
+            .path()
+            .app_local_data_dir()
+            .ok()
+            .map(|dir| dir.join("workflows"));
         server.vision_metrics = vision_metrics.clone();
         server.audio_metrics = audio_manager.metrics.clone();
         server.hot_frame_cache = Some(hot_frame_cache.clone());
@@ -850,6 +855,23 @@ impl ServerCore {
             pipe_store,
             config.port,
         );
+        let runner_asset = "assets/workflow-mastra-runner.js";
+        let runner = app
+            .path()
+            .resolve(runner_asset, tauri::path::BaseDirectory::Resource);
+        // An unbundled native development build uses the same generated asset.
+        #[cfg(debug_assertions)]
+        let runner = runner.map(|path| {
+            if path.is_file() {
+                path
+            } else {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(runner_asset)
+            }
+        });
+        match runner {
+            Ok(path) => pipe_manager.set_bundled_workflow_runner(path),
+            Err(error) => warn!("could not resolve bundled Mastra workflow runner: {error}"),
+        }
         pipe_manager
             .set_scheduler_run_guard(Arc::new(|| crate::headless::scheduled_pipe_skip_reason()));
         pipe_manager.set_max_non_template_pipes(config.max_non_template_pipes);
@@ -1318,6 +1340,7 @@ impl ServerCore {
                 )
                 .with_pseudonyms(pseudonymizer.clone());
                 let pipeline_arc = Arc::new(pipeline) as Arc<dyn Redactor>;
+                screenpipe_engine::privacy_filter::set_global_local_redactor(None);
                 let cfg = WorkerConfig {
                     tables: ALL_TARGET_TABLES.to_vec(),
                     ..Default::default()
@@ -1415,7 +1438,12 @@ impl ServerCore {
                     };
                     // Opt-in pseudonym tokens (no-op when None).
                     let pipeline = pipeline.with_pseudonyms(pseudonymizer);
+                    let search_filter_arc =
+                        Arc::new(pipeline.with_all_pii_policy()) as Arc<dyn Redactor>;
                     let pipeline_arc = Arc::new(pipeline) as Arc<dyn Redactor>;
+                    screenpipe_engine::privacy_filter::set_global_local_redactor(Some(
+                        search_filter_arc,
+                    ));
                     let cfg = WorkerConfig {
                         // Keep 16 as the throughput ceiling. The worker starts
                         // each table at four rows and adapts toward a 250 ms
@@ -1469,7 +1497,7 @@ impl ServerCore {
                 .with_database_error_hook(redact_database_error_hook.clone())
                 .spawn_with_shutdown(redact_shutdown.clone());
             } else {
-                // Local mode: V4 rfdetr_v108b + pii_role_fusion_v4 ONNX.
+                // Local mode: V5 rfdetr_v114b + pii_role_fusion_v4 ONNX.
                 // First-run downloads ~36.8 MiB HTTP gzip from the pinned
                 // public mirror and verifies SHA-256 before atomic rename
                 // into ~/.screenpipe/models/. The concrete model name +

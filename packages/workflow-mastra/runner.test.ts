@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const runner = join(import.meta.dir, "runner.ts");
+const runner = process.env.WORKFLOW_MASTRA_TEST_RUNNER ?? join(import.meta.dir, "runner.ts");
 const task = "workflow-review";
 
 test.each(["ollama", "screenpipe"] as const)("%s streams a review, rereads evidence, recovers from a revision conflict, and finishes", async (provider) => {
@@ -147,6 +147,12 @@ globalThis.fetch = (input, init) => {
     expect(stdout).toContain('"type":"message_update"');
     expect(stdout).toContain('"type":"agent_end"');
     expect(stdout).toContain('"isError":true');
+    const activity = stdout.trim().split("\n").map(line => JSON.parse(line));
+    expect(activity).toContainEqual(expect.objectContaining({
+      type: "tool_execution_start",
+      toolName: "workflow_workspace",
+      args: { action: "publish" },
+    }));
     expect(stdout).not.toContain("fixture-workspace");
     expect(stdout).not.toContain("fixture-cloud");
     expect(stdout).not.toContain("The user verified the invoice total.");

@@ -1,7 +1,7 @@
 // screenpipe — AI that knows everything you've seen, said, or heard
 // https://screenpipe.com
 import React from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WorkflowStepEvidence } from "../../../../packages/workflows-ui/src/workflow-step-evidence";
 import { fixtureWorkflowAnalysis } from "../../../../packages/workflows-ui/src/fixture-platform";
@@ -105,6 +105,30 @@ describe("missing attached screenshots", () => {
 });
 
 describe("step evidence media", () => {
+  it("can read a wide capture at full size and reset to fit when reopened", () => {
+    const original = HTMLDialogElement.prototype.showModal;
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    try {
+      render(<WorkflowStepEvidence workflow={workflow} stage={stage} platform={{} as WorkflowsPlatform} />);
+      const open = screen.getByRole("button", { name: `Enlarge screenshot for ${stage.name}` });
+      fireEvent.click(open);
+      const dialog = screen.getByRole("dialog");
+      const image = within(dialog).getByRole("img");
+      Object.defineProperty(image, "naturalWidth", { value: 2560 });
+      fireEvent.load(image);
+      fireEvent.click(within(dialog).getByRole("button", { name: "100%" }));
+      expect(image).toHaveStyle({ width: "2560px" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "200%" }));
+      expect(image).toHaveStyle({ width: "5120px" });
+      dialog.removeAttribute("open");
+      fireEvent.click(open);
+      expect(within(dialog).getByRole("button", { name: "Fit" })).toHaveAttribute("aria-pressed", "true");
+      expect(image).not.toHaveStyle({ width: "5120px" });
+    } finally {
+      HTMLDialogElement.prototype.showModal = original;
+    }
+  });
+
   it("shows all unique images, selects without resizing and opens the selected frame", async () => {
     const second = { ...stage.screenshot!, frameId: 9002, timestamp: "2026-09-22T11:02:00Z" };
     const multi = { ...stage, screenshots: [stage.screenshot!, second, second, { ...second, frameId: 9003, visualVerified: false }] };

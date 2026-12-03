@@ -1892,12 +1892,16 @@ impl PiExecutor {
         continue_session: bool,
         pipe_system_prompt: Option<&str>,
     ) -> Result<AgentOutput> {
+        let package_lease = try_read_managed_pi_package(Path::new(pi_path))?;
         super::pi_compaction::ensure_for_entrypoint(Path::new(pi_path))?;
         let PiPromptInput {
             user_prompt,
             system_prompt,
         } = prepare_pi_prompt_input(prompt, pipe_system_prompt)?;
         let mut cmd = build_async_command(pi_path)?;
+        if package_lease.is_some() {
+            cmd.kill_on_drop(true);
+        }
         cmd.current_dir(working_dir);
         apply_pi_isolation_env(&mut |k, v| {
             cmd.env(k, v);
@@ -2043,12 +2047,16 @@ impl PiExecutor {
         mcp_server_allowlist: Option<&[String]>,
         session_owner: Option<&str>,
     ) -> Result<AgentOutput> {
+        let package_lease = try_read_managed_pi_package(Path::new(pi_path))?;
         super::pi_compaction::ensure_for_entrypoint(Path::new(pi_path))?;
         let PiPromptInput {
             user_prompt,
             system_prompt,
         } = prepare_pi_prompt_input(prompt, pipe_system_prompt)?;
         let mut cmd = build_async_command(pi_path)?;
+        if package_lease.is_some() {
+            cmd.kill_on_drop(true);
+        }
         cmd.current_dir(working_dir);
         apply_pi_isolation_env(&mut |k, v| {
             cmd.env(k, v);
@@ -2691,6 +2699,12 @@ impl AgentExecutor for PiExecutor {
             .ok_or_else(|| anyhow!("cannot determine home directory for Pi install"))?;
 
         std::fs::create_dir_all(&install_dir)?;
+        let _package_lease = try_lock_managed_pi_package(&install_dir, true)?.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "Screenpipe's Pi installation is in use; retry after the active work finishes",
+            )
+        })?;
 
         // Log the exact command + bun version up front so a failed install is
         // reproducible from the log alone (and a bun that can't even run —
@@ -2715,7 +2729,9 @@ impl AgentExecutor for PiExecutor {
         let mut cmd = tokio_bun_command(&bun);
         // CREATE_NO_WINDOW only covers this Bun process. Lifecycle scripts can
         // launch new consoles, so disable them for this pinned managed install.
-        cmd.current_dir(&install_dir).args(PI_INSTALL_ARGS);
+        cmd.current_dir(&install_dir)
+            .args(PI_INSTALL_ARGS)
+            .kill_on_drop(true);
 
         #[cfg(windows)]
         {
@@ -3700,6 +3716,44 @@ fn tokio_bun_command(bun: &str) -> tokio::process::Command {
 /// Returns the screenpipe-managed pi install directory (`~/.screenpipe/pi-agent/` or SCREENPIPE_DATA_DIR/pi-agent).
 fn pi_local_install_dir() -> Option<PathBuf> {
     Some(crate::paths::default_screenpipe_data_dir().join("pi-agent"))
+}
+
+/// Coordinate access to an existing managed Pi directory across Screenpipe processes.
+/// Hold the returned file for the full install or runtime operation. Leave the
+/// lock file in place so all callers continue locking the same file.
+pub fn try_lock_managed_pi_package(
+    install_dir: &Path,
+    exclusive: bool,
+) -> std::io::Result<Option<std::fs::File>> {
+    let lease = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(install_dir.join(".package.lock"))?;
+    let acquired = if exclusive {
+        lease.try_lock()
+    } else {
+        lease.try_lock_shared()
+    };
+    match acquired {
+        Ok(()) => Ok(Some(lease)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+fn try_read_managed_pi_package(entrypoint: &Path) -> Result<Option<std::fs::File>> {
+    let Some(install_dir) = pi_local_install_dir().filter(|dir| entrypoint.starts_with(dir)) else {
+        return Ok(None);
+    };
+    let lease = try_lock_managed_pi_package(&install_dir, false)?.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "Screenpipe is updating Pi; retry after installation finishes",
+        )
+    })?;
+    Ok(Some(lease))
 }
 
 fn push_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
@@ -4866,6 +4920,39 @@ pub fn ensure_bash_available() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn managed_pi_package_leases_allow_readers_and_defer_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let first_reader = super::try_lock_managed_pi_package(dir.path(), false)
+            .unwrap()
+            .expect("first reader");
+        let second_reader = super::try_lock_managed_pi_package(dir.path(), false)
+            .unwrap()
+            .expect("second reader");
+        assert!(super::try_lock_managed_pi_package(dir.path(), true)
+            .unwrap()
+            .is_none());
+        drop(first_reader);
+        assert!(super::try_lock_managed_pi_package(dir.path(), true)
+            .unwrap()
+            .is_none());
+        drop(second_reader);
+
+        let installer = super::try_lock_managed_pi_package(dir.path(), true)
+            .unwrap()
+            .expect("installer after readers exit");
+        assert!(super::try_lock_managed_pi_package(dir.path(), true)
+            .unwrap()
+            .is_none());
+        assert!(super::try_lock_managed_pi_package(dir.path(), false)
+            .unwrap()
+            .is_none());
+        drop(installer);
+        assert!(super::try_lock_managed_pi_package(dir.path(), false)
+            .unwrap()
+            .is_some());
+    }
+
     #[test]
     fn enterprise_ai_accounting_headers_preserve_latency_and_reject_raw_identity() {
         let original = super::cloud_pipe_headers(None);

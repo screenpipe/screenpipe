@@ -153,6 +153,20 @@ describe("native timeline startup API config", () => {
     });
   });
 
+  it("shows startup and waits to start either timeline renderer until the recorder is ready", async () => {
+    const fallback = <div>react fallback</div>;
+    const view = render(<NativeTimeline fallback={fallback} waitingForRecorder />);
+    expect(screen.getByRole("status")).toHaveTextContent("Timeline will load automatically");
+    expect(screen.queryByText("react fallback")).toBeNull();
+    expect(mocks.ensureApiReady).not.toHaveBeenCalled();
+    expect(mocks.emit).not.toHaveBeenCalledWith("native-timeline-attach", expect.anything());
+
+    view.rerender(<NativeTimeline fallback={fallback} />);
+    await act(async () => { resolveApiReady?.(); });
+    await waitFor(() => expect(mocks.emit).toHaveBeenCalledWith("native-timeline-attach", expect.anything()));
+    expect(screen.getByRole("status")).toHaveTextContent("Loading Timeline…");
+  });
+
   it("detaches when switching workspaces hides the timeline and reattaches on return", async () => {
     const { rerender } = render(
       <div style={{ display: "block" }}><NativeTimeline fallback={<div>react fallback</div>} /></div>,

@@ -545,36 +545,90 @@ pub async fn fetch_unredacted_elements(
     Ok(out)
 }
 
-/// Overwrite an `elements` row's redacted columns and stamp `redacted_at`.
-/// `text` / `properties` are written only when `Some` (changed); the
-/// watermark is stamped regardless so a row with no PII is marked done and
-/// never re-fetched. The `elements_au` trigger re-syncs `elements_fts`.
+#[cfg(test)]
 pub async fn write_redacted_element(
     pool: &SqlitePool,
     id: i64,
     text: Option<&str>,
     properties: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    let mut set_clauses: Vec<&str> = Vec::new();
-    if text.is_some() {
-        set_clauses.push("text = ?");
+    write_redacted_elements_batch(
+        pool,
+        &[(id, text.map(str::to_owned), properties.map(str::to_owned))],
+    )
+    .await
+}
+
+/// Fetch all unredacted free-text `elements` rows belonging to `frame_id`.
+///
+/// Keying on `frame_id = ?` lets the `screenpipe_elements` hybrid virtual
+/// table use its `_bulk_element_frames` `(frame_id, file_id)` index directly
+/// instead of scanning Parquet element files across the database.
+pub async fn fetch_unredacted_frame_elements(
+    pool: &SqlitePool,
+    frame_id: i64,
+) -> Result<Vec<ElementRow>, sqlx::Error> {
+    let q = "SELECT id, text, properties \
+             FROM elements \
+             WHERE frame_id = ? \
+               AND redacted_at IS NULL \
+               AND ( (text IS NOT NULL AND text != '') \
+                  OR (properties IS NOT NULL AND ( \
+                        properties LIKE '%\"value\"%' \
+                     OR properties LIKE '%\"placeholder\"%' \
+                     OR properties LIKE '%\"help_text\"%' \
+                     OR properties LIKE '%\"role_description\"%' \
+                     OR properties LIKE '%\"url\"%' )) ) \
+             ORDER BY id ASC";
+    let rows = sqlx::query(q).bind(frame_id).fetch_all(pool).await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| ElementRow {
+            id: r.get::<i64, _>("id"),
+            text: r
+                .get::<Option<Vec<u8>>, _>("text")
+                .map(|b| String::from_utf8_lossy(&b).into_owned()),
+            properties: r
+                .get::<Option<Vec<u8>>, _>("properties")
+                .map(|b| String::from_utf8_lossy(&b).into_owned()),
+        })
+        .collect())
+}
+
+/// Commit a batch of `(id, new_text, new_properties)` element updates inside
+/// ONE SQLite transaction so a frame with ~150 elements pays a single WAL
+/// commit instead of 150 separate lock + fsync round-trips.
+pub async fn write_redacted_elements_batch(
+    pool: &SqlitePool,
+    updates: &[(i64, Option<String>, Option<String>)],
+) -> Result<(), sqlx::Error> {
+    if updates.is_empty() {
+        return Ok(());
     }
-    if properties.is_some() {
-        set_clauses.push("properties = ?");
+    let mut tx = pool.begin().await?;
+    for (id, text, properties) in updates {
+        let mut set_clauses: Vec<&str> = Vec::new();
+        if text.is_some() {
+            set_clauses.push("text = ?");
+        }
+        if properties.is_some() {
+            set_clauses.push("properties = ?");
+        }
+        set_clauses.push("redacted_at = strftime('%s', 'now')");
+        let q = format!(
+            "UPDATE elements SET {} WHERE id = ?",
+            set_clauses.join(", ")
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
+        if let Some(t) = text.as_deref() {
+            query = query.bind(t);
+        }
+        if let Some(p) = properties.as_deref() {
+            query = query.bind(p);
+        }
+        query.bind(*id).execute(&mut *tx).await?;
     }
-    set_clauses.push("redacted_at = strftime('%s', 'now')");
-    let q = format!(
-        "UPDATE elements SET {} WHERE id = ?",
-        set_clauses.join(", ")
-    );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
-    if let Some(t) = text {
-        query = query.bind(t);
-    }
-    if let Some(p) = properties {
-        query = query.bind(p);
-    }
-    query.bind(id).execute(pool).await?;
+    tx.commit().await?;
     Ok(())
 }
 

@@ -1541,7 +1541,9 @@ mod tests {
 
     #[tokio::test]
     async fn uia_limits_survive_support_collection_and_rotation() {
-        use screenpipe_a11y::capture_diagnostics::{RetainedUiaIssue, UiaCaptureIssue};
+        use screenpipe_a11y::capture_diagnostics::{
+            report_slow_uia_provider, RetainedUiaIssue, UiaCaptureIssue,
+        };
         use screenpipe_a11y::tree::TruncationReason;
 
         let dir = tempfile::tempdir().unwrap();
@@ -1551,6 +1553,11 @@ mod tests {
             .with_writer(std::fs::File::create(&current).unwrap())
             .finish();
         tracing::subscriber::with_default(subscriber, || {
+            report_slow_uia_provider(
+                "GetFirstChildElementBuildCache",
+                Duration::from_millis(1001),
+                Duration::from_millis(1000),
+            );
             UiaCaptureIssue {
                 view: "control",
                 elapsed: Duration::from_millis(251),
@@ -1605,6 +1612,13 @@ mod tests {
             .await
             .unwrap();
         for evidence in [
+            "Windows UIA provider exceeded the response deadline",
+            "stage=\"GetFirstChildElementBuildCache\"",
+            "elapsed_ms=1001",
+            "budget_ms=1000",
+            "cause=\"provider_response_deadline\"",
+            "fallback=\"existing_ocr_path\"",
+            "accessibility_outcome=\"tree_unavailable_for_run\"",
             "UIA capture limited; screenshot recording remains available",
             "request_scope=\"element\"",
             "stage=\"traversal\"",

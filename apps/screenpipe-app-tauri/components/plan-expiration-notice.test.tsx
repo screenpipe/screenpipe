@@ -147,7 +147,7 @@ describe("PlanExpirationNotice", () => {
       />,
     );
 
-    expect(screen.getByText("Basic access ends in 1 day")).toBeInTheDocument();
+    expect(screen.getByText("Personal access ends in 1 day")).toBeInTheDocument();
   });
 
   it.each([

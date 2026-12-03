@@ -683,6 +683,7 @@ mod tests {
             shutdown,
             None,
             std::time::Duration::ZERO,
+            tokio::sync::watch::channel(None).0,
         ));
         // Existing worker tests use this ten-second transport deadline. Do not
         // advance the clock: the regression sleeps for the five-minute idle cycle.

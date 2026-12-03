@@ -267,11 +267,13 @@ function handleWindowCommand(command: string): unknown {
 }
 
 export function createBrowserIpcMock(options: BrowserIpcMockOptions) {
+  const simulatingRecorderStartup = options.mode === "mock" && options.scenario === "recorder-startup";
+  const bootStartedAt = Date.now();
   let storageMigration: StorageMigrationStatus = {
     app_session_id: crypto.randomUUID(),
     root: "/Users/screenpipe/.screenpipe", busy: false, message: "", error: null,
     pending: false, in_place: true, bytes_saved: null, available_bytes: 3_000_000_000, completed: false, using_new_storage: false, generation: null,
-    source_bytes: 13_000_000_000, migrated_bytes: null, can_migrate: true,
+    source_bytes: 13_000_000_000, migrated_bytes: null, can_migrate: !simulatingRecorderStartup,
     can_cancel: false, can_delete_source: false, blocked_reason: null,
   };
   let migrationStartedAt = 0;
@@ -461,6 +463,16 @@ export function createBrowserIpcMock(options: BrowserIpcMockOptions) {
     }
 
     switch (command) {
+      case "get_boot_phase":
+        return {
+          phase: simulatingRecorderStartup && Date.now() - bootStartedAt < 20_000
+            ? "migrating_database"
+            : "ready",
+          sinceEpochSecs: Math.floor(bootStartedAt / 1000),
+          message: null,
+          error: null,
+          cpuCompatMode: false,
+        };
       case "get_keychain_status":
         return { state: "unavailable" };
       case "get_env":

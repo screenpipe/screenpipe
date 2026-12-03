@@ -43,6 +43,7 @@ import {
   FileCheck2,
   Keyboard,
   ListTree,
+  LoaderCircle,
   Plus,
   PanelLeftClose,
   PanelLeftOpen,
@@ -558,23 +559,26 @@ export function WorkflowsView({ refreshControl, emptyState, reviewIds, workflows
 export function CatalogPlaceholder({ detail = false, reconnecting = false, retry }: { detail?: boolean; reconnecting?: boolean; retry?: () => void }) {
   const ui = useGT();
   const bar = (width: string, height = 10) => <span className={styles.skeletonBar} style={{ width, height }} />;
-  const message = reconnecting ? ui("Connecting to Screenpipe…") : ui("Loading saved workflows…");
-  return <section aria-busy="true" aria-label={ui("Loading workflows")}>
+  return <>
     <div className={`${styles.pageHeader} ${styles.catalogHeader}`}><h1>{detail ? ui("Workflow") : ui("Your workflows")}</h1></div>
-    <div className={styles.catalogRefreshNotice}>
-      <span role="status">{message}</span>
-      {reconnecting && <button type="button" onClick={retry}>{ui("Retry loading")}</button>}
+    <div className={`${styles.catalogLoadNotice} ${styles.catalogLoadingNotice}`}>
+      <LoaderCircle size={16} className={styles.catalogSpinner} aria-hidden="true" />
+      <div role="status">
+        <p className={styles.catalogNoticeTitle}>{reconnecting ? ui("Still connecting to Screenpipe…") : ui("Loading your workflows…")}</p>
+        {reconnecting && <p className={styles.catalogNoticeDetail}>{ui("Your workflows will load automatically when Screenpipe is ready.")}</p>}
+      </div>
+      {reconnecting && retry && <button type="button" className={styles.secondaryButton} onClick={retry}>{ui("Retry loading")}</button>}
     </div>
-    <div aria-hidden="true">
-      <div className={detail ? styles.skeletonDetail : styles.workflowGrid}>
+    <section aria-busy="true" aria-label={ui("Loading workflows")}>
+      <div className={detail ? styles.skeletonDetail : styles.workflowGrid} aria-hidden="true">
         {Array.from({ length: detail ? 3 : 4 }, (_, i) => <div key={i} className={`${styles.workflowCard} ${styles.skeletonCard}`}>
           <div className={styles.skeletonTitle}>{bar("78%", 20)}</div>
           <div className={styles.skeletonLines}>{bar("95%")}{bar("72%")}{detail && bar("64%")}</div>
           <div className={styles.cardFooter}>{bar("140px", 10)}{bar("16px", 10)}</div>
         </div>)}
       </div>
-    </div>
-  </section>;
+    </section>
+  </>;
 }
 
 function readableSkillInstructions(value: string) {
@@ -1347,11 +1351,10 @@ export function WorkflowsApp({ onUsageEvent, modelControl, readyWorkflowIds, rev
   if (catalogView && (!knownWorkflows.length || detailAwaitingCatalog) && (catalogLoading || catalogLoadError)) {
     content = catalogLoading ? <CatalogPlaceholder detail={view === "workflow"} reconnecting={catalogReconnecting} retry={refreshRuntime} /> : <>
       <div className={`${styles.pageHeader} ${styles.catalogHeader}`}><h1>{view === "workflow" ? ui("Workflow") : ui("Your workflows")}</h1></div>
-      <div className={styles.catalogLoadError}>
+      <div className={styles.catalogLoadNotice}>
         <AlertTriangle size={16} aria-hidden="true" />
         <div role="alert">
-          <h2>{ui("Couldn’t load your workflows")}</h2>
-          <p>{ui("Retry to read the saved catalog for this source.")}</p>
+          <h2 className={styles.catalogNoticeTitle}>{ui("Couldn’t load your workflows")}</h2>
         </div>
         <button type="button" className={styles.secondaryButton} onClick={refreshRuntime}><RefreshCw size={14} aria-hidden="true" />{ui("Retry loading")}</button>
       </div>

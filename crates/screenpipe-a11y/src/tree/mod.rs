@@ -29,6 +29,12 @@ mod macos_lines;
 mod windows;
 #[cfg(target_os = "windows")]
 mod windows_lines;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) mod windows_uia_deadline;
+#[cfg(target_os = "windows")]
+pub use windows::windows_uia_tree_suppressed;
+#[cfg(target_os = "windows")]
+pub use windows_uia_deadline::WindowsUiaCallWatch;
 
 pub mod cache;
 pub mod enhanced_mode_cache;
@@ -42,6 +48,8 @@ use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
+
+const TREE_WALK_WORKER_TIMEOUT_GRACE: Duration = Duration::from_millis(750);
 
 /// Bounding box of an accessibility node, normalized to 0-1.
 ///
@@ -544,6 +552,12 @@ pub struct TreeWalkerConfig {
     pub max_nodes_override: Option<usize>,
     /// Per-walk override for `walk_timeout` (set by adaptive budget, takes precedence).
     pub walk_timeout_override: Option<Duration>,
+    /// Maximum time inside one Windows tree provider request.
+    #[cfg(target_os = "windows")]
+    pub windows_uia_response_timeout: Option<Duration>,
+    #[doc(hidden)]
+    #[cfg(target_os = "windows")]
+    pub windows_uia_watch: Option<WindowsUiaCallWatch>,
 
     /// Capture per-line geometry for multi-line text nodes (paragraphs).
     /// Disable to skip the extra parameterized AX calls and fall back to
@@ -591,6 +605,10 @@ impl Default for TreeWalkerConfig {
             capture_automation_structure: false,
             max_nodes_override: None,
             walk_timeout_override: None,
+            #[cfg(target_os = "windows")]
+            windows_uia_response_timeout: None,
+            #[cfg(target_os = "windows")]
+            windows_uia_watch: None,
             enable_line_bounds: true,
             line_bounds_max_calls_per_node: 30,
             line_bounds_max_calls_per_frame: 300,
@@ -655,6 +673,11 @@ impl TreeWalkerConfig {
     /// Return the effective walk_timeout (override if set, else default).
     pub fn effective_walk_timeout(&self) -> Duration {
         self.walk_timeout_override.unwrap_or(self.walk_timeout)
+    }
+
+    pub fn worker_watchdog_timeout(&self) -> Duration {
+        self.effective_walk_timeout()
+            .saturating_add(TREE_WALK_WORKER_TIMEOUT_GRACE)
     }
 }
 

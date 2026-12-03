@@ -50,6 +50,8 @@ mod diagnostics;
 pub(crate) mod frame_context;
 #[path = "screenshot_delivery.rs"]
 pub(crate) mod screenshot_delivery;
+#[path = "support_log_delivery.rs"]
+mod support_log_delivery;
 pub(crate) use enterprise_upload::EnterpriseUploadMode;
 use enterprise_upload::{
     upload_direct_readable_batch, upload_direct_write_only_batch, DirectUploadRecordCounts,
@@ -905,7 +907,7 @@ pub fn split_jsonl_requests(body: Vec<u8>, target_bytes: usize) -> Vec<Vec<u8>> 
 
 /// Preserve transport/decode causes before crossing the string error boundary.
 /// Reqwest's Display omits its source chain; request URLs can contain secrets.
-fn http_error_detail(operation: &str, error: reqwest::Error) -> String {
+pub(crate) fn http_error_detail(operation: &str, error: reqwest::Error) -> String {
     let error = error.without_url();
     let mut detail = format!("{operation}: {error}");
     let mut source = std::error::Error::source(&error);
@@ -915,6 +917,708 @@ fn http_error_detail(operation: &str, error: reqwest::Error) -> String {
         source = cause.source();
     }
     detail
+}
+
+fn transport_failure_outcome(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        return "timeout";
+    }
+    let mut text = error.to_string().to_ascii_lowercase();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        text.push(' ');
+        text.push_str(&cause.to_string().to_ascii_lowercase());
+        source = cause.source();
+    }
+    if text.contains("dns") || text.contains("name resolution") || text.contains("resolve host") {
+        "dns_failure"
+    } else if text.contains("tls")
+        || text.contains("certificate")
+        || text.contains("rustls")
+        || text.contains("handshake")
+    {
+        "tls_failure"
+    } else if error.is_connect() {
+        "connect_failure"
+    } else if error.is_request() {
+        "request_failure"
+    } else {
+        "transport_failure"
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn proxy_lookup_url(url: &reqwest::Url) -> Result<String, String> {
+    let host = url
+        .host_str()
+        .ok_or_else(|| "Enterprise request destination has no hostname".to_string())?;
+    let mut lookup = format!("{}://{host}", url.scheme());
+    if let Some(port) = url.port() {
+        lookup.push(':');
+        lookup.push_str(&port.to_string());
+    }
+    lookup.push('/');
+    Ok(lookup)
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_windows_enterprise_routes(lookup_url: String) -> Result<Vec<String>, String> {
+    let mut resolver = proxyres::resolver::Resolver::new();
+    resolver
+        .get_proxies_for_url(&lookup_url)
+        .map_err(|error| format!("proxy discovery failed: {error}"))?;
+    resolver.wait(None);
+    if let Some(error) = resolver.error() {
+        return Err(format!("proxy discovery failed: {error}"));
+    }
+    let routes = resolver
+        .proxies()
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if routes.is_empty() {
+        return Err("proxy discovery returned no routes".into());
+    }
+    Ok(routes)
+}
+
+#[cfg(target_os = "windows")]
+fn proxy_env_value(names: &[&str]) -> Option<String> {
+    names.iter().find_map(|name| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+    })
+}
+
+/// `Some(None)` means an explicit proxy environment is configured but the
+/// maintained reqwest/hyper matcher selected its NO_PROXY bypass.
+#[cfg(target_os = "windows")]
+fn explicit_environment_route(lookup_url: &str) -> Result<Option<Option<String>>, String> {
+    let url = reqwest::Url::parse(lookup_url)
+        .map_err(|_| "Enterprise proxy lookup URL is invalid".to_string())?;
+    let configured = match url.scheme() {
+        "https" => proxy_env_value(&["https_proxy", "HTTPS_PROXY"])
+            .or_else(|| proxy_env_value(&["all_proxy", "ALL_PROXY"])),
+        // Match curl/reqwest's CGI-safe behavior: uppercase HTTP_PROXY is not
+        // accepted, while lowercase http_proxy is.
+        "http" => proxy_env_value(&["http_proxy"])
+            .or_else(|| proxy_env_value(&["all_proxy", "ALL_PROXY"])),
+        _ => proxy_env_value(&["all_proxy", "ALL_PROXY"]),
+    };
+    let Some(configured) = configured else {
+        return Ok(None);
+    };
+    let destination = lookup_url
+        .parse::<http_v1::Uri>()
+        .map_err(|_| "Enterprise proxy lookup destination is invalid".to_string())?;
+    let matcher = hyper_util::client::proxy::matcher::Matcher::from_env();
+    Ok(Some(matcher.intercept(&destination).map(|_| configured)))
+}
+
+#[cfg(target_os = "windows")]
+fn safe_route_label(route: &str) -> Result<String, String> {
+    if route.eq_ignore_ascii_case("direct://") {
+        return Ok("DIRECT".into());
+    }
+    let parsed = reqwest::Url::parse(route)
+        .map_err(|_| "proxy discovery returned an invalid route".to_string())?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "proxy discovery returned a route without a hostname".to_string())?;
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| "proxy discovery returned a route without a port".to_string())?;
+    Ok(format!("{host}:{port}"))
+}
+
+#[cfg(target_os = "windows")]
+fn routed_client(route: &str, follow_redirects: bool) -> Result<reqwest::Client, String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static CLIENTS: OnceLock<Mutex<HashMap<(String, bool), reqwest::Client>>> = OnceLock::new();
+    let clients = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (route.to_string(), follow_redirects);
+    if let Some(client) = clients
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&key)
+    {
+        return Ok(client.clone());
+    }
+
+    let redirect = if follow_redirects {
+        reqwest::redirect::Policy::limited(10)
+    } else {
+        reqwest::redirect::Policy::none()
+    };
+    let mut builder = reqwest::Client::builder().no_proxy().redirect(redirect);
+    if !route.eq_ignore_ascii_case("direct://") {
+        builder = builder.proxy(
+            reqwest::Proxy::all(route)
+                .map_err(|_| "proxy discovery returned an unsupported route".to_string())?,
+        );
+    }
+    let client = builder
+        .build()
+        .map_err(|error| format!("build routed HTTP client: {error}"))?;
+    let mut clients = clients.lock().unwrap_or_else(|error| error.into_inner());
+    if clients.len() >= 32 {
+        clients.clear();
+    }
+    clients.insert(key, client.clone());
+    Ok(client)
+}
+
+fn enterprise_transport_log(
+    operation: &str,
+    destination: &str,
+    route: &str,
+    outcome: &str,
+) -> String {
+    format!(
+        "enterprise transport: operation={operation} destination={destination} route={route} outcome={outcome}"
+    )
+}
+
+/// Execute a license-authenticated Enterprise request through the ordered
+/// Windows PAC/WPAD routes. Discovery runs away from the async runtime. The
+/// URL exposed to WinHTTP contains only scheme, hostname, port and `/`.
+#[cfg(target_os = "windows")]
+pub(crate) async fn execute_routed_request(
+    _client: &reqwest::Client,
+    request: reqwest::Request,
+    operation: &str,
+    follow_redirects: bool,
+) -> Result<reqwest::Response, String> {
+    let destination = request.url().host_str().unwrap_or("unknown").to_string();
+    if matches!(request.url().host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+        || matches!(request.url().host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback())
+        || request.url().host_str() == Some("localhost")
+    {
+        let read_only = request.method() == reqwest::Method::GET;
+        return _client.execute(request).await.map_err(|error| {
+            let marker = if error.is_connect() || (read_only && error.is_request()) {
+                "alternate-safe"
+            } else {
+                "not-replayable"
+            };
+            format!("[{marker}] {}", http_error_detail(operation, error))
+        });
+    }
+    let lookup_url = proxy_lookup_url(request.url())?;
+    // Every routed call must put its profile deadline on the request. Reqwest
+    // does not expose a Client's builder defaults, so silently substituting a
+    // 60s timeout here would stretch startup/storage-policy budgets.
+    let timeout = request
+        .timeout()
+        .copied()
+        .ok_or_else(|| format!("{operation}: routed request has no total deadline"))?;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let environment_route = explicit_environment_route(&lookup_url)?;
+    let discovery = tokio::task::spawn_blocking(move || match environment_route {
+        Some(Some(route)) => Ok(vec![route]),
+        Some(None) => Ok(vec!["direct://".to_string()]),
+        None => resolve_windows_enterprise_routes(lookup_url),
+    });
+    let routes = tokio::time::timeout(timeout, discovery)
+        .await
+        .map_err(|_| format!("{operation}: proxy discovery exceeded request deadline"))?
+        .map_err(|error| format!("{operation}: proxy discovery worker failed: {error}"))??;
+
+    let read_only = request.method() == reqwest::Method::GET;
+    let replayable = request.try_clone().is_some();
+    let mut original = Some(request);
+    let mut causes = Vec::new();
+    let mut alternate_safe = true;
+    for route in routes {
+        let label = safe_route_label(&route)?;
+        let mut attempt = if replayable {
+            original
+                .as_ref()
+                .and_then(reqwest::Request::try_clone)
+                .expect("replayability checked before route attempts")
+        } else if let Some(request) = original.take() {
+            request
+        } else {
+            break;
+        };
+        let remaining = deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .ok_or_else(|| {
+                format!("{operation}: request deadline exhausted after proxy discovery")
+            })?;
+        *attempt.timeout_mut() = Some(remaining);
+        let client = routed_client(&route, follow_redirects)
+            .map_err(|error| format!("{operation}: route {label}: {error}"))?;
+        match client.execute(attempt).await {
+            Ok(response) => {
+                info!(
+                    "{}",
+                    enterprise_transport_log(
+                        operation,
+                        &destination,
+                        &label,
+                        &format!("http_{}", response.status().as_u16()),
+                    )
+                );
+                return Ok(response);
+            }
+            Err(error) => {
+                // PAC failover is only safe before a connection was
+                // established. Read-only requests may still use the existing
+                // alternate-origin fallback, but are not replayed through a
+                // second proxy after an ambiguous send.
+                let retryable = error.is_connect() && replayable;
+                let outcome = transport_failure_outcome(&error);
+                let cause = http_error_detail(operation, error);
+                info!(
+                    "{}",
+                    enterprise_transport_log(operation, &destination, &label, outcome)
+                );
+                causes.push(format!("route {label}: {cause}"));
+                if !retryable {
+                    alternate_safe = read_only;
+                    break;
+                }
+            }
+        }
+    }
+    let marker = if alternate_safe {
+        "alternate-safe"
+    } else {
+        "not-replayable"
+    };
+    Err(format!("[{marker}] {}", causes.join("; ")))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) async fn execute_enterprise_request(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    operation: &str,
+) -> Result<reqwest::Response, String> {
+    execute_routed_request(client, request, operation, false).await
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) async fn execute_enterprise_request(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    operation: &str,
+) -> Result<reqwest::Response, String> {
+    let read_only = request.method() == reqwest::Method::GET;
+    client.execute(request).await.map_err(|error| {
+        let marker = if error.is_connect() || (read_only && error.is_request()) {
+            "alternate-safe"
+        } else {
+            "not-replayable"
+        };
+        format!("[{marker}] {}", http_error_detail(operation, error))
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) async fn execute_routed_request(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    operation: &str,
+    _follow_redirects: bool,
+) -> Result<reqwest::Response, String> {
+    execute_enterprise_request(client, request, operation).await
+}
+
+/// The two built-in origins serve the same Enterprise control plane. Match
+/// the complete URL so custom hosts, paths, ports and queries stay untouched.
+pub(crate) fn alternate_enterprise_endpoint(endpoint: &str, expected_path: &str) -> Option<String> {
+    let (path, other_origin) = if let Some(path) = endpoint.strip_prefix("https://screenpipe.com") {
+        (path, "https://screenpi.pe")
+    } else {
+        (
+            endpoint.strip_prefix("https://screenpi.pe")?,
+            "https://screenpipe.com",
+        )
+    };
+    (path == expected_path).then(|| format!("{other_origin}{path}"))
+}
+
+async fn send_enterprise_upload_request(
+    client: &reqwest::Client,
+    request: reqwest::RequestBuilder,
+    endpoint: &str,
+    expected_path: &str,
+    operation: &str,
+) -> Result<reqwest::Response, String> {
+    let alternate = alternate_enterprise_endpoint(endpoint, expected_path);
+    send_with_enterprise_transport_fallback(client, request, alternate.as_deref(), operation).await
+}
+
+pub(super) async fn send_with_enterprise_transport_fallback(
+    client: &reqwest::Client,
+    request: reqwest::RequestBuilder,
+    alternate: Option<&str>,
+    operation: &str,
+) -> Result<reqwest::Response, String> {
+    let mut request = request
+        .build()
+        .map_err(|error| http_error_detail(operation, error))?;
+    // This transport's ordinary sync/support profile is 60 seconds. More
+    // constrained callers put their own total budget on the RequestBuilder;
+    // keep it intact so PAC discovery and all route attempts share it.
+    if request.timeout().is_none() {
+        *request.timeout_mut() = Some(Duration::from_secs(60));
+    }
+    let fallback = alternate.and_then(|endpoint| {
+        let mut fallback = request.try_clone()?;
+        *fallback.url_mut() = reqwest::Url::parse(endpoint).ok()?;
+        Some(fallback)
+    });
+    match execute_enterprise_request(client, request, operation).await {
+        Ok(response) => Ok(response),
+        Err(cause) => {
+            // GET is read-only. A POST can use the alternate only when
+            // establishing the connection failed before any data was sent.
+            // The route executor already refuses PAC failover after an HTTP
+            // response or a non-connect POST failure. Alternate built-in
+            // origins therefore inherit the same replay boundary.
+            let fallback = fallback.filter(|_| cause.starts_with("[alternate-safe]"));
+            let Some(fallback) = fallback else {
+                return Err(cause);
+            };
+            warn!("enterprise sync: {cause}; trying alternate endpoint");
+            execute_enterprise_request(client, fallback, "alternate Enterprise request")
+                .await
+                .map_err(|alternate| format!("{cause}; {alternate}"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod upload_transport_tests {
+    use super::*;
+    use wiremock::matchers::{body_string, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn disconnected_endpoint() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn proxy_lookup_and_route_labels_exclude_request_and_proxy_secrets() {
+        let request = reqwest::Url::parse(
+            "https://lookup-user:lookup-password@enterprise.example:8443/policy?license=lookup-secret",
+        )
+        .unwrap();
+        assert_eq!(
+            proxy_lookup_url(&request).unwrap(),
+            "https://enterprise.example:8443/"
+        );
+        assert_eq!(
+            safe_route_label("http://proxy-user:proxy-password@proxy.example:3128").unwrap(),
+            "proxy.example:3128"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn windows_proxyres_explicit_pac_preserves_failed_proxy_then_direct_order() {
+        let _env_lock = super::tests::ENV_LOCK.lock().unwrap();
+        let names = [
+            "http_proxy",
+            "https_proxy",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+            "no_proxy",
+            "NO_PROXY",
+        ];
+        let saved = names
+            .iter()
+            .map(|name| ((*name).to_string(), std::env::var_os(name)))
+            .collect::<Vec<_>>();
+        for name in names {
+            std::env::remove_var(name);
+        }
+
+        let destination = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/policy"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+            .expect(1)
+            .mount(&destination)
+            .await;
+        let dead = disconnected_endpoint()
+            .trim_start_matches("http://")
+            .to_string();
+        let pac = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/fixture.pac"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Content-Type", "application/x-ns-proxy-autoconfig")
+                    .set_body_string(format!(
+                        "function FindProxyForURL(url, host) {{ return 'PROXY {dead}; DIRECT'; }}"
+                    )),
+            )
+            .mount(&pac)
+            .await;
+        proxyres::config::set_auto_config_url_override(Some(&format!("{}/fixture.pac", pac.uri())));
+
+        let client = enterprise_http_client_with_timeout(Duration::from_secs(10));
+        let request = client
+            .get(format!(
+                "{}/policy?license=request-secret",
+                destination.uri()
+            ))
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let response = execute_enterprise_request(&client, request, "PAC acceptance")
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "ok");
+
+        proxyres::config::set_auto_config_url_override(None);
+        for (name, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+    }
+
+    /// VM acceptance only: the caller must enable Windows "Automatically
+    /// detect settings" and resolve `wpad` to 127.0.0.1. Unlike the explicit
+    /// PAC test, this deliberately supplies no PAC URL or resolver override.
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    #[ignore = "requires isolated VM WPAD DNS and Windows Internet Settings"]
+    async fn windows_proxyres_wpad_uses_real_system_autodiscovery() {
+        use std::io::{Read, Write};
+
+        let _env_lock = super::tests::ENV_LOCK.lock().unwrap();
+        for name in [
+            "http_proxy",
+            "https_proxy",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+            "no_proxy",
+            "NO_PROXY",
+        ] {
+            std::env::remove_var(name);
+        }
+        proxyres::config::set_auto_config_url_override(None);
+
+        let destination = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/policy"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("wpad-ok"))
+            .expect(1)
+            .mount(&destination)
+            .await;
+        let dead = disconnected_endpoint()
+            .trim_start_matches("http://")
+            .to_string();
+        let listener = std::net::TcpListener::bind("127.0.0.1:80")
+            .expect("WPAD fixture requires free local port 80");
+        let (receipt_tx, receipt_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0_u8; 4096];
+            let count = stream.read(&mut request).unwrap();
+            receipt_tx.send(request[..count].to_vec()).unwrap();
+            let body =
+                format!("function FindProxyForURL(url, host) {{ return 'PROXY {dead}; DIRECT'; }}");
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        });
+
+        let client = enterprise_http_client_with_timeout(Duration::from_secs(15));
+        let request = client
+            .get(format!("{}/policy", destination.uri()))
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap();
+        let response = execute_enterprise_request(&client, request, "WPAD acceptance")
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "wpad-ok");
+        let receipt = String::from_utf8_lossy(
+            &receipt_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("WinHTTP did not retrieve the WPAD fixture"),
+        )
+        .to_ascii_lowercase();
+        assert!(receipt.starts_with("get /wpad.dat "), "{receipt}");
+    }
+
+    #[test]
+    fn enterprise_upload_transport_stays_on_the_original_route_and_trusted_hosts() {
+        let route = "/api/enterprise/storage-binding/mode";
+        let primary = format!("https://screenpipe.com{route}");
+        let secondary = format!("https://screenpi.pe{route}");
+        assert_eq!(
+            alternate_enterprise_endpoint(&primary, route).as_deref(),
+            Some(secondary.as_str())
+        );
+        assert_eq!(
+            alternate_enterprise_endpoint(&secondary, route).as_deref(),
+            Some(primary.as_str())
+        );
+        assert!(alternate_enterprise_endpoint(&primary, "/api/enterprise/ingest").is_none());
+        for origin in [
+            "http://screenpipe.com",
+            "https://screenpipe.com.evil.example",
+            "https://screenpipe.com@customer.example",
+            "https://screenpipe.com:443",
+            "https://enterprise.customer.example",
+        ] {
+            assert!(alternate_enterprise_endpoint(&format!("{origin}{route}"), route).is_none());
+        }
+        assert!(alternate_enterprise_endpoint(&format!("{primary}?override=1"), route).is_none());
+    }
+
+    #[tokio::test]
+    async fn enterprise_upload_transport_recovers_mode_lookup_and_delivers_recording_batch() {
+        let alternate = MockServer::start().await;
+        let mode = "/api/enterprise/storage-binding/mode";
+        let registration = "/api/enterprise/device-sources";
+        let ingest = "/api/enterprise/ingest";
+        let payload = "{\"device_id\":\"fixture-source\"}\n";
+        Mock::given(method("GET"))
+            .and(path(mode))
+            .and(header("X-License-Key", "fixture-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("hosted_ingest"))
+            .expect(1)
+            .mount(&alternate)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(registration))
+            .and(header("X-License-Key", "fixture-key"))
+            .and(body_string(
+                "{\"device_id\":\"fixture-device\",\"source_id\":\"fixture-source\"}",
+            ))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&alternate)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(ingest))
+            .and(header("X-License-Key", "fixture-key"))
+            .and(header("X-Screenpipe-Stable-Device-Id", "fixture-device"))
+            .and(body_string(payload))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&alternate)
+            .await;
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let primary = disconnected_endpoint();
+        let resolved = send_with_enterprise_transport_fallback(
+            &http,
+            http.get(format!("{primary}{mode}"))
+                .header("X-License-Key", "fixture-key"),
+            Some(&format!("{}{mode}", alternate.uri())),
+            "resolve Enterprise upload mode",
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved.text().await.unwrap(), "hosted_ingest");
+        let registered = send_with_enterprise_transport_fallback(
+            &http,
+            http.post(format!("{primary}{registration}"))
+                .header("X-License-Key", "fixture-key")
+                .body("{\"device_id\":\"fixture-device\",\"source_id\":\"fixture-source\"}"),
+            Some(&format!("{}{registration}", alternate.uri())),
+            "register device source",
+        )
+        .await
+        .unwrap();
+        assert!(registered.status().is_success());
+        let receipt = send_with_enterprise_transport_fallback(
+            &http,
+            http.post(format!("{primary}{ingest}"))
+                .header("X-License-Key", "fixture-key")
+                .header("X-Screenpipe-Stable-Device-Id", "fixture-device")
+                .body(payload.as_bytes().to_vec()),
+            Some(&format!("{}{ingest}", alternate.uri())),
+            "upload telemetry",
+        )
+        .await
+        .unwrap();
+        assert!(receipt.status().is_success());
+        alternate.verify().await;
+    }
+
+    #[tokio::test]
+    async fn enterprise_upload_transport_does_not_replay_a_denial_or_ambiguous_post() {
+        let primary = MockServer::start().await;
+        let alternate = MockServer::start().await;
+        Mock::given(path("/mode"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&primary)
+            .await;
+        Mock::given(path("/ingest"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(1)))
+            .mount(&primary)
+            .await;
+        Mock::given(path("/slow-mode"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(1)))
+            .mount(&primary)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/slow-mode"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&alternate)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&alternate)
+            .await;
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = send_with_enterprise_transport_fallback(
+            &http,
+            http.get(format!("{}/mode", primary.uri())),
+            Some(&alternate.uri()),
+            "resolve Enterprise upload mode",
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+        let retried = send_with_enterprise_transport_fallback(
+            &http,
+            http.get(format!("{}/slow-mode", primary.uri()))
+                .timeout(Duration::from_millis(250)),
+            Some(&format!("{}/slow-mode", alternate.uri())),
+            "resolve Enterprise upload mode",
+        )
+        .await
+        .unwrap();
+        assert!(retried.status().is_success());
+        let error = send_with_enterprise_transport_fallback(
+            &http,
+            http.post(format!("{}/ingest", primary.uri()))
+                .timeout(Duration::from_millis(250))
+                .body("pending"),
+            Some(&alternate.uri()),
+            "upload telemetry",
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("timed out"), "{error}");
+        assert_eq!(alternate.received_requests().await.unwrap().len(), 1);
+        alternate.verify().await;
+    }
 }
 
 /// Preserve the originating local recording failure before retention redacts URLs.
@@ -1043,11 +1747,15 @@ async fn post_jsonl_with_identity(
     if let Some(label) = safe_device_label.as_deref() {
         request = request.header("X-Screenpipe-Device-Label", label);
     }
-    let resp = request
-        .body(body)
-        .send()
-        .await
-        .map_err(|e| EnterpriseSyncError::Ingest(http_error_detail("upload telemetry", e)))?;
+    let resp = send_enterprise_upload_request(
+        client,
+        request.body(body),
+        url,
+        "/api/enterprise/ingest",
+        "upload telemetry",
+    )
+    .await
+    .map_err(EnterpriseSyncError::Ingest)?;
 
     let status = resp.status();
     if status.is_success() {
@@ -1187,13 +1895,20 @@ async fn prepare_upload_identity(
     let source_id = local.upload_source_id().await?;
     let base = control_plane_base(&cfg.ingest_url)
         .ok_or_else(|| EnterpriseSyncError::Configuration("invalid control plane URL".into()))?;
-    let response = http
-        .post(format!("{base}/api/enterprise/device-sources"))
+    let endpoint = format!("{base}/api/enterprise/device-sources");
+    let request = http
+        .post(&endpoint)
         .header("X-License-Key", &cfg.license_key)
-        .json(&serde_json::json!({"source_id": source_id, "device_id": cfg.device_id}))
-        .send()
-        .await
-        .map_err(|e| EnterpriseSyncError::Ingest(http_error_detail("register device source", e)))?;
+        .json(&serde_json::json!({"source_id": source_id, "device_id": cfg.device_id}));
+    let response = send_enterprise_upload_request(
+        http,
+        request,
+        &endpoint,
+        "/api/enterprise/device-sources",
+        "register device source",
+    )
+    .await
+    .map_err(EnterpriseSyncError::Ingest)?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Err(EnterpriseSyncError::IngestAuthRejected);
     }
@@ -2610,13 +3325,22 @@ async fn submit_device_logs(
     let identifier = enterprise_log_identifier(&cfg.device_id);
 
     // 1. signed upload URL
-    let signed: serde_json::Value = match http
-        .post(format!("{base}/api/logs"))
-        .json(&serde_json::json!({ "identifier": identifier, "type": "machine" }))
-        .send()
+    let signed: serde_json::Value = match crate::outbound_http::send_no_redirect(
+        http,
+        http.post(format!("{base}/api/logs"))
+            .json(&serde_json::json!({ "identifier": identifier, "type": "machine" })),
+        "request managed support upload",
+        Duration::from_secs(60),
+    )
         .await
-        .and_then(|r| r.error_for_status())
     {
+        Ok(r) if !r.status().is_success() => {
+            warn!(
+                "enterprise sync: device-log url request failed: HTTP {}",
+                r.status()
+            );
+            return None;
+        }
         Ok(r) => match r.json().await {
             Ok(v) => v,
             Err(e) => {
@@ -2643,35 +3367,42 @@ async fn submit_device_logs(
     // Managed collection used to bypass the manual feedback redaction path.
     // Both managed and opted-in builds now share one fail-closed filesystem,
     // size, timeout, and redaction boundary.
-    let mut log_dirs = cfg.log_dirs.clone();
-    if let Some(parent) = cfg.cursor_path.parent() {
-        if !log_dirs.iter().any(|dir| dir == parent) {
-            log_dirs.push(parent.to_path_buf());
-        }
-    }
-    let body = match crate::diagnostic_logs::collect_redacted_from_dirs(&log_dirs).await {
+    let body = match collect_device_logs(cfg).await {
         Ok(body) => body,
         Err(e) => {
             warn!("enterprise sync: device-log redaction failed: {e}");
             return None;
         }
     };
-    if let Err(e) = http
-        .put(&signed_url)
+    match crate::outbound_http::send_no_redirect(
+        http,
+        http.put(&signed_url)
         .header("Content-Type", "text/plain")
-        .body(body)
-        .send()
+            .body(body),
+        "upload managed support bundle",
+        Duration::from_secs(60),
+    )
         .await
-        .and_then(|r| r.error_for_status())
     {
-        warn!("enterprise sync: device-log upload failed: {e}");
+        Ok(response) if response.status().is_success() => {}
+        Ok(response) => {
+            warn!(
+                "enterprise sync: device-log upload failed: HTTP {}",
+                response.status()
+            );
+            return None;
+        }
+        Err(error) => {
+            warn!("enterprise sync: device-log upload failed: {error}");
         return None;
+    }
     }
 
     // 3. confirm (this is what files it for support)
     let metadata = crate::diagnostic_logs::device_metadata();
-    if let Err(e) = http
-        .post(format!("{base}/api/logs/confirm"))
+    match crate::outbound_http::send_no_redirect(
+        http,
+        http.post(format!("{base}/api/logs/confirm"))
         .json(&serde_json::json!({
             "path": path,
             "identifier": identifier,
@@ -2680,15 +3411,36 @@ async fn submit_device_logs(
             "os_version": metadata.os_version,
             "app_version": metadata.app_version,
             "feedback_text": feedback,
-        }))
-        .send()
+            })),
+        "confirm managed support bundle",
+        Duration::from_secs(60),
+    )
         .await
-        .and_then(|r| r.error_for_status())
     {
-        warn!("enterprise sync: device-log confirm failed: {e}");
+        Ok(response) if response.status().is_success() => {}
+        Ok(response) => {
+            warn!(
+                "enterprise sync: device-log confirm failed: HTTP {}",
+                response.status()
+            );
+            return None;
+        }
+        Err(error) => {
+            warn!("enterprise sync: device-log confirm failed: {error}");
         return None;
     }
+    }
     Some(path)
+}
+
+async fn collect_device_logs(cfg: &EnterpriseSyncConfig) -> Result<String, String> {
+    let mut log_dirs = cfg.log_dirs.clone();
+    if let Some(parent) = cfg.cursor_path.parent() {
+        if !log_dirs.iter().any(|dir| dir == parent) {
+            log_dirs.push(parent.to_path_buf());
+        }
+    }
+    crate::diagnostic_logs::collect_redacted_from_dirs(&log_dirs).await
 }
 
 /// Server's answer to the device's log-request poll.
@@ -2700,6 +3452,12 @@ pub struct LogRequestsResponse {
     /// ISO-8601 timestamp of the admin request (echoed back on ack).
     #[serde(default)]
     pub requested_at: Option<String>,
+    #[serde(default)]
+    upload_version: Option<u8>,
+    #[serde(default)]
+    license_id: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
 }
 
 async fn acknowledge_log_request(
@@ -2709,13 +3467,16 @@ async fn acknowledge_log_request(
     requested_at: &str,
     path: &str,
 ) -> bool {
-    let ack = match http
-        .post(url)
-        .header("X-License-Key", &cfg.license_key)
-        .header("X-Device-Id", &cfg.device_id)
-        .json(&serde_json::json!({ "requested_at": requested_at, "path": path }))
-        .send()
-        .await
+    let ack = match send_with_enterprise_transport_fallback(
+        http,
+        http.post(url)
+            .header("X-License-Key", &cfg.license_key)
+            .header("X-Device-Id", &cfg.device_id)
+            .json(&serde_json::json!({ "requested_at": requested_at, "path": path })),
+        None,
+        "acknowledge support log request",
+    )
+    .await
     {
         Ok(response) => response,
         Err(e) => {
@@ -2746,9 +3507,83 @@ async fn fulfill_log_requests(
     http: &reqwest::Client,
     already_handled: Option<&str>,
 ) -> Option<String> {
-    // This worker owns a separate config from the recording sync loop. Resolve
-    // its policy before polling: the startup clone is Blocked, and later policy
-    // changes must also reach this worker while recording is unavailable.
+    // Local MDM restrictions apply even to a policy-aware server. The v1
+    // endpoint authenticates this device and checks hosted diagnostic access
+    // both when issuing the request and when accepting its bundle.
+    if !EnterpriseUploadMode::local_support_allowed(&cfg.ingest_url) {
+        return None;
+    }
+
+    let base = control_plane_base(&cfg.ingest_url)?;
+    let url = format!("{base}/api/enterprise/log-requests");
+
+    let resp = match send_with_enterprise_transport_fallback(
+        http,
+        http.get(&url)
+            .header("X-License-Key", &cfg.license_key)
+            .header("X-Device-Id", &cfg.device_id),
+        None,
+        "poll support log requests",
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            warn!("log-requests: poll failed: {e}");
+            return None;
+        }
+    };
+    if !resp.status().is_success() {
+        warn!("log-requests: poll returned HTTP {}", resp.status());
+        return None;
+    }
+    let pending: LogRequestsResponse = match resp.json().await {
+        Ok(p) => p,
+        Err(e) => {
+            warn!("log-requests: bad payload: {e}");
+            return None;
+        }
+    };
+    if pending.upload_version == Some(1) {
+        let (Some(license_id), Some(device_id)) = (pending.license_id, pending.device_id) else {
+            warn!("log-requests: resumable delivery is missing its workspace or device scope");
+            return None;
+        };
+        let requested_at = if pending.requested {
+            let Some(at) = pending
+                .requested_at
+                .as_deref()
+                .filter(|at| !at.trim().is_empty())
+            else {
+                warn!("log-requests: resumable delivery is missing its request timestamp");
+                return None;
+            };
+            Some(at)
+        } else {
+            None
+        };
+        let scope = support_log_delivery::Scope {
+            control_plane: base,
+            license_id,
+            device_id,
+        };
+        if let Err(error) =
+            support_log_delivery::deliver(cfg, http, &url, scope, requested_at).await
+        {
+            warn!("log-requests: support log delivery pending; retry on next poll: {error}");
+        }
+        return None;
+    }
+    let requested_at = match pending.requested_at {
+        Some(ts) if pending.requested && !ts.trim().is_empty() => ts,
+        _ => return None,
+    };
+    if already_handled == Some(requested_at.as_str()) {
+        return None; // already serviced this request this session
+    }
+
+    // Legacy servers upload via the generic support endpoint. They still need
+    // a successful, fresh storage-policy check before reading any log files.
     if let Err(error) = cfg.resolve_support_mode().await {
         debug!("log-requests: policy resolution failed: {error}");
         return None;
@@ -2763,41 +3598,6 @@ async fn fulfill_log_requests(
     ) {
         debug!("log-requests: disabled for write-only or unresolved mode");
         return None;
-    }
-
-    let base = control_plane_base(&cfg.ingest_url)?;
-    let url = format!("{base}/api/enterprise/log-requests");
-
-    let resp = match http
-        .get(&url)
-        .header("X-License-Key", &cfg.license_key)
-        .header("X-Device-Id", &cfg.device_id)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            debug!("log-requests: poll failed: {e}");
-            return None;
-        }
-    };
-    if !resp.status().is_success() {
-        debug!("log-requests: GET {} -> {}", url, resp.status());
-        return None;
-    }
-    let pending: LogRequestsResponse = match resp.json().await {
-        Ok(p) => p,
-        Err(e) => {
-            warn!("log-requests: bad payload: {e}");
-            return None;
-        }
-    };
-    let requested_at = match pending.requested_at {
-        Some(ts) if pending.requested && !ts.trim().is_empty() => ts,
-        _ => return None,
-    };
-    if already_handled == Some(requested_at.as_str()) {
-        return None; // already serviced this request this session
     }
 
     info!("enterprise sync: admin requested device logs — collecting + uploading");
@@ -3069,6 +3869,7 @@ pub async fn run(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     on_auth_rejected: Option<Arc<dyn Fn() + Send + Sync>>,
     recording_startup_delay: Duration,
+    policy_http: tokio::sync::watch::Sender<Option<reqwest::Client>>,
 ) {
     info!(
         "enterprise sync: starting for device={} ingest_url={}",
@@ -3076,6 +3877,7 @@ pub async fn run(
     );
 
     let http = enterprise_http_client();
+    policy_http.send_replace(Some(http.clone()));
 
     let (screenshot_config, screenshot_updates) = tokio::sync::watch::channel(cfg.clone());
     let mut log_request_loop = screenshot_delivery::Worker(tokio::spawn(run_log_request_loop(
@@ -3390,6 +4192,7 @@ pub(crate) mod tests {
             shutdown,
             None,
             Duration::from_secs(60),
+            tokio::sync::watch::channel(None).0,
         )));
         tokio::time::timeout(Duration::from_secs(10), async {
             report_started.notified().await;
@@ -3441,17 +4244,25 @@ pub(crate) mod tests {
             .mount(&server)
             .await;
         wiremock::Mock::given(wiremock::matchers::path("/api/enterprise/log-requests"))
-            .respond_with(wiremock::ResponseTemplate::new(200))
-            .expect(0)
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"requested": true, "requested_at": "2026-12-03T12:00:00Z"}),
+            ))
+            .expect(1)
             .mount(&server)
             .await;
         let dir = TempDir::new().unwrap();
-        // A previously readable worker must stop polling when policy changes.
+        // A previously readable worker must stop collecting when policy changes.
         let mut cfg = test_cfg(&dir, format!("{}/api/enterprise/ingest", server.uri()));
 
         let handled = fulfill_log_requests(&mut cfg, &enterprise_http_client(), None).await;
 
         assert!(handled.is_none());
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
         assert!(matches!(
             cfg.upload_mode,
             EnterpriseUploadMode::DirectWriteOnly(_)
@@ -3471,7 +4282,7 @@ pub(crate) mod tests {
                 wiremock::ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({ "desired_mode": "direct_upload_readable" })),
             )
-            .expect(1)
+            .expect(0)
             .mount(&server)
             .await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
@@ -3616,6 +4427,131 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn support_log_delivery_reuses_the_redacted_bundle_after_interruption() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _mode_env = UploadModeEnvGuard::clear();
+        let server = wiremock::MockServer::start().await;
+        let dir = TempDir::new().unwrap();
+        let ingest = format!("{}/api/enterprise/ingest", server.uri());
+        let log = dir.path().join("screenpipe-app.log");
+        let failed_route = enterprise_transport_log(
+            "deliver support log bundle",
+            "support.fixture.invalid",
+            "failed-proxy.fixture.invalid:43128",
+            "connect_failure",
+        );
+        let direct_route = enterprise_transport_log(
+            "deliver support log bundle",
+            "support.fixture.invalid",
+            "DIRECT",
+            "http_200",
+        );
+        std::fs::write(
+            &log,
+            format!(
+                "INFO startup failed before capture began\nINFO {failed_route}\nINFO {direct_route}\nINFO proxy_url=http://fixture-proxy-user:fixture-proxy-password@failed-proxy.fixture.invalid:43128 X-License-Key=fixture-license request_url=https://support.fixture.invalid/upload?signature=fixture-query-secret\n"
+            ),
+        )
+        .unwrap();
+        let mut cfg = test_cfg(&dir, ingest.clone());
+        let http = enterprise_http_client();
+        let journal = dir.path().join("enterprise_support_log_pending.json");
+        let requested_at = "2026-12-01T18:48:14.943328+00:00";
+
+        for status in [503, 200] {
+            server.reset().await;
+            wiremock::Mock::given(wiremock::matchers::path(
+                "/api/enterprise/storage-binding/mode",
+            ))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .expect(0)
+            .mount(&server)
+            .await;
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path("/api/enterprise/log-requests"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({
+                        "requested": true, "requested_at": requested_at, "upload_version": 1,
+                        "license_id": "workspace-1", "device_id": "canonical-dev-1"
+                    }),
+                ))
+                .expect(1)
+                .mount(&server)
+                .await;
+            wiremock::Mock::given(wiremock::matchers::method("PUT"))
+                .and(wiremock::matchers::path("/api/enterprise/log-requests"))
+                .and(wiremock::matchers::header("x-log-requested-at", requested_at))
+                .and(wiremock::matchers::header("x-license-key", "sek_test"))
+                .and(wiremock::matchers::header("x-device-id", "dev-1"))
+                .respond_with(wiremock::ResponseTemplate::new(status).set_body_json(
+                    serde_json::json!({"ok": true, "path": "logs/machine/enterprise-auto-dev-1/bundle.log"}),
+                ))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let saved: Option<serde_json::Value> = std::fs::read(&journal)
+                .ok()
+                .map(|bytes| serde_json::from_slice(&bytes).unwrap());
+            assert!(fulfill_log_requests(&mut cfg, &http, None).await.is_none());
+            let requests = server.received_requests().await.unwrap();
+            let upload = requests
+                .iter()
+                .find(|request| request.method.as_str() == "PUT")
+                .unwrap();
+            let body = std::str::from_utf8(&upload.body).unwrap();
+            assert!(body.contains("startup failed before capture began"));
+            assert!(body.contains("route=failed-proxy.fixture.invalid:43128"));
+            assert!(body.contains("outcome=connect_failure"));
+            assert!(body.contains("route=DIRECT"));
+            assert!(body.contains("outcome=http_200"));
+            assert!(!body.contains("fixture-proxy-password"));
+            assert!(!body.contains("fixture-license"));
+            assert!(!body.contains("fixture-query-secret"));
+            assert!(!body.contains("different launch"));
+
+            if status == 503 {
+                let contents = std::fs::read_to_string(&journal).unwrap();
+                assert!(!contents.contains("sek_test"));
+                let pending: serde_json::Value = serde_json::from_str(&contents).unwrap();
+                assert_eq!(pending["body"].as_str(), Some(body));
+                std::fs::write(&log, "INFO different launch\n").unwrap();
+                cfg = test_cfg(&dir, ingest.clone());
+            } else {
+                assert_eq!(saved.unwrap()["body"].as_str(), Some(body));
+                assert!(!journal.exists());
+            }
+            server.verify().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn local_write_only_policy_prevents_support_poll_and_collection() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _mode_env = UploadModeEnvGuard::clear();
+        let server = wiremock::MockServer::start().await;
+        let dir = TempDir::new().unwrap();
+        let mut cfg = test_cfg(&dir, format!("{}/api/enterprise/ingest", server.uri()));
+        for mode in [
+            "direct_upload_write_only",
+            "direct_upload_encrypted",
+            "invalid",
+        ] {
+            std::env::set_var("SCREENPIPE_ENTERPRISE_UPLOAD_MODE", mode);
+            assert!(
+                fulfill_log_requests(&mut cfg, &enterprise_http_client(), None)
+                    .await
+                    .is_none()
+            );
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert!(!dir
+            .path()
+            .join("enterprise_support_log_pending.json")
+            .exists());
+    }
+
+    #[tokio::test]
     async fn log_requests_revoke_stale_readable_policy_and_recover_after_lookup_failure() {
         let _env_lock = ENV_LOCK.lock().unwrap();
         let _mode_env = UploadModeEnvGuard::clear();
@@ -3634,8 +4570,10 @@ pub(crate) mod tests {
             .mount(&server)
             .await;
         wiremock::Mock::given(wiremock::matchers::path("/api/enterprise/log-requests"))
-            .respond_with(wiremock::ResponseTemplate::new(200))
-            .expect(0)
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"requested": true, "requested_at": "2026-12-03T12:00:00Z"}),
+            ))
+            .expect(1)
             .mount(&server)
             .await;
 
@@ -3661,7 +4599,7 @@ pub(crate) mod tests {
             .and(wiremock::matchers::header("x-device-id", "dev-1"))
             .respond_with(
                 wiremock::ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({ "requested": false })),
+                    .set_body_json(serde_json::json!({ "requested": true, "requested_at": "2026-12-03T12:00:00Z" })),
             )
             .expect(1)
             .mount(&server)
@@ -3669,10 +4607,7 @@ pub(crate) mod tests {
 
         // The log worker recovers without running recording sync or changing keys.
         assert!(fulfill_log_requests(&mut cfg, &http, None).await.is_none());
-        assert!(matches!(
-            cfg.upload_mode,
-            EnterpriseUploadMode::HostedIngest
-        ));
+        assert!(matches!(cfg.upload_mode, EnterpriseUploadMode::HostedIngest));
     }
 
     #[tokio::test]
@@ -4769,6 +5704,7 @@ pub(crate) mod tests {
             shutdown,
             None,
             Duration::ZERO,
+            tokio::sync::watch::channel(None).0,
         ));
         tokio::time::timeout(Duration::from_secs(10), async {
             while !std::fs::read_to_string(&log_path)
@@ -6126,6 +7062,7 @@ pub(crate) mod tests {
             shutdown,
             None,
             Duration::ZERO,
+            tokio::sync::watch::channel(None).0,
         ));
 
         // Ten failures cover the old doubling sequence through its hour cap.
@@ -9048,7 +9985,14 @@ pub(crate) mod tests {
         let dir = TempDir::new().unwrap();
         let cfg = frame_test_cfg(&server.uri(), &dir);
         let (_stop, shutdown) = tokio::sync::watch::channel(false);
-        let worker = tokio::spawn(run(cfg, Arc::new(Stalled), shutdown, None, Duration::ZERO));
+        let worker = tokio::spawn(run(
+            cfg,
+            Arc::new(Stalled),
+            shutdown,
+            None,
+            Duration::ZERO,
+            tokio::sync::watch::channel(None).0,
+        ));
         let result = tokio::time::timeout(Duration::from_secs(3), uploaded.notified()).await;
         worker.abort();
         let _ = worker.await;

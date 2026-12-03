@@ -5,6 +5,8 @@
 use log::{error, info, warn};
 use reqwest::Client;
 use screenpipe_engine::telemetry_context::TelemetryContext;
+use screenpipe_redact::adapters::tinfoil::{TINFOIL_CONFIGURED_MODEL, TINFOIL_REDACTOR_VERSION};
+use screenpipe_redact::text_pii_metrics::{self, TextPiiCounts};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
@@ -19,10 +21,9 @@ use tracing::instrument::WithSubscriber;
 static TELEMETRY_CONSENT: AtomicBool = AtomicBool::new(true);
 
 pub(crate) fn set_consent(enabled: bool) {
-    TELEMETRY_CONSENT.store(
-        enabled && !screenpipe_engine::analytics::telemetry_disabled_by_env(),
-        Ordering::SeqCst,
-    );
+    let enabled = enabled && !screenpipe_engine::analytics::telemetry_disabled_by_env();
+    TELEMETRY_CONSENT.store(enabled, Ordering::SeqCst);
+    text_pii_metrics::set_enabled(enabled && !cfg!(debug_assertions));
 }
 
 pub(crate) fn consent_enabled() -> bool {
@@ -236,13 +237,12 @@ impl AnalyticsManager {
             return;
         }
 
-        match self
-            .client
-            .get("https://screenpipe.com/api/attribution")
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await
-        {
+        match crate::outbound_http::send(
+            &self.client,
+            self.client.get("https://screenpipe.com/api/attribution").timeout(Duration::from_secs(5)),
+            "fetch attribution",
+            Duration::from_secs(5),
+        ).await {
             Ok(resp) => {
                 if let Ok(body) = resp.json::<serde_json::Value>().await {
                     if body.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -321,7 +321,12 @@ impl AnalyticsManager {
             "event": "$identify",
             "properties": serde_json::Value::Object(props),
         });
-        let _ = self.client.post(&url).json(&payload).send().await;
+        let _ = crate::outbound_http::send(
+            &self.client,
+            self.client.post(&url).json(&payload),
+            "send analytics identity",
+            EVENT_REQUEST_TIMEOUT,
+        ).await;
     }
 
     /// Keep best-effort telemetry off the recording-health loop. The request
@@ -475,13 +480,12 @@ impl AnalyticsManager {
             TelemetryContext::from_env().insert_posthog_properties(payload_props);
         }
 
-        let response = self
-            .client
-            .post(posthog_url)
-            .timeout(EVENT_REQUEST_TIMEOUT)
-            .json(&payload)
-            .send()
-            .await?;
+        let response = crate::outbound_http::send(
+            &self.client,
+            self.client.post(posthog_url).timeout(EVENT_REQUEST_TIMEOUT).json(&payload),
+            "send analytics event",
+            EVENT_REQUEST_TIMEOUT,
+        ).await?;
 
         let status = response.status();
         if !status.is_success() {
@@ -549,6 +553,7 @@ impl AnalyticsManager {
     async fn report_recording_reliability(&self) {
         use screenpipe_core::{raw_capture_ledger as ledger, raw_capture_metrics as metrics};
         let mut previous = metrics::snapshot();
+        let mut previous_text_pii = TextPiiCounts::default();
         let mut since = std::time::Instant::now();
         let mut process_info = System::new();
         let mut process_sampled = false;
@@ -559,11 +564,13 @@ impl AnalyticsManager {
             timer.tick().await;
             if !consent_enabled() || !self.enabled.load(Ordering::SeqCst) {
                 previous = metrics::snapshot();
+                previous_text_pii = text_pii_metrics::snapshot();
                 since = std::time::Instant::now();
                 process_sampled = false;
                 continue;
             }
 
+            previous_text_pii = self.report_tinfoil_text_pii(previous_text_pii).await;
             let current = metrics::snapshot();
             let measured_at = std::time::Instant::now();
             let deltas: std::collections::BTreeMap<_, _> = current
@@ -608,6 +615,37 @@ impl AnalyticsManager {
             previous = current;
             since = measured_at;
         }
+    }
+
+    async fn report_tinfoil_text_pii(&self, previous: TextPiiCounts) -> TextPiiCounts {
+        let current = text_pii_metrics::snapshot();
+        if current == previous || !consent_enabled() {
+            return previous;
+        }
+        if TelemetryContext::from_env().enterprise_license_hash.is_none() {
+            return current;
+        }
+        let properties = json!({
+            "backend": "tinfoil",
+            "configured_model_version": TINFOIL_CONFIGURED_MODEL,
+            "adapter_version": TINFOIL_REDACTOR_VERSION,
+            "os": std::env::consts::OS,
+            "attempts": current.attempts - previous.attempts,
+            "model_unavailable": current.model_unavailable - previous.model_unavailable,
+            "inference_errors": current.inference_errors - previous.inference_errors,
+            "attestation_errors": current.attestation_errors - previous.attestation_errors,
+            "other_request_errors": current.other_request_errors - previous.other_request_errors,
+            "regex_fallbacks": current.regex_fallbacks - previous.regex_fallbacks,
+            "blocked_completions": current.blocked_completions - previous.blocked_completions,
+        });
+        if let Err(error) = self
+            .send_event("tinfoil_text_pii_reliability_v1", Some(properties))
+            .await
+        {
+            warn!("failed to send Tinfoil text PII reliability metrics: {error}");
+            return previous;
+        }
+        current
     }
 
     /// Read feature configuration from the store file on disk.

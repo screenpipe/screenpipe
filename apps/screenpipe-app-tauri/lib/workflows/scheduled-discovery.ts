@@ -1,17 +1,17 @@
 // screenpipe — AI that knows everything you've seen, said, or heard
 // https://screenpipe.com
 
+import { RETIRED_WORKFLOW_TASKS, WORKFLOW_TASKS } from "./task-names";
 import { trackWorkflowOutcome } from "./notification";
 import { requireWorkflowsRollout, syncWorkflowsRollout } from "./rollout";
 import { localFetch } from "@/lib/api";
+import { isRecorderStarting } from "@/lib/recorder-startup";
 import type { WorkflowAnalysis, WorkflowAnalysisErrorCode, WorkflowAnalysisJob, WorkflowMap } from "@screenpipe/workflows-ui";
 
 function workflowError(message: string, errorCode: WorkflowAnalysisErrorCode) {
   return Object.assign(new Error(message), { errorCode });
 }
 
-export const WORKFLOW_TASKS = ["workflow-discover", "workflow-deepen", "workflow-review", "workflow-maintain"] as const;
-const LEGACY_TASKS = ["workflow-activity", "workflow-patterns", "workflow-procedures", "workflow-timing", "workflow-discovery"];
 const TASK = "workflow-review";
 async function request(path: string, body?: unknown, signal?: AbortSignal) {
   const response = await localFetch(path, body === undefined ? (signal ? { signal } : undefined) : {
@@ -71,7 +71,7 @@ export async function enableWorkflowTask() {
   await syncWorkflowsRollout(true);
   // Explicit opt-in replaces the old group, preserving its files and custom prompts.
   // A disabled old pipe can still be inspected or re-enabled by its owner.
-  for (const task of LEGACY_TASKS) {
+  for (const task of RETIRED_WORKFLOW_TASKS) {
     const response = await localFetch(`/pipes/${task}`);
     if (response.status === 404) continue;
     if (!response.ok) throw new Error("Could not inspect the previous workflow tasks.");
@@ -101,6 +101,14 @@ export async function disableWorkflowTasks() {
 }
 
 export async function loadScheduledCatalog(signal?: AbortSignal): Promise<WorkflowAnalysis | null> {
+  // The HTTP port opens after startup. Use the native phase so recovery
+  // cannot depend on the webview's wording for a failed connection.
+  const starting = await isRecorderStarting();
+  signal?.throwIfAborted();
+  if (starting) {
+    throw Object.assign(new Error("Screenpipe is starting"), { status: 503 });
+  }
+
   const controller = new AbortController();
   const cancel = () => controller.abort();
   if (signal?.aborted) cancel();

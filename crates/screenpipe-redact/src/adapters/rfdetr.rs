@@ -77,7 +77,7 @@ use crate::RedactError;
 use crate::SpanLabel;
 
 const RFDETR_NAME: &str = "rfdetr";
-pub(crate) const RFDETR_VERSION: u32 = 108; // matches rfdetr_v108b.onnx (W16A32 dl36, 768px, V4 real+synth bridge)
+pub(crate) const RFDETR_VERSION: u32 = 114; // matches rfdetr_v114b.onnx (W16A32 dl36, 768px, V5 layer-decoupled spatial/head bridge)
 
 #[cfg(feature = "onnx-cpu")]
 const NUM_CLASSES: usize = 12;
@@ -192,14 +192,14 @@ impl Default for RfdetrConfig {
 }
 
 impl RfdetrConfig {
-    /// `~/.screenpipe/models/rfdetr_v108b.onnx`. Created lazily by
+    /// `~/.screenpipe/models/rfdetr_v114b.onnx`. Created lazily by
     /// [`Self::ensure_model_present`] on first run.
     pub fn default_model_path() -> PathBuf {
         dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".screenpipe")
             .join("models")
-            .join("rfdetr_v108b.onnx")
+            .join("rfdetr_v114b.onnx")
     }
 
     /// `~/.screenpipe/models/pii_role_fusion_v4.onnx` — canonical local cache
@@ -212,22 +212,22 @@ impl RfdetrConfig {
             .join("pii_role_fusion_v4.onnx")
     }
 
-    /// Immutable public download URL for the canonical `rfdetr_v108b.onnx`
+    /// Immutable public download URL for the canonical `rfdetr_v114b.onnx`
     /// (`35.16 MiB` HTTP gzip), pinned to an exact `models-static` commit so a
     /// model bump goes through a deliberate code change (URL + expected SHA-256
     /// + [`RFDETR_VERSION`] all bumped together).
     pub const HF_DOWNLOAD_URL: &'static str =
-        "https://raw.githubusercontent.com/screenpipe/privacy-filter/6e3d5f7ea20ad43fab39a292c0f273ee13701c62/rfdetr_v108b.onnx";
+        "https://raw.githubusercontent.com/screenpipe/privacy-filter/de7eb5b344f370b26efdaf6c74471f7431072443/rfdetr_v114b.onnx";
 
-    /// Expected SHA-256 of the canonical `rfdetr_v108b.onnx`. Verified
+    /// Expected SHA-256 of the canonical `rfdetr_v114b.onnx`. Verified
     /// after every download before atomic rename into place.
     pub const EXPECTED_SHA256: &'static str =
-        "884018d88343ab1ceb0aeb18f558bc76cac6fb7100f8760cdc28aed809e18dfd";
+        "edc4a751e2f7dfce0d67f6caa6f0af4d88f1a108f6dcf7400bd0c54b0deb6c43";
 
     /// Pinned public download URL + SHA-256 for `pii_role_fusion_v4.onnx`
     /// (`1.68 MiB` HTTP gzip; combined `36.84 MiB < 40 MB`).
     pub const ROLE_HF_DOWNLOAD_URL: Option<&'static str> = Some(
-        "https://raw.githubusercontent.com/screenpipe/privacy-filter/6e3d5f7ea20ad43fab39a292c0f273ee13701c62/pii_role_fusion_v4.onnx",
+        "https://raw.githubusercontent.com/screenpipe/privacy-filter/de7eb5b344f370b26efdaf6c74471f7431072443/pii_role_fusion_v4.onnx",
     );
     pub const ROLE_EXPECTED_SHA256: Option<&'static str> =
         Some("5dec3c65565b1229b40be401fb7246f962a8099694e0cefcf13f04555ca14789");
@@ -402,14 +402,26 @@ mod imp {
                 // preserves full CPU parity at ~114-201 ms p50 vs ~926 ms CPU fallback.
                 #[cfg(feature = "onnx-coreml")]
                 #[allow(unused_mut)]
-                let mut builder = builder.with_execution_providers([
-                    ort::ep::CoreML::default()
+                let mut builder = {
+                    let mut coreml = ort::ep::CoreML::default()
                         .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
                         .with_compute_units(ort::ep::coreml::ComputeUnits::CPUAndGPU)
-                        .with_subgraphs(true)
-                        .build(),
-                    ort::ep::CPU::default().with_arena_allocator(false).build(),
-                ])?;
+                        .with_static_input_shapes(true)
+                        .with_subgraphs(true);
+                    if let (Some(parent), Some(stem)) = (
+                        model_path.parent(),
+                        model_path.file_stem().and_then(|s| s.to_str()),
+                    ) {
+                        let cache_dir = parent.join("coreml-cache-v1").join(stem);
+                        if std::fs::create_dir_all(&cache_dir).is_ok() {
+                            coreml = coreml.with_model_cache_dir(cache_dir.to_string_lossy());
+                        }
+                    }
+                    builder.with_execution_providers([
+                        coreml.build(),
+                        ort::ep::CPU::default().with_arena_allocator(false).build(),
+                    ])?
+                };
                 #[cfg(feature = "onnx-directml")]
                 let mut builder = builder.with_execution_providers([
                     ort::ep::DirectML::default().with_device_id(0).build(),
@@ -538,14 +550,25 @@ mod imp {
                     .cfg
                     .conf_threshold
                     .min(crate::role_fusion::ROLE_PROPOSAL_FLOOR);
-                let windows = if !self.cfg.tiled_inference || !big {
-                    vec![(0, 0, orig_w, orig_h)]
-                } else {
-                    inference_windows(orig_w, orig_h)
-                };
-                let mut raw_props = Vec::new();
-                for (x, y, w, h) in windows {
-                    raw_props.extend(self.infer_window_proposals(&img, x, y, w, h, prop_floor)?);
+                let hint_floor = prop_floor.min(0.04);
+                let whole_hints =
+                    self.infer_window_proposals(&img, 0, 0, orig_w, orig_h, hint_floor)?;
+                let mut raw_props: Vec<_> = whole_hints
+                    .iter()
+                    .filter(|p| p.score >= prop_floor)
+                    .cloned()
+                    .collect();
+                if self.cfg.tiled_inference && big {
+                    for (x, y, w, h) in select_a11y_tile_windows(
+                        orig_w,
+                        orig_h,
+                        self.input_size,
+                        nodes,
+                        &whole_hints,
+                    ) {
+                        raw_props
+                            .extend(self.infer_window_proposals(&img, x, y, w, h, prop_floor)?);
+                    }
                 }
                 let nms_props = crate::role_fusion::suppress_proposal_overlaps(raw_props, 0.55);
                 let fused = self.run_role_fusion(role_mutex, &nms_props, nodes, orig_w, orig_h)?;
@@ -556,6 +579,26 @@ mod imp {
             let mut regions = if !self.cfg.tiled_inference || !big {
                 let regions = self.infer_window(&img, 0, 0, orig_w, orig_h)?;
                 self.extend_wrapped_secrets(&img, regions)
+            } else if let Some(nodes) = non_empty_ax {
+                let hint_floor = self.cfg.conf_threshold.min(0.04);
+                let whole_props =
+                    self.infer_window_proposals(&img, 0, 0, orig_w, orig_h, hint_floor)?;
+                let whole_regions: Vec<ImageRegion> = whole_props
+                    .iter()
+                    .filter(|p| p.score >= self.cfg.conf_threshold)
+                    .map(|p| ImageRegion {
+                        bbox: p.bbox,
+                        label: p.label,
+                        score: p.score,
+                    })
+                    .collect();
+                let mut all = self.extend_wrapped_secrets(&img, whole_regions);
+                for (x, y, w, h) in
+                    select_a11y_tile_windows(orig_w, orig_h, self.input_size, nodes, &whole_props)
+                {
+                    all.extend(self.infer_window(&img, x, y, w, h)?);
+                }
+                suppress_overlaps(all)
             } else {
                 // UNION of the whole frame and 2×2 tiles — the tiles ADD to the
                 // whole-frame pass, they do not replace it.
@@ -720,35 +763,42 @@ mod imp {
             win_h: u32,
             min_floor: f32,
         ) -> Result<Vec<crate::role_fusion::VisionProposal>, RedactError> {
-            let window;
-            let src: &image::RgbImage =
-                if ox == 0 && oy == 0 && win_w == img.width() && win_h == img.height() {
-                    img
-                } else {
-                    window = image::imageops::crop_imm(img, ox, oy, win_w, win_h).to_image();
-                    &window
-                };
-            let resized = image::imageops::resize(
-                src,
-                self.input_size,
-                self.input_size,
-                image::imageops::FilterType::Triangle,
-            );
+            let resized = if ox == 0 && oy == 0 && win_w == img.width() && win_h == img.height() {
+                image::imageops::resize(
+                    img,
+                    self.input_size,
+                    self.input_size,
+                    image::imageops::FilterType::Triangle,
+                )
+            } else {
+                let sub = image::imageops::crop_imm(img, ox, oy, win_w, win_h);
+                image::imageops::resize(
+                    &*sub,
+                    self.input_size,
+                    self.input_size,
+                    image::imageops::FilterType::Triangle,
+                )
+            };
 
-            // ImageNet mean/std → NCHW float32.
+            // ImageNet mean/std → contiguous planar NCHW float32 (auto-vectorized FMA).
             let s = self.input_size as usize;
-            let mean = [0.485f32, 0.456, 0.406];
-            let std = [0.229f32, 0.224, 0.225];
-            let mut input = Array4::<f32>::zeros((1, 3, s, s));
-            for (x, y, px) in resized.enumerate_pixels() {
-                let (xi, yi) = (x as usize, y as usize);
-                let r = px[0] as f32 / 255.0;
-                let g = px[1] as f32 / 255.0;
-                let b = px[2] as f32 / 255.0;
-                input[[0, 0, yi, xi]] = (r - mean[0]) / std[0];
-                input[[0, 1, yi, xi]] = (g - mean[1]) / std[1];
-                input[[0, 2, yi, xi]] = (b - mean[2]) / std[2];
+            let plane = s * s;
+            let mut nchw = vec![0.0f32; 3 * plane];
+            let (r_plane, rest) = nchw.split_at_mut(plane);
+            let (g_plane, b_plane) = rest.split_at_mut(plane);
+            const INV_STD: [f32; 3] = [
+                1.0 / (255.0 * 0.229),
+                1.0 / (255.0 * 0.224),
+                1.0 / (255.0 * 0.225),
+            ];
+            const NEG_MEAN_OVER_STD: [f32; 3] = [-0.485 / 0.229, -0.456 / 0.224, -0.406 / 0.225];
+            for (i, px) in resized.as_raw().chunks_exact(3).enumerate() {
+                r_plane[i] = (px[0] as f32).mul_add(INV_STD[0], NEG_MEAN_OVER_STD[0]);
+                g_plane[i] = (px[1] as f32).mul_add(INV_STD[1], NEG_MEAN_OVER_STD[1]);
+                b_plane[i] = (px[2] as f32).mul_add(INV_STD[2], NEG_MEAN_OVER_STD[2]);
             }
+            let input = Array4::<f32>::from_shape_vec((1, 3, s, s), nchw)
+                .map_err(rt_err("rfdetr nchw shape"))?;
 
             let mut session = self
                 .session
@@ -865,6 +915,89 @@ mod imp {
             }
         }
         out
+    }
+
+    /// Select which 2×2 quadrant tiles (beyond the mandatory whole-frame pass)
+    /// actually need 2× magnification when accessibility bounds are available.
+    ///
+    /// When `nodes` lacks clean desktop viewport coverage (`< 4` bounded nodes,
+    /// e.g. canvas, remote desktop, VMs, or un-instrumented windows), all four
+    /// quadrant tiles run unconditionally — identical to pure-vision tiling.
+    ///
+    /// When `nodes` has clean bounds, quadrant tile `t` runs iff:
+    /// 1. Any whole-frame vision proposal (`score >= 0.08`) overlaps `t`, OR
+    /// 2. Any editable / password / credential-hinted AX control overlaps `t`, OR
+    /// 3. Any non-container AX node overlapping `t` shrinks below `9.0 px`
+    ///    vertical height in the `input_size × input_size` whole-frame pass.
+    pub(super) fn select_a11y_tile_windows(
+        orig_w: u32,
+        orig_h: u32,
+        input_size: u32,
+        nodes: &[crate::a11y_context::AxNode],
+        whole_frame_props: &[crate::role_fusion::VisionProposal],
+    ) -> Vec<(u32, u32, u32, u32)> {
+        let tiles: Vec<(u32, u32, u32, u32)> = inference_windows(orig_w, orig_h)
+            .into_iter()
+            .skip(1)
+            .collect();
+        if orig_w == 0 || orig_h == 0 {
+            return Vec::new();
+        }
+        let bounded_count = nodes
+            .iter()
+            .filter_map(|n| n.bounds)
+            .filter(|b| b.width > 0.0 && b.height > 0.0)
+            .count();
+        let has_viewport_span = nodes
+            .iter()
+            .filter_map(|n| n.bounds)
+            .any(|b| b.width >= 0.20);
+        if bounded_count < 4 || !has_viewport_span {
+            return tiles;
+        }
+
+        let rects_intersect =
+            |ax: u32, ay: u32, aw: u32, ah: u32, bx: u32, by: u32, bw: u32, bh: u32| -> bool {
+                let ax2 = ax.saturating_add(aw);
+                let ay2 = ay.saturating_add(ah);
+                let bx2 = bx.saturating_add(bw);
+                let by2 = by.saturating_add(bh);
+                ax < bx2 && bx < ax2 && ay < by2 && by < ay2
+            };
+
+        let eff_h_scale = orig_h.min(input_size.max(320)) as f32;
+        tiles
+            .into_iter()
+            .filter(|&(tx, ty, tw, th)| {
+                if whole_frame_props.iter().any(|p| {
+                    p.score >= 0.04
+                        && rects_intersect(
+                            tx, ty, tw, th, p.bbox[0], p.bbox[1], p.bbox[2], p.bbox[3],
+                        )
+                }) {
+                    return true;
+                }
+                let nx0 = tx as f32 / orig_w as f32;
+                let ny0 = ty as f32 / orig_h as f32;
+                let nx1 = (tx + tw) as f32 / orig_w as f32;
+                let ny1 = (ty + th) as f32 / orig_h as f32;
+
+                nodes.iter().any(|n| {
+                    let Some(b) = n.bounds else { return false };
+                    let bx1 = b.left + b.width;
+                    let by1 = b.top + b.height;
+                    if b.left >= nx1 || nx0 >= bx1 || b.top >= ny1 || ny0 >= by1 {
+                        return false;
+                    }
+                    if n.is_editable || n.is_password || n.has_cred_hint {
+                        return true;
+                    }
+                    // Leaf/line-sized node (< 8% screen height) that shrinks
+                    // below 9 px in the whole-frame input tensor needs zoom.
+                    b.height > 0.0 && b.height <= 0.08 && (b.height * eff_h_scale) < 9.0
+                })
+            })
+            .collect()
     }
 
     /// Greedy IoU suppression across tiles.
@@ -1125,20 +1258,97 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "onnx-cpu")]
+    #[test]
+    fn a11y_tile_pruning_skips_clean_ultrawide_tiles_and_zooms_hints_or_inputs() {
+        use crate::a11y_context::{AxNode, NormalizedBounds};
+        use crate::role_fusion::VisionProposal;
+
+        let mk_node = |l: f32, t: f32, w: f32, h: f32, editable: bool| AxNode {
+            role: if editable {
+                "AXTextField"
+            } else {
+                "AXStaticText"
+            }
+            .into(),
+            subrole: None,
+            landmark: "main".into(),
+            depth: 2,
+            parent_idx: 0,
+            bounds: Some(NormalizedBounds {
+                left: l,
+                top: t,
+                width: w,
+                height: h,
+            }),
+            is_editable: editable,
+            is_focused: editable,
+            is_selected: false,
+            is_password: false,
+            is_keyboard_focusable: editable,
+            has_cred_hint: false,
+        };
+
+        // 1. Sparse / missing AX coverage (< 4 nodes) -> runs all 4 quadrant tiles.
+        let sparse = vec![mk_node(0.0, 0.0, 1.0, 1.0, false)];
+        assert_eq!(
+            imp::select_a11y_tile_windows(2560, 1080, 768, &sparse, &[]).len(),
+            4
+        );
+
+        // 2. Clean 2560x1080 desktop with normal 16px text lines (16/1080 = 0.0148 -> 11.4px @768)
+        //    and zero vision proposals -> skips all 4 quadrant tiles (whole-frame only).
+        let clean_nodes = vec![
+            mk_node(0.0, 0.0, 1.0, 1.0, false),
+            mk_node(0.05, 0.10, 0.35, 0.015, false),
+            mk_node(0.05, 0.14, 0.35, 0.015, false),
+            mk_node(0.55, 0.20, 0.35, 0.015, false),
+            mk_node(0.55, 0.70, 0.35, 0.015, false),
+        ];
+        assert!(
+            imp::select_a11y_tile_windows(2560, 1080, 768, &clean_nodes, &[]).is_empty(),
+            "clean readable desktop frame with zero hints should run whole-frame only"
+        );
+
+        // 3. Editable input in bottom-right quadrant -> zooms only overlapping tile(s).
+        let mut with_input = clean_nodes.clone();
+        with_input.push(mk_node(0.80, 0.85, 0.15, 0.025, true));
+        let input_tiles = imp::select_a11y_tile_windows(2560, 1080, 768, &with_input, &[]);
+        assert_eq!(
+            input_tiles.len(),
+            1,
+            "only bottom-right quadrant should zoom"
+        );
+
+        // 4. Low-confidence whole-frame vision hint (score = 0.10) in top-left -> zooms top-left.
+        let hint = VisionProposal {
+            bbox: [100, 80, 140, 18],
+            label: SpanLabel::Secret,
+            score: 0.10,
+            probs12: [0.0; 12],
+        };
+        let hint_tiles = imp::select_a11y_tile_windows(2560, 1080, 768, &clean_nodes, &[hint]);
+        assert_eq!(
+            hint_tiles.len(),
+            1,
+            "only top-left quadrant should zoom on hint"
+        );
+    }
+
     #[test]
     fn shipped_model_constants_are_coherent() {
-        assert_eq!(RFDETR_VERSION, 108, "model bump must move the version");
+        assert_eq!(RFDETR_VERSION, 114, "model bump must move the version");
         assert!(
-            RfdetrConfig::default_model_path().ends_with(Path::new("rfdetr_v108b.onnx")),
+            RfdetrConfig::default_model_path().ends_with(Path::new("rfdetr_v114b.onnx")),
             "default filename must track RFDETR_VERSION"
         );
         assert!(
-            RfdetrConfig::HF_DOWNLOAD_URL.ends_with("/rfdetr_v108b.onnx"),
+            RfdetrConfig::HF_DOWNLOAD_URL.ends_with("/rfdetr_v114b.onnx"),
             "download URL must track RFDETR_VERSION"
         );
         assert_eq!(
             RfdetrConfig::EXPECTED_SHA256,
-            "884018d88343ab1ceb0aeb18f558bc76cac6fb7100f8760cdc28aed809e18dfd"
+            "edc4a751e2f7dfce0d67f6caa6f0af4d88f1a108f6dcf7400bd0c54b0deb6c43"
         );
         assert_eq!(
             RfdetrConfig::ROLE_EXPECTED_SHA256,
@@ -1151,7 +1361,7 @@ mod tests {
         let p = RfdetrConfig::default_model_path();
         let expected_suffix = Path::new(".screenpipe")
             .join("models")
-            .join("rfdetr_v108b.onnx");
+            .join("rfdetr_v114b.onnx");
         assert!(
             p.ends_with(&expected_suffix),
             "default path {} should end with {}",
@@ -1220,7 +1430,7 @@ mod tests {
         // (Real download path is exercised by integration tests off
         // the unit-test harness.)
         let d = tempdir().unwrap();
-        let p = d.path().join("models").join("rfdetr_v108b.onnx");
+        let p = d.path().join("models").join("rfdetr_v114b.onnx");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, b"not the real model").unwrap();
         let cfg = RfdetrConfig {

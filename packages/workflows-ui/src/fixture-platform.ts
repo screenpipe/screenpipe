@@ -507,6 +507,7 @@ export function createFixtureWorkflowsPlatform(analysis: WorkflowAnalysis = fixt
       firstReadAt ??= Date.now();
       if (connection === "offline" || (connection === "startup" && Date.now() - firstReadAt < 20_000)) throw new TypeError("Load failed");
       if (connection === "unreadable") throw Object.assign(new Error("workflow_catalog_unreadable"), { status: 503 });
+      if (connection === "empty") return null;
       const value = restore(); await Promise.all(value.analysis.workflows.map(rasterizeFixture)); return structuredClone(value);
     },
     analyzeCapturedWork: async () => restore(),

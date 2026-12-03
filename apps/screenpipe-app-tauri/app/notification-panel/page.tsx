@@ -37,6 +37,7 @@ import { qualifiedValue } from "@/lib/analytics/qualified-value";
 import { NotificationActionButton } from "@/components/notification-action-button";
 import { isNotificationFeedbackEligible } from "@/lib/ai-feedback";
 import { NotificationFeedback } from "@/components/notification-feedback";
+import type { MeetingJoinChoice, MeetingJoinMode } from "@/lib/notifications/meeting-join";
 import { MeetingJoinNotification } from "@/components/meeting-join-notification";
 import { isMeetingNotificationCard } from "@/lib/notifications/meeting-join";
 import { showNotificationPanel } from "@/lib/hooks/use-notification-panel";
@@ -51,6 +52,8 @@ interface NotificationPayload {
   actions: NotificationAction[];
   autoDismissMs?: number;
   overlayScale?: number;
+  meetingJoinMode?: MeetingJoinMode;
+  meetingJoinLastChoice?: MeetingJoinChoice;
   pipe_name?: string;
   source_session_id?: string;
   source_message_id?: string;
@@ -188,6 +191,18 @@ export default function NotificationPanelPage() {
           let screenDetailFailed = false;
           await executeNotificationAction(actionObj, {
             onScreenDetailError: () => { screenDetailFailed = true; },
+            onMeetingOpened: actionObj.remember_meeting_join_choice === true
+              ? async () => {
+                  try {
+                    const { load } = await import("@tauri-apps/plugin-store");
+                    const store = await load("meeting-join-choice.json", { autoSave: false, defaults: {} });
+                    await store.set("lastChoice", actionObj.screen_detail ? "hd" : "standard");
+                    await store.save();
+                  } catch (error) {
+                    console.warn("Could not save meeting join choice", error);
+                  }
+                }
+              : undefined,
             pipeName: payload?.pipe_name,
             sourceId: payload?.id,
             sourceUrl: payload?.source_url,
@@ -460,9 +475,10 @@ export default function NotificationPanelPage() {
   }
 
   if (isMeetingNotificationCard(payload.actions)) {
-    return <MeetingJoinNotification key={payload.id} {...payload}
+    return <MeetingJoinNotification key={notificationEpoch} {...payload}
       scale={payload.overlayScale ?? 1}
       onAction={handleAction} onDismiss={() => void hide("explicit")}
+      onOptionsChange={setOptionsExpanded}
       onMouseEnter={() => { hoveredRef.current = true; }}
       onMouseLeave={() => { hoveredRef.current = false; }} />;
   }

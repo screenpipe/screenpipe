@@ -61,9 +61,64 @@ async fn main() -> anyhow::Result<()> {
         last = redactor.detect(&path).await?;
     }
     println!(
-        "steady-state: {:.1} ms/frame (avg of {n}) — {} regions on probe image",
+        "steady-state (no a11y, 5 windows): {:.1} ms/frame (avg of {n}) — {} regions on probe image",
         t0.elapsed().as_secs_f64() * 1000.0 / n as f64,
         last.len()
+    );
+
+    // Measure the production accessibility-guided path (`detect_with_a11y`)
+    // with representative readable desktop AX bounds (window + 4 text lines).
+    use screenpipe_redact::{AxNode, NormalizedBounds};
+    let mk_node = |l: f32, t: f32, w: f32, h: f32| AxNode {
+        role: "AXStaticText".into(),
+        subrole: None,
+        landmark: "main".into(),
+        depth: 2,
+        parent_idx: 0,
+        bounds: Some(NormalizedBounds {
+            left: l,
+            top: t,
+            width: w,
+            height: h,
+        }),
+        is_editable: false,
+        is_focused: false,
+        is_selected: false,
+        is_password: false,
+        is_keyboard_focusable: false,
+        has_cred_hint: false,
+    };
+    let clean_ax = vec![
+        mk_node(0.0, 0.0, 1.0, 1.0),
+        mk_node(0.04, 0.12, 0.35, 0.016),
+        mk_node(0.04, 0.18, 0.35, 0.016),
+        mk_node(0.55, 0.25, 0.35, 0.016),
+        mk_node(0.55, 0.65, 0.35, 0.016),
+    ];
+    let t1 = Instant::now();
+    let mut last_a11y = Vec::new();
+    for _ in 0..n {
+        last_a11y = redactor.detect_with_a11y(&path, Some(&clean_ax)).await?;
+    }
+    println!(
+        "steady-state (with clean desktop a11y): {:.1} ms/frame (avg of {n}) — {} regions on probe image",
+        t1.elapsed().as_secs_f64() * 1000.0 / n as f64,
+        last_a11y.len()
+    );
+
+    let clean_path = std::env::temp_dir().join("rfdetr_ep_probe_clean_2560x1080.jpg");
+    image::RgbImage::from_pixel(2560, 1080, image::Rgb([246, 247, 249])).save(&clean_path)?;
+    let t2 = Instant::now();
+    let mut clean_regions = Vec::new();
+    for _ in 0..n {
+        clean_regions = redactor
+            .detect_with_a11y(&clean_path, Some(&clean_ax))
+            .await?;
+    }
+    println!(
+        "steady-state (clean 2560x1080 + desktop a11y): {:.1} ms/frame (avg of {n}) — {} regions",
+        t2.elapsed().as_secs_f64() * 1000.0 / n as f64,
+        clean_regions.len()
     );
     Ok(())
 }

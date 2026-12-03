@@ -203,6 +203,66 @@ fn render_with_spans(
     out
 }
 
+/// Map policy-filtered AI spans (anchored to `regex_redacted`) back into byte
+/// offsets of `original_input` and merge them with `regex_spans` so downstream
+/// [`RedactionMap`] propagation and [`crate::a11y_context::AugmentedText`]
+/// see both regex and AI detections from a single pass.
+fn merge_ai_spans_into_original(
+    original_input: &str,
+    regex_spans: &[RedactedSpan],
+    ai_kept_spans: Vec<RedactedSpan>,
+    pseudonyms: Option<&Pseudonymizer>,
+) -> Vec<RedactedSpan> {
+    if ai_kept_spans.is_empty() {
+        return regex_spans.to_vec();
+    }
+    // Build the untouched literal segments `(red_start, red_end, orig_start)`
+    // produced by `render_with_spans(original_input, regex_spans, pseudonyms)`.
+    let mut segments: Vec<(usize, usize, usize)> = Vec::with_capacity(regex_spans.len() + 1);
+    let mut orig_cursor = 0usize;
+    let mut red_cursor = 0usize;
+    for rspan in regex_spans {
+        if rspan.start < orig_cursor {
+            continue;
+        }
+        let gap = rspan.start - orig_cursor;
+        if gap > 0 {
+            segments.push((red_cursor, red_cursor + gap, orig_cursor));
+            red_cursor += gap;
+        }
+        red_cursor += span_replacement(rspan, pseudonyms).len();
+        orig_cursor = rspan.end;
+    }
+    let tail = original_input.len().saturating_sub(orig_cursor);
+    if tail > 0 {
+        segments.push((red_cursor, red_cursor + tail, orig_cursor));
+    }
+
+    let mut combined = regex_spans.to_vec();
+    for mut aspan in ai_kept_spans {
+        // Only keep AI spans that fall wholly within an untouched literal gap
+        // (never across a `[SECRET]` / pseudonym placeholder synthesized by regex).
+        if let Some(&(seg_r0, _seg_r1, seg_o0)) = segments
+            .iter()
+            .find(|&&(r0, r1, _)| aspan.start >= r0 && aspan.end <= r1)
+        {
+            let o_start = seg_o0 + (aspan.start - seg_r0);
+            let o_end = seg_o0 + (aspan.end - seg_r0);
+            if o_end > o_start
+                && original_input.is_char_boundary(o_start)
+                && original_input.is_char_boundary(o_end)
+            {
+                aspan.start = o_start;
+                aspan.end = o_end;
+                aspan.text = original_input[o_start..o_end].to_string();
+                combined.push(aspan);
+            }
+        }
+    }
+    combined.sort_by_key(|s| (s.start, s.end));
+    combined
+}
+
 /// Bundles a regex pre-pass with an optional AI fallback.
 pub struct Pipeline {
     regex: RegexRedactor,
@@ -271,6 +331,29 @@ impl Pipeline {
         let is_enclave = self.ai.as_ref().map(|a| a.name()) == Some("tinfoil");
         self.pseudonyms = if is_enclave { None } else { pseudonyms };
         self
+    }
+
+    /// Clone this pipeline sharing the same loaded AI model (`Arc<dyn Redactor>`)
+    /// with [`TextRedactionPolicy::all_pii`] so `/search?filter_pii=true` and
+    /// `privacy_filter: true` pipes strip all PII categories locally without
+    /// loading a second ONNX session.
+    pub fn with_all_pii_policy(&self) -> Self {
+        let ai_failure_circuit = self
+            .ai
+            .as_ref()
+            .filter(|a| a.name() == "tinfoil")
+            .map(|_| AiFailureCircuit::new());
+        Self {
+            regex: RegexRedactor::new(),
+            ai: self.ai.clone(),
+            cfg: PipelineConfig {
+                policy: TextRedactionPolicy::all_pii(),
+                ..self.cfg.clone()
+            },
+            cache: RedactionCache::with_defaults(),
+            ai_failure_circuit,
+            pseudonyms: None,
+        }
     }
 
     /// Run cache misses through a backend that has a genuine batched
@@ -349,16 +432,23 @@ impl Pipeline {
             match ai_result {
                 Ok(ai_outputs) => {
                     for (item, ai_out) in chunk.iter_mut().zip(ai_outputs) {
-                        let redacted = if ai_out.spans.is_empty() {
-                            ai_out.redacted
+                        let (redacted, merged_spans) = if ai_out.spans.is_empty() {
+                            (ai_out.redacted, std::mem::take(&mut item.current.spans))
                         } else {
-                            apply_policy(ai_out, &self.cfg.policy, self.pseudonyms.as_deref())
-                                .redacted
+                            let applied =
+                                apply_policy(ai_out, &self.cfg.policy, self.pseudonyms.as_deref());
+                            let spans = merge_ai_spans_into_original(
+                                &item.current.input,
+                                &item.current.spans,
+                                applied.spans,
+                                self.pseudonyms.as_deref(),
+                            );
+                            (applied.redacted, spans)
                         };
                         item.current = RedactionOutput {
                             input: std::mem::take(&mut item.current.input),
                             redacted,
-                            spans: std::mem::take(&mut item.current.spans),
+                            spans: merged_spans,
                         };
                     }
                 }
@@ -454,6 +544,7 @@ impl<P: std::borrow::Borrow<Pipeline> + Send> crate::RequiredRedaction for Requi
             );
             self.attempt = match &p.ai_failure_circuit {
                 Some(circuit) => Some(circuit.begin_attempt().await.ok_or_else(|| {
+                    crate::text_pii_metrics::record_blocked_completion();
                     RedactError::Unavailable("required PII model is backing off".into())
                 })?),
                 None => None,
@@ -468,6 +559,7 @@ impl<P: std::borrow::Borrow<Pipeline> + Send> crate::RequiredRedaction for Requi
                     circuit.record_success(attempt).await;
                 }
                 Err(_) => {
+                    crate::text_pii_metrics::record_blocked_completion();
                     circuit.record_failure(attempt).await;
                 }
                 Ok(None) => {}
@@ -477,11 +569,18 @@ impl<P: std::borrow::Borrow<Pipeline> + Send> crate::RequiredRedaction for Requi
             return Ok(None);
         };
         let mut current = self.current.take().unwrap();
-        current.redacted = if detected.spans.is_empty() {
-            detected.redacted
+        if detected.spans.is_empty() {
+            current.redacted = detected.redacted;
         } else {
-            apply_policy(detected, &p.cfg.policy, p.pseudonyms.as_deref()).redacted
-        };
+            let applied = apply_policy(detected, &p.cfg.policy, p.pseudonyms.as_deref());
+            current.spans = merge_ai_spans_into_original(
+                &current.input,
+                &current.spans,
+                applied.spans,
+                p.pseudonyms.as_deref(),
+            );
+            current.redacted = applied.redacted;
+        }
         p.cache.insert(self.key, current.clone()).await;
         Ok(Some(current))
     }
@@ -545,6 +644,7 @@ impl Redactor for Pipeline {
         }) {
             let attempt = match &self.ai_failure_circuit {
                 Some(circuit) => Some(circuit.begin_attempt().await.ok_or_else(|| {
+                    crate::text_pii_metrics::record_blocked_completion();
                     RedactError::Unavailable("configured detector is backing off".into())
                 })?),
                 None => None,
@@ -554,15 +654,23 @@ impl Redactor for Pipeline {
                 if result.is_ok() {
                     circuit.record_success(attempt).await;
                 } else {
+                    crate::text_pii_metrics::record_blocked_completion();
                     circuit.record_failure(attempt).await;
                 }
             }
             let detected = result?;
-            current.redacted = if detected.spans.is_empty() {
-                detected.redacted
+            if detected.spans.is_empty() {
+                current.redacted = detected.redacted;
             } else {
-                apply_policy(detected, &self.cfg.policy, self.pseudonyms.as_deref()).redacted
-            };
+                let applied = apply_policy(detected, &self.cfg.policy, self.pseudonyms.as_deref());
+                current.spans = merge_ai_spans_into_original(
+                    &current.input,
+                    &current.spans,
+                    applied.spans,
+                    self.pseudonyms.as_deref(),
+                );
+                current.redacted = applied.redacted;
+            }
         }
         self.cache.insert(key, current.clone()).await;
         Ok(current)
@@ -635,11 +743,16 @@ impl Redactor for Pipeline {
                 };
 
                 let Some(circuit_attempt) = attempt else {
+                    crate::text_pii_metrics::record_regex_fallback();
                     out.push(current);
                     continue;
                 };
 
-                match ai.redact(&current.redacted).await {
+                let result = ai.redact(&current.redacted).await;
+                if result.is_err() && self.ai_failure_circuit.is_some() {
+                    crate::text_pii_metrics::record_regex_fallback();
+                }
+                match result {
                     Ok(ai_out) => {
                         if let (Some(circuit), Some(attempt)) =
                             (&self.ai_failure_circuit, circuit_attempt)
@@ -651,7 +764,7 @@ impl Redactor for Pipeline {
                                 );
                             }
                         }
-                        let redacted = if ai_out.spans.is_empty() {
+                        let (redacted, merged_spans) = if ai_out.spans.is_empty() {
                             // Span-less adapter (the Tinfoil enclave
                             // returns redacted text only, no spans). It
                             // already applied the label policy we sent
@@ -661,21 +774,27 @@ impl Redactor for Pipeline {
                             // spans, of which there are none, and would
                             // therefore throw the enclave's redaction
                             // away and hand back the text we sent.
-                            ai_out.redacted
+                            (ai_out.redacted, current.spans)
                         } else {
                             // Span-aware adapter (regex / local ONNX):
                             // filter to the allow-list client-side + re-
                             // render from `input` (= the regex-redacted
-                            // text). Now the AI's redacted string carries
-                            // only allowed-class placeholders, alongside
-                            // the regex pass's already-allowed ones.
-                            apply_policy(ai_out, &self.cfg.policy, self.pseudonyms.as_deref())
-                                .redacted
+                            // text), and merge AI spans back into original
+                            // input coordinates for map propagation.
+                            let applied =
+                                apply_policy(ai_out, &self.cfg.policy, self.pseudonyms.as_deref());
+                            let spans = merge_ai_spans_into_original(
+                                &current.input,
+                                &current.spans,
+                                applied.spans,
+                                self.pseudonyms.as_deref(),
+                            );
+                            (applied.redacted, spans)
                         };
                         current = RedactionOutput {
                             input: current.input,
                             redacted,
-                            spans: current.spans,
+                            spans: merged_spans,
                         };
                     }
                     Err(RedactError::Unavailable(_)) => {
@@ -745,6 +864,23 @@ impl Redactor for Pipeline {
             return Ok(None);
         }
         let out = self.redact(text).await?;
+        let map = RedactionMap::from_pairs(out.spans.iter().map(|s| {
+            (
+                s.text.clone(),
+                span_replacement(s, self.pseudonyms.as_deref()),
+            )
+        }));
+        Ok(Some((out, map)))
+    }
+
+    async fn redact_complete_with_map(
+        &self,
+        text: &str,
+    ) -> Result<Option<(RedactionOutput, RedactionMap)>, RedactError> {
+        if self.ai.as_ref().map(|a| a.name()) == Some("tinfoil") {
+            return Ok(None);
+        }
+        let out = self.redact_complete(text).await?;
         let map = RedactionMap::from_pairs(out.spans.iter().map(|s| {
             (
                 s.text.clone(),

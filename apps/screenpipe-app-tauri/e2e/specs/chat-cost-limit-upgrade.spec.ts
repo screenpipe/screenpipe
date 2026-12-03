@@ -28,7 +28,7 @@ const UPGRADE_CASES = [
   {
     currentPlan: "free",
     requiredPlan: "basic",
-    planLabel: "Basic",
+    planLabel: "Personal",
     upgradeUrl: "https://screenpi.pe/account/billing",
     screenshot: "chat-cost-limit-basic-upgrade",
   },

@@ -117,7 +117,10 @@ pub async fn fetch_remote_device_config_for_device(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
-    let mut req = client.get(url).bearer_auth(bearer);
+    let mut req = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(15))
+        .bearer_auth(bearer);
     if let Some(id) = device_id.map(str::trim).filter(|s| !s.is_empty()) {
         req = req.header("X-Screenpipe-Device-Id", id);
     }
@@ -132,7 +135,14 @@ pub async fn fetch_remote_device_config_for_device(
             req = req.header("X-Screenpipe-Device-Label", trimmed);
         }
     }
-    let resp = req.send().await.map_err(|e| format!("network: {e}"))?;
+    let resp = crate::outbound_http::send_no_redirect(
+        &client,
+        req,
+        "fetch account device configuration",
+        std::time::Duration::from_secs(15),
+    )
+    .await
+    .map_err(|e| format!("network: {e}"))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("status {status}"));

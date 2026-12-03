@@ -79,6 +79,7 @@ pub mod pseudonym;
 pub mod redaction_map;
 pub mod role_fusion;
 pub mod sessions;
+pub mod text_pii_metrics;
 pub mod tree_json;
 pub mod worker;
 
@@ -266,6 +267,17 @@ pub trait Redactor: Send + Sync {
     /// See screenpipe/website#291 for why this exists (one detection per
     /// frame instead of one per column).
     async fn redact_with_map(
+        &self,
+        _text: &str,
+    ) -> Result<Option<(RedactionOutput, RedactionMap)>, RedactError> {
+        Ok(None)
+    }
+
+    /// Completion-strict variant of [`Self::redact_with_map`]: propagates AI
+    /// detector errors instead of falling back to regex-only output, while
+    /// still yielding a reusable [`RedactionMap`] from one model pass for
+    /// `HybridParquetV1` frame propagation.
+    async fn redact_complete_with_map(
         &self,
         _text: &str,
     ) -> Result<Option<(RedactionOutput, RedactionMap)>, RedactError> {

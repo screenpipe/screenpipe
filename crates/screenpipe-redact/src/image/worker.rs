@@ -71,7 +71,11 @@ impl Default for ImageWorkerConfig {
         Self {
             poll_interval: Duration::from_secs(10),
             idle_between_frames: Duration::from_millis(20),
-            max_cpu_cooldown: Duration::from_secs(60),
+            // Per-frame ceiling (not multi-table batch): CoreML/DirectML offloads
+            // RF-DETR onto ANE/NPU, and capping single-frame cooldown at 5 s (>=720
+            // frames/hr) prevents foreground/capture CPU spikes from stalling both
+            // image and text workers behind a 60 s shared-lane sleep.
+            max_cpu_cooldown: Duration::from_secs(5),
             resource_governor: Some(ResourceGovernor::global()),
             min_age_seconds: 60,
             max_a11y_age_seconds: 5,
@@ -298,7 +302,8 @@ impl ImageWorker {
         };
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"
-            SELECT f.id, f.name,
+            SELECT f.id,
+                   f.name,
                    CASE
                      WHEN ctx.id IS NOT NULL
                       AND ABS((julianday(f.timestamp) - julianday(ctx.timestamp)) * 86400.0) <= ?2
@@ -306,8 +311,18 @@ impl ImageWorker {
                       AND f.app_name = ctx.app_name
                       AND f.window_name IS NOT NULL
                       AND f.window_name = ctx.window_name
-                       THEN COALESCE(ctx.accessibility_tree_json, f.accessibility_tree_json)
-                     ELSE f.accessibility_tree_json
+                       THEN ctx.id
+                     ELSE NULL
+                   END AS valid_ctx_id,
+                   CASE
+                     WHEN ctx.id IS NOT NULL
+                      AND ABS((julianday(f.timestamp) - julianday(ctx.timestamp)) * 86400.0) <= ?2
+                      AND f.app_name IS NOT NULL
+                      AND f.app_name = ctx.app_name
+                      AND f.window_name IS NOT NULL
+                      AND f.window_name = ctx.window_name
+                       THEN COALESCE(NULLIF(ctx.accessibility_tree_json, ''), NULLIF(f.accessibility_tree_json, ''))
+                     ELSE NULLIF(f.accessibility_tree_json, '')
                    END AS accessibility_tree_json
               FROM frames f
               LEFT JOIN frames ctx ON ctx.id = f.elements_ref_frame_id
@@ -326,7 +341,42 @@ impl ImageWorker {
         let Some(row) = row else { return Ok(None) };
         let id: i64 = row.get("id");
         let name: String = row.get("name");
-        let accessibility_tree_json: Option<String> = row.get("accessibility_tree_json");
+        let valid_ctx_id: Option<i64> = row.get("valid_ctx_id");
+        let mut accessibility_tree_json: Option<String> = row.get("accessibility_tree_json");
+
+        // In HybridParquetV1 storage, `frames.accessibility_tree_json` is cleared
+        // to NULL once the frame payload is staged/sealed into `frame_payloads`.
+        // Read `Projection::Detail` from `release_db` so V4 role-fusion and
+        // deterministic password/secret input regions still receive the tree on
+        // personal desktop installs (`release_policy().images == false`).
+        if accessibility_tree_json.as_deref().is_none_or(str::is_empty) {
+            if let Some(db) = &self.release_db {
+                if db.storage_mode() == screenpipe_db::storage::StorageMode::HybridParquetV1 {
+                    let mut lookup_ids = vec![id];
+                    if let Some(ctx_id) = valid_ctx_id {
+                        if ctx_id != id {
+                            lookup_ids.push(ctx_id);
+                        }
+                    }
+                    let payloads = db
+                        .frame_payloads(&lookup_ids, screenpipe_db::storage::Projection::Detail)
+                        .await?;
+                    let from_ctx = valid_ctx_id.and_then(|ctx_id| {
+                        payloads
+                            .get(&ctx_id)
+                            .and_then(|p| p.accessibility_tree_json.as_deref())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    });
+                    let from_self = payloads
+                        .get(&id)
+                        .and_then(|p| p.accessibility_tree_json.as_deref())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    accessibility_tree_json = from_ctx.or(from_self);
+                }
+            }
+        }
 
         let path = std::path::Path::new(&name);
         if !path.exists() {
@@ -1021,5 +1071,74 @@ mod tests {
         assert_eq!(captured[1].landmark, "toolbar");
         let json = serde_json::to_string(&captured).unwrap();
         assert!(!json.contains("SCR-1183"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hybrid_sealed_frame_forwards_ax_nodes_and_forced_regions_when_sql_column_is_null() {
+        let root = tempfile::tempdir().unwrap();
+        let db = Arc::new(
+            screenpipe_db::DatabaseManager::new_hybrid(
+                root.path(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap(),
+        );
+        let image_path = root.path().join("sealed_frame.png");
+        white_test_image(&image_path);
+        let tree = r#"[
+          {"role":"AXWindow","depth":0,"bounds":{"left":0.0,"top":0.0,"width":1.0,"height":1.0}},
+          {"role":"AXSecureTextField","depth":1,"is_password":true,"bounds":{"left":0.1,"top":0.1,"width":0.5,"height":0.2}}
+        ]"#;
+        db.execute_raw_sql_write(&format!(
+            "INSERT INTO frames (id, timestamp, name, snapshot_path, app_name, window_name, accessibility_tree_json) \
+             VALUES (1, '2026-09-11T00:00:00Z', '{p}', '{p}', 'Notion Calendar', 'Week', '{tree}')",
+            p = image_path.display()
+        ))
+        .await
+        .unwrap();
+        db.seal_frame_payloads().await.unwrap();
+
+        let sql_col: Option<String> =
+            sqlx::query_scalar("SELECT accessibility_tree_json FROM frames WHERE id = 1")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert!(
+            sql_col.is_none(),
+            "sealing hybrid payload clears frames.accessibility_tree_json to NULL"
+        );
+
+        let detector = Arc::new(CapturingA11yDetector {
+            captured: tokio::sync::Mutex::new(None),
+        });
+        let worker = ImageWorker::new_with_writer(
+            db.pool.clone(),
+            db.coordinated_writer(),
+            detector.clone(),
+            ImageWorkerConfig {
+                min_age_seconds: 0,
+                resource_governor: None,
+                ..Default::default()
+            },
+        )
+        .with_release_storage(Arc::clone(&db));
+
+        let outcome = worker.process_one().await.unwrap().unwrap();
+        let captured = detector
+            .captured
+            .lock()
+            .await
+            .clone()
+            .expect("ax_nodes loaded from hybrid frame_payloads");
+        assert_eq!(captured.len(), 2);
+        assert_eq!(captured[1].role, "AXSecureTextField");
+        assert!(captured[1].is_password);
+        assert_eq!(
+            outcome.regions_redacted, 1,
+            "forced password region from sealed payload must be masked"
+        );
+        db.close().await;
     }
 }

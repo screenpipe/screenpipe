@@ -420,6 +420,26 @@ fn generation_is_armed(onboarding: &OnboardingStore) -> bool {
         )
 }
 
+async fn collect_evidence(
+    app: &AppHandle,
+    started_at: DateTime<Utc>,
+    elapsed_seconds: i64,
+) -> Result<Option<Value>, String> {
+    let snapshot = fetch_snapshot(app, started_at).await?;
+    if !has_enough_evidence(&snapshot, elapsed_seconds) {
+        if elapsed_seconds >= THIN_EVIDENCE_DEADLINE_SECONDS {
+            update_state(app, "empty", None, None)?;
+        }
+        return Ok(None);
+    }
+    info!(
+        elapsed_seconds,
+        "first-run summary: evidence ready; starting native generation"
+    );
+    update_state(app, "writing", None, None)?;
+    Ok(Some(snapshot))
+}
+
 async fn tick(app: &AppHandle, state: &FirstRunSummaryState) -> Result<(), String> {
     let onboarding = OnboardingStore::get(app)?.unwrap_or_default();
     if !onboarding.is_completed {
@@ -470,17 +490,6 @@ async fn tick(app: &AppHandle, state: &FirstRunSummaryState) -> Result<(), Strin
     if elapsed_seconds < MIN_LEARNING_SECONDS {
         return Ok(());
     }
-    let snapshot = fetch_snapshot(app, started_at).await?;
-    if !has_enough_evidence(&snapshot, elapsed_seconds) {
-        if elapsed_seconds >= THIN_EVIDENCE_DEADLINE_SECONDS {
-            update_state(app, "empty", None, None)?;
-        }
-        return Ok(());
-    }
-
-    info!(elapsed_seconds, "first-run summary: evidence ready; starting native generation");
-    update_state(app, "writing", None, None)?;
-    let facts = build_facts(&snapshot, elapsed_seconds);
     let settings = SettingsStore::get(app)?.unwrap_or_default();
     let has_cloud_auth = settings
         .user
@@ -489,23 +498,44 @@ async fn tick(app: &AppHandle, state: &FirstRunSummaryState) -> Result<(), Strin
         .is_some_and(|token| !token.is_empty())
         || crate::auth_token::cached_cloud_token().is_some();
     let result = if crate::store::trial_activation_dev_force_enabled() && !has_cloud_auth {
+        let Some(snapshot) = collect_evidence(app, started_at, elapsed_seconds).await? else {
+            return Ok(());
+        };
         info!("first-run summary: using account-free development fixture");
-        validate_candidate(&dev_summary(&snapshot))
+        validate_candidate(&dev_summary(&snapshot)).map(Some)
     } else {
-        activity_history::run_background_pi(
+        // Learning measures readiness before opening a session. A saved
+        // writing job already met that gate. Start its provider first so
+        // install or startup retries never rescan the recording database.
+        let initial_evidence = if onboarding.first_run_summary_phase == "learning" {
+            let Some(snapshot) = collect_evidence(app, started_at, elapsed_seconds).await? else {
+                return Ok(());
+            };
+            Some(snapshot)
+        } else {
+            None
+        };
+        activity_history::run_background_pi_after_start(
             app,
             "first-run",
             "pi-first-run",
-            prompt(&facts),
+            async {
+                let evidence = match initial_evidence {
+                    Some(snapshot) => Some(snapshot),
+                    None => collect_evidence(app, started_at, elapsed_seconds).await?,
+                };
+                Ok(evidence.map(|snapshot| prompt(&build_facts(&snapshot, elapsed_seconds))))
+            },
             None,
             None,
             SYSTEM_PROMPT,
         )
         .await
-        .and_then(|raw| validate_candidate(&raw))
+        .and_then(|raw| raw.as_deref().map(validate_candidate).transpose())
     };
     let summary = match result {
-        Ok(summary) => summary,
+        Ok(Some(summary)) => summary,
+        Ok(None) => return Ok(()),
         Err(error) => {
             warn!(%error, "first-run summary: native generation failed; will retry");
             // Stay in writing while the durable native owner backs off and

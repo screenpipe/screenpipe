@@ -31,10 +31,25 @@ pub(super) const TABLE: Table = Table {
 
 pub(super) const TOMBSTONE_INDEX: &str = "_bulk_element_resident_tombstones";
 pub(super) const TOMBSTONE_PREDICATE: &str = "_archive_deleted=1 AND _archive_file IS NULL";
+pub(super) const LIVE_INDEX: &str = "_bulk_element_live";
+pub(super) const LIVE_PREDICATE: &str = "_archive_deleted=0";
+pub(super) const SEALABLE_REDACTED_INDEX: &str = "_bulk_element_sealable_redacted";
+pub(super) const SEALABLE_REDACTED_PREDICATE: &str =
+    "_archive_deleted=0 AND (redacted_at IS NOT NULL OR (COALESCE(text,'')='' AND properties IS NULL))";
+
 pub(super) fn tombstone_index_sql() -> String {
     format!(
         "CREATE INDEX IF NOT EXISTS {TOMBSTONE_INDEX} \
          ON _bulk_element_rows(id) WHERE {TOMBSTONE_PREDICATE}"
+    )
+}
+
+pub(super) fn sealable_indexes_sql() -> String {
+    format!(
+        "CREATE INDEX IF NOT EXISTS {LIVE_INDEX} \
+         ON _bulk_element_rows(id) WHERE {LIVE_PREDICATE}; \
+         CREATE INDEX IF NOT EXISTS {SEALABLE_REDACTED_INDEX} \
+         ON _bulk_element_rows(id) WHERE {SEALABLE_REDACTED_PREDICATE};"
     )
 }
 
@@ -51,18 +66,24 @@ pub(super) fn cleanup_sql() -> String {
 }
 
 pub(super) async fn ensure_cleanup_index(conn: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
-    let existed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?)",
+    let existing_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN (?1, ?2, ?3)",
     )
     .bind(TOMBSTONE_INDEX)
+    .bind(LIVE_INDEX)
+    .bind(SEALABLE_REDACTED_INDEX)
     .fetch_one(&mut *conn)
     .await?;
     // Normal startup can share a WAL with active readers. Requiring the
     // offline construction checkpoint here would reject a valid startup.
-    sqlx::query(sqlx::AssertSqlSafe(tombstone_index_sql()))
-        .execute(&mut *conn)
-        .await?;
-    Ok(!existed)
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "{}; {}",
+        tombstone_index_sql(),
+        sealable_indexes_sql()
+    )))
+    .execute(&mut *conn)
+    .await?;
+    Ok(existing_count < 3)
 }
 
 pub(super) fn names() -> String {
@@ -213,6 +234,7 @@ pub(super) async fn bootstrap_mode(
          UPDATE storage_metadata SET staging_bytes=staging_bytes+COALESCE((SELECT SUM({bytes}) FROM _bulk_element_rows),0);",
         bytes=TABLE.all_bytes(""))).await?;
     crate::storage::schema::construction_sql(conn, &tombstone_index_sql()).await?;
+    crate::storage::schema::construction_sql(conn, &sealable_indexes_sql()).await?;
     if in_place {
         sqlx::query(
             "UPDATE sqlite_sequence SET name='elements' WHERE name='_bulk_elements_source'",

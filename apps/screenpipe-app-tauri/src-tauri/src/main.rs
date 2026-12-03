@@ -107,6 +107,7 @@ mod workflow_video_cli;
 mod meeting_live_notes;
 mod meeting_stall_notifications;
 mod oauth;
+mod outbound_http;
 mod overlay_health;
 mod owned_browser;
 mod owned_browser_transport;
@@ -2232,7 +2233,7 @@ async fn main() {
                                 Some(owned_browser),
                                 cloud_token_arc.clone(),
                                 history_access.clone(),
-                                app_for_owned.path().app_local_data_dir().ok().map(|dir| dir.join("workflows")),
+                                &app_for_owned,
                                 runtime_lifetime,
                             )
                             .await

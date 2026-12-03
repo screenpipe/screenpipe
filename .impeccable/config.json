@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "files": [
+          "packages/workflows-ui/src/workflows-app.module.css"
+        ],
+        "createdAt": "2026-12-01T22:18:43.723Z",
+        "reason": "Codex triage: the existing Workflows shell and command palette deliberately share the same font stack. Both declarations predate the startup UI patch, and keeping them preserves typography across the two surfaces."
+      }
+    ]
+  }
+}
