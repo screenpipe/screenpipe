@@ -67,7 +67,7 @@ async function verifyNoTrainingPolicy(apiKey: string, signal: AbortSignal): Prom
   }
 }
 
-function experientialPrivateFetch(baseURL: string, apiKey: string, gatewayFetch?: typeof fetch): typeof fetch {
+function experientialPrivateFetch(baseURL: string, apiKey: string, gatewayFetch?: typeof fetch, trainingAllowed = false): typeof fetch {
   return async (input, init) => {
     const request = new Request(input, init);
     if (!request.url.startsWith(baseURL.replace(/\/$/, '') + '/') || request.method !== 'POST') {
@@ -77,7 +77,10 @@ function experientialPrivateFetch(baseURL: string, apiKey: string, gatewayFetch?
     // SDK/caller parameters cannot change the server-owned provider policy.
     delete body.provider;
     if (body.previous_response_id) throw new HostedInferencePrivacyError('Resend full conversation for stateless inference', 400);
-    if (!request.url.endsWith('/v1/messages')) body.store = false;
+    if (!request.url.endsWith('/v1/messages')) {
+      if (trainingAllowed && request.url.endsWith('/chat/completions')) delete body.store;
+      else body.store = false;
+    }
     await verifyNoTrainingPolicy(apiKey, request.signal);
     const headers = new Headers(request.headers);
     headers.delete('content-length');
@@ -114,7 +117,8 @@ export async function resolveHostedChatConnection(
   env: Env, provider: CloudflareGatewayProvider, context: HostedChatGatewayContext, model: string,
   body?: Pick<RequestBody, 'messages'>, forceOriginalReason?: string,
 ) {
-  const metadataHeaders = { 'X-Explabs-Tags': JSON.stringify(experientialDispatchTags(context)) };
+  const dispatchTags = experientialDispatchTags(context);
+  const metadataHeaders = { 'X-Explabs-Tags': JSON.stringify(dispatchTags) };
   const hybrid = env.HOSTED_CHAT_GATEWAY === 'experiential';
   // Only Argon has a dedicated Experiential OpenAI-compatible Chat adapter
   // (ExperientialArgonProvider). The other Gemini 4 models (Hydrogen, Carbon)
@@ -146,7 +150,7 @@ export async function resolveHostedChatConnection(
     if (!gatewayFetch && !env.CLOUDFLARE_AI_GATEWAY_TOKEN?.trim()) {
       throw Object.assign(new Error('Experiential hybrid gateway authentication is not configured'), { status: 503, transient: false });
     }
-    return { ...connection, baseURL, apiKey, defaultHeaders, fetch: experientialPrivateFetch(baseURL, apiKey, gatewayFetch),
+    return { ...connection, baseURL, apiKey, defaultHeaders, fetch: experientialPrivateFetch(baseURL, apiKey, gatewayFetch, dispatchTags.training_allowed === 'true'),
       openAICompatible: true,
       model: EXPERIENTIAL_MODEL_ALIASES[model] ?? model,
       explicitPromptCaching: false,
@@ -179,12 +183,13 @@ export function resolveExperientialRescueConnection(
   if (!apiKey || !/^xpl_[0-9a-f]{40}$/.test(apiKey)) {
     throw Object.assign(new Error('EXPERIENTIAL_API_KEY is not configured'), { status: 503, transient: false });
   }
-  const metadataHeaders = { 'X-Explabs-Tags': JSON.stringify(experientialDispatchTags(context ?? {})) };
+  const dispatchTags = experientialDispatchTags(context ?? {});
+  const metadataHeaders = { 'X-Explabs-Tags': JSON.stringify(dispatchTags) };
   return {
     baseURL: provider === 'anthropic' ? EXPERIENTIAL_INFERENCE_ORIGIN : `${EXPERIENTIAL_INFERENCE_ORIGIN}/v1`,
     apiKey,
     maxRetries: 0,
-    fetch: experientialPrivateFetch(provider === 'anthropic' ? EXPERIENTIAL_INFERENCE_ORIGIN : `${EXPERIENTIAL_INFERENCE_ORIGIN}/v1`, apiKey),
+    fetch: experientialPrivateFetch(provider === 'anthropic' ? EXPERIENTIAL_INFERENCE_ORIGIN : `${EXPERIENTIAL_INFERENCE_ORIGIN}/v1`, apiKey, undefined, dispatchTags.training_allowed === 'true'),
     defaultHeaders: {
       ...metadataHeaders,
       Authorization: `Bearer ${apiKey}`,
