@@ -332,7 +332,7 @@ Debug the pipeline in pieces:
 - Screenpipe uses ~30 GB/month at 1 FPS — this is normal
 - Reduce capture rate in settings
 - Use **settings → storage** to shorten local retention or remove old media
-- Compact the database after deletion to return unused space to the operating system
+- Call `POST /data/compact` after deletion to return unused database space to the operating system
 
 ### Can I store data on a NAS or external drive?
 
