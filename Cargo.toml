@@ -11,6 +11,8 @@ exclude = [
     "crates/screenpipe-rfdetr-mlx",
     "packages/sdk",
     ".github/ci/ort-smoke",
+    "third-party/reqwest-0.12.28",
+    "third-party/reqwest-0.13.4",
 ]
 resolver = "2"
 
@@ -163,6 +165,9 @@ uiautomation = "0.16.1"
 
 
 [patch.crates-io]
+# Both reqwest series use the same Windows PAC/WPAD resolver.
+reqwest-012 = { package = "reqwest", path = "third-party/reqwest-0.12.28" }
+reqwest-013 = { package = "reqwest", path = "third-party/reqwest-0.13.4" }
 # enables chinese mirror (hf is banned in china) and rustls-tls
 hf-hub = { git = "https://github.com/neo773/hf-hub", rev = "437dcf4049233f4a0e0cfc4e1c1dbf5ed2c57760" }
 
