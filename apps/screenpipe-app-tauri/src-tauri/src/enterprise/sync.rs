@@ -109,6 +109,27 @@ pub fn default_ingest_url() -> String {
 /// Cursor file in app data dir.
 pub const CURSOR_FILENAME: &str = "enterprise_sync_cursor.json";
 
+/// Cursor file for opted-in personal cloud sync running on the unified uploader.
+pub const PERSONAL_CURSOR_FILENAME: &str = "data_sync_cursor.json";
+
+/// Key prefix for per-device personal cloud workspace credentials.
+pub const PERSONAL_DEVICE_KEY_PREFIX: &str = "PSW-";
+
+fn personal_sync_streams() -> crate::enterprise_policy::SyncStreams {
+    crate::enterprise_policy::SyncStreams {
+        frames: true,
+        parsed: true,
+        activities: false,
+        starred: false,
+        audio: true,
+        ui_events: true,
+        memories: true,
+        snapshots: true,
+        feedback: crate::enterprise_policy::FeedbackSyncMode::Off,
+        frame_images: crate::enterprise_policy::FrameImagesMode::Off,
+    }
+}
+
 // ─── Config ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -320,6 +341,47 @@ impl Cursor {
         }
     }
 
+    /// Enforce a hard consent floor on every stream cursor so local history
+    /// captured before opt-in is never uploaded for personal cloud workspaces.
+    /// Also clears any legacy `source_id` on non-`sp_device_v1_*` installs so
+    /// upgraded personal `data_sync_cursor.json` files cannot wedge on the
+    /// enterprise deferred-migration guard.
+    pub(crate) fn clamp_to_consent_floor(
+        &mut self,
+        floor: chrono::DateTime<chrono::Utc>,
+        stable_device_id: bool,
+    ) {
+        if !stable_device_id {
+            self.source_id = None;
+        }
+        let floor_str = floor.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let clamp = |ts: &mut Option<String>, offset: &mut u32| {
+            let before = ts
+                .as_deref()
+                .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+                .is_none_or(|v| v.with_timezone(&chrono::Utc) < floor);
+            if before {
+                *ts = Some(floor_str.clone());
+                *offset = 0;
+            }
+        };
+        clamp(&mut self.last_frame_ts, &mut self.boundary.frames);
+        clamp(&mut self.last_audio_ts, &mut self.boundary.audio);
+        clamp(&mut self.last_ui_ts, &mut self.boundary.ui);
+        clamp(&mut self.last_memory_ts, &mut self.boundary.memories);
+        clamp(&mut self.last_parsed_ts, &mut self.boundary.parsed);
+        self.boundary.account_enrolled_at = Some(floor_str);
+    }
+
+    /// Remove a persisted cursor file when personal cloud sync is disabled.
+    pub(crate) fn clear_file(path: &std::path::Path) -> std::io::Result<()> {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     fn reset_upload_source(&self, source_id: Option<String>) -> Self {
         Self {
             source_id,
@@ -336,9 +398,9 @@ impl Cursor {
             .account_enrolled_at
             .clone()
             .unwrap_or_else(|| {
-            (chrono::Utc::now() - chrono::Duration::from_std(SAFE_BACKFILL).unwrap())
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-        })
+                (chrono::Utc::now() - chrono::Duration::from_std(SAFE_BACKFILL).unwrap())
+                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            })
     }
 
     /// Load cursor from disk. Returns default (empty) cursor on any error so a
@@ -1573,7 +1635,21 @@ pub async fn post_jsonl(
     license_key: &str,
     body: Vec<u8>,
 ) -> Result<(), EnterpriseSyncError> {
-    post_jsonl_with_identity(client, url, license_key, body, None, false, false).await
+    post_jsonl_with_identity(client, url, license_key, body, None, None, false, false).await
+}
+
+fn sanitize_ascii_header_value(raw: &str, max_len: usize) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii() && (0x20..=0x7e).contains(&(*c as u32)))
+        .take(max_len)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 async fn post_jsonl_with_identity(
@@ -1582,9 +1658,11 @@ async fn post_jsonl_with_identity(
     license_key: &str,
     body: Vec<u8>,
     stable_device_id: Option<&str>,
+    device_label: Option<&str>,
     backfill: bool,
     independent_images: bool,
 ) -> Result<(), EnterpriseSyncError> {
+    let safe_device_label = device_label.and_then(|label| sanitize_ascii_header_value(label, 96));
     // A single retained AX record can exceed the hosted HTTP body limit even
     // after splitting the page. Keep every byte and use the same ticketed
     // storage transport as full-quality screenshots. Cursor advancement still
@@ -1603,7 +1681,11 @@ async fn post_jsonl_with_identity(
                 })?;
         // Preserve the identity contract used by inline ingest: manually
         // assigned IDs and safe deferred migrations have no stable header.
-        let mut identity_headers = vec![("x-license-key", license_key)];
+        let mut identity_headers = vec![
+            ("x-license-key", license_key),
+            ("x-screenpipe-version", env!("CARGO_PKG_VERSION")),
+            ("x-screenpipe-platform", std::env::consts::OS),
+        ];
         if let Some(stable) = stable_device_id {
             identity_headers.push(("x-screenpipe-stable-device-id", stable));
         }
@@ -1617,6 +1699,11 @@ async fn post_jsonl_with_identity(
                     )
                 })?,
             );
+        }
+        if let Some(label) = safe_device_label.as_deref() {
+            if let Ok(header_val) = label.parse() {
+                headers.insert("x-screenpipe-device-label", header_val);
+            }
         }
         headers.insert("x-screenpipe-ingest-transfer", "1".parse().unwrap());
         if backfill {
@@ -1645,7 +1732,9 @@ async fn post_jsonl_with_identity(
     let mut request = client
         .post(url)
         .header("X-License-Key", license_key)
-        .header("Content-Type", "application/x-ndjson");
+        .header("Content-Type", "application/x-ndjson")
+        .header("X-Screenpipe-Version", env!("CARGO_PKG_VERSION"))
+        .header("X-Screenpipe-Platform", std::env::consts::OS);
     if backfill {
         request = request.header("X-Screenpipe-Backfill", "1");
         if independent_images {
@@ -1654,6 +1743,9 @@ async fn post_jsonl_with_identity(
     }
     if let Some(device) = stable_device_id {
         request = request.header("X-Screenpipe-Stable-Device-Id", device);
+    }
+    if let Some(label) = safe_device_label.as_deref() {
+        request = request.header("X-Screenpipe-Device-Label", label);
     }
     let resp = send_enterprise_upload_request(
         client,
@@ -1862,7 +1954,39 @@ async fn run_one_sync_inner(
     include_snapshot: bool,
     backfill: Option<&backfill::BackfillRequest>,
 ) -> Result<SyncTickReport, EnterpriseSyncError> {
-    match run_one_sync_page(cfg, cursor, local, http, include_snapshot, backfill).await {
+    let mut always = || true;
+    run_one_sync_inner_with_guard(
+        cfg,
+        cursor,
+        local,
+        http,
+        include_snapshot,
+        backfill,
+        &mut always,
+    )
+    .await
+}
+
+async fn run_one_sync_inner_with_guard(
+    cfg: &EnterpriseSyncConfig,
+    cursor: &mut Cursor,
+    local: &dyn LocalApiClient,
+    http: &reqwest::Client,
+    include_snapshot: bool,
+    backfill: Option<&backfill::BackfillRequest>,
+    should_continue: &mut (dyn FnMut() -> bool + Send),
+) -> Result<SyncTickReport, EnterpriseSyncError> {
+    match run_one_sync_page(
+        cfg,
+        cursor,
+        local,
+        http,
+        include_snapshot,
+        backfill,
+        should_continue,
+    )
+    .await
+    {
         Err(error) if error.is_read_refresh() => {
             debug!("enterprise sync: source changed during read; checkpoint retained for the next cycle");
             Ok(SyncTickReport {
@@ -1881,6 +2005,7 @@ async fn run_one_sync_page(
     http: &reqwest::Client,
     include_snapshot: bool,
     backfill: Option<&backfill::BackfillRequest>,
+    should_continue: &mut (dyn FnMut() -> bool + Send),
 ) -> Result<SyncTickReport, EnterpriseSyncError> {
     if let EnterpriseUploadMode::Blocked(reason) = &cfg.upload_mode {
         return Err(EnterpriseSyncError::Configuration(reason.clone()));
@@ -1970,7 +2095,11 @@ async fn run_one_sync_page(
     // API for its rows; the cursor for that kind stays put, so re-enabling
     // resumes from where the toggle-off happened (capped by SAFE_BACKFILL
     // anyway).
-    let mut streams = crate::enterprise_policy::current_sync_streams();
+    let mut streams = if cfg.license_key.starts_with(PERSONAL_DEVICE_KEY_PREFIX) {
+        personal_sync_streams()
+    } else {
+        crate::enterprise_policy::current_sync_streams()
+    };
     if let Some(request) = backfill {
         streams = request.restrict_streams(streams)?;
     }
@@ -2584,6 +2713,9 @@ async fn run_one_sync_page(
                         continue;
                     }
                     if let Some(request_body) = pieces.pop() {
+                        if !should_continue() {
+                            return Err(EnterpriseSyncError::IngestAuthRejected);
+                        }
                         if protected {
                             if let Some(export) = &export {
                                 drop(export.admit().await?);
@@ -2595,6 +2727,7 @@ async fn run_one_sync_page(
                             &cfg.license_key,
                             request_body,
                             cfg.stable_device_id.as_deref(),
+                            Some(&cfg.device_label),
                             backfill.is_some(),
                             independent_images,
                         )
@@ -2846,14 +2979,39 @@ pub async fn run_sync_burst(
     local: &dyn LocalApiClient,
     http: &reqwest::Client,
 ) -> Result<SyncBurstReport, EnterpriseSyncError> {
+    run_sync_burst_while(cfg, cursor, local, http, || true).await
+}
+
+/// Like [`run_sync_burst`], but re-checks `should_continue` before every page
+/// so personal cloud sync halts immediately on sign-out, account switch,
+/// opt-out, or transition into Enterprise managed mode.
+pub async fn run_sync_burst_while<F>(
+    cfg: &EnterpriseSyncConfig,
+    cursor: &mut Cursor,
+    local: &dyn LocalApiClient,
+    http: &reqwest::Client,
+    mut should_continue: F,
+) -> Result<SyncBurstReport, EnterpriseSyncError>
+where
+    F: FnMut() -> bool + Send,
+{
     let mut burst = SyncBurstReport::default();
     let mut include_snapshot = true;
 
     loop {
-        if crate::search_only::is_active() {
+        if crate::search_only::is_active() || !should_continue() {
             break;
         }
-        let page = run_one_sync_inner(cfg, cursor, local, http, include_snapshot, None).await?;
+        let page = run_one_sync_inner_with_guard(
+            cfg,
+            cursor,
+            local,
+            http,
+            include_snapshot,
+            None,
+            &mut should_continue,
+        )
+        .await?;
         include_snapshot = false;
         let more_pending = page.may_have_more();
         burst.total.add_assign(&page);
@@ -3174,7 +3332,7 @@ async fn submit_device_logs(
         "request managed support upload",
         Duration::from_secs(60),
     )
-        .await
+    .await
     {
         Ok(r) if !r.status().is_success() => {
             warn!(
@@ -3219,12 +3377,12 @@ async fn submit_device_logs(
     match crate::outbound_http::send_no_redirect(
         http,
         http.put(&signed_url)
-        .header("Content-Type", "text/plain")
+            .header("Content-Type", "text/plain")
             .body(body),
         "upload managed support bundle",
         Duration::from_secs(60),
     )
-        .await
+    .await
     {
         Ok(response) if response.status().is_success() => {}
         Ok(response) => {
@@ -3236,8 +3394,8 @@ async fn submit_device_logs(
         }
         Err(error) => {
             warn!("enterprise sync: device-log upload failed: {error}");
-        return None;
-    }
+            return None;
+        }
     }
 
     // 3. confirm (this is what files it for support)
@@ -3245,7 +3403,7 @@ async fn submit_device_logs(
     match crate::outbound_http::send_no_redirect(
         http,
         http.post(format!("{base}/api/logs/confirm"))
-        .json(&serde_json::json!({
+            .json(&serde_json::json!({
             "path": path,
             "identifier": identifier,
             "type": "machine",
@@ -3257,7 +3415,7 @@ async fn submit_device_logs(
         "confirm managed support bundle",
         Duration::from_secs(60),
     )
-        .await
+    .await
     {
         Ok(response) if response.status().is_success() => {}
         Ok(response) => {
@@ -3269,8 +3427,8 @@ async fn submit_device_logs(
         }
         Err(error) => {
             warn!("enterprise sync: device-log confirm failed: {error}");
-        return None;
-    }
+            return None;
+        }
     }
     Some(path)
 }
@@ -4439,17 +4597,19 @@ pub(crate) mod tests {
         wiremock::Mock::given(wiremock::matchers::method("GET"))
             .and(wiremock::matchers::path("/api/enterprise/log-requests"))
             .and(wiremock::matchers::header("x-device-id", "dev-1"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({ "requested": true, "requested_at": "2026-12-03T12:00:00Z" })),
-            )
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "requested": true, "requested_at": "2026-12-03T12:00:00Z" }),
+            ))
             .expect(1)
             .mount(&server)
             .await;
 
         // The log worker recovers without running recording sync or changing keys.
         assert!(fulfill_log_requests(&mut cfg, &http, None).await.is_none());
-        assert!(matches!(cfg.upload_mode, EnterpriseUploadMode::HostedIngest));
+        assert!(matches!(
+            cfg.upload_mode,
+            EnterpriseUploadMode::HostedIngest
+        ));
     }
 
     #[tokio::test]
@@ -6406,6 +6566,9 @@ pub(crate) mod tests {
         );
         let remote = super::super::device_config::RemoteDeviceConfig {
             license_key: "sek_rotated".to_string(),
+            workspace_kind: Some("enterprise".to_string()),
+            owner_clerk_id: None,
+            enabled_at: None,
             ingest_url: Some("https://new.example/api/enterprise/ingest".to_string()),
             org_name: Some("Acme".to_string()),
             desired_mode: Some("hosted_ingest".to_string()),
@@ -6416,6 +6579,51 @@ pub(crate) mod tests {
         assert_eq!(cfg.license_key, "sek_rotated");
         assert_eq!(cfg.ingest_url, "https://new.example/api/enterprise/ingest");
         assert!(!apply_rotated_device_config(&mut cfg, &remote));
+    }
+
+    #[test]
+    fn personal_cursor_clamps_pre_consent_timestamps_and_selects_personal_streams() {
+        let floor = chrono::DateTime::parse_from_rfc3339("2026-11-26T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut cursor = Cursor {
+            source_id: Some("legacy-db-uuid".to_string()),
+            last_frame_ts: Some("2026-11-26T11:00:00Z".to_string()),
+            last_audio_ts: Some("2026-11-26T13:00:00Z".to_string()),
+            ..Cursor::default()
+        };
+        cursor.boundary.frames = 7;
+        cursor.boundary.audio = 3;
+
+        cursor.clamp_to_consent_floor(floor, false);
+
+        assert_eq!(cursor.source_id, None);
+        assert_eq!(
+            cursor.last_frame_ts.as_deref(),
+            Some("2026-11-26T12:00:00.000Z")
+        );
+        assert_eq!(cursor.boundary.frames, 0);
+        // Timestamps already after consent floor keep their progress.
+        assert_eq!(
+            cursor.last_audio_ts.as_deref(),
+            Some("2026-11-26T13:00:00Z")
+        );
+        assert_eq!(cursor.boundary.audio, 3);
+        assert_eq!(
+            cursor.boundary.account_enrolled_at.as_deref(),
+            Some("2026-11-26T12:00:00.000Z")
+        );
+
+        let streams = personal_sync_streams();
+        assert!(
+            streams.frames
+                && streams.audio
+                && streams.parsed
+                && streams.ui_events
+                && streams.memories
+                && streams.snapshots
+        );
+        assert!(!streams.activities && !streams.starred);
     }
 
     struct UploadModeEnvGuard(Option<String>, Option<String>);
