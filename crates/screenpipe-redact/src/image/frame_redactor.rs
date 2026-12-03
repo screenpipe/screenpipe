@@ -59,19 +59,39 @@ pub fn redact_frame(
     regions: &[ImageRegion],
     policy: &ImageRedactionPolicy,
 ) -> Result<FrameRedactionOutcome, RedactError> {
+    let mut kept_regions: Vec<&ImageRegion> = Vec::new();
+    let mut dropped = 0usize;
+    for r in regions {
+        if !policy.allow.contains(&r.label) || r.score < policy.min_score {
+            dropped += 1;
+        } else {
+            kept_regions.push(r);
+        }
+    }
+
+    // Fast path for clean frames (typically >60% of captures): validate the
+    // image header without decoding pixels, re-encoding lossy JPEG, or issuing
+    // an F_FULLFSYNC barrier write when zero regions pass policy.
+    if kept_regions.is_empty() {
+        let (img_w, img_h) = image::image_dimensions(image_path)
+            .map_err(|e| RedactError::Runtime(format!("open {}: {e}", image_path.display())))?;
+        let _ = (img_w, img_h);
+        return Ok(FrameRedactionOutcome {
+            regions_redacted: 0,
+            regions_dropped: dropped,
+            redacted_pixels: 0,
+            output_path: image_path.to_path_buf(),
+        });
+    }
+
     let img = image::open(image_path)
         .map_err(|e| RedactError::Runtime(format!("open {}: {e}", image_path.display())))?;
     let (img_w, img_h) = (img.width(), img.height());
     let mut buf = img.to_rgb8();
 
     let mut redacted = 0usize;
-    let mut dropped = 0usize;
     let mut redacted_px: u64 = 0;
-    for r in regions {
-        if !policy.allow.contains(&r.label) || r.score < policy.min_score {
-            dropped += 1;
-            continue;
-        }
+    for r in kept_regions {
         let [x, y, w, h] = r.bbox;
         let x2 = x.saturating_add(w).min(img_w);
         let y2 = y.saturating_add(h).min(img_h);
@@ -86,6 +106,16 @@ pub fn redact_frame(
         }
         redacted += 1;
         redacted_px += u64::from(x2 - x) * u64::from(y2 - y);
+    }
+
+    // All policy-allowed boxes were off-image → skip re-encoding unchanged pixels.
+    if redacted == 0 {
+        return Ok(FrameRedactionOutcome {
+            regions_redacted: 0,
+            regions_dropped: dropped,
+            redacted_pixels: 0,
+            output_path: image_path.to_path_buf(),
+        });
     }
 
     let output_path = image_path.to_path_buf();

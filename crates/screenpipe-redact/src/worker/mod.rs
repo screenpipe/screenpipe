@@ -108,7 +108,10 @@ impl Default for WorkerConfig {
             target_batch_duration: Duration::from_millis(250),
             idle_between_batches: Duration::from_millis(50),
             poll_interval: Duration::from_secs(5),
-            max_cpu_cooldown: Duration::from_secs(60),
+            // Match ImageWorkerConfig::default (5 s) so foreground/capture CPU
+            // spikes (>= target_process_cpu_percent) never park the shared
+            // background semaphore for 60 s and starve both workers.
+            max_cpu_cooldown: Duration::from_secs(5),
             resource_governor: Some(ResourceGovernor::global()),
             tables: ALL_TARGET_TABLES.to_vec(),
             columns: RedactColumns::default(),
@@ -588,35 +591,48 @@ impl Worker {
             "redacting elements batch (text + properties)"
         );
 
-        // Per element: optional `text` (one slot) followed by its property
-        // strings in `collect_redactable` document order. Flatten all into
-        // one batch, remembering each element's slice so we can scatter back.
+        // Per element: optional `text` + redactable `properties` strings.
+        // Deduplicate identical strings across the batch (e.g. repeated control
+        // labels like "Close" / "Submit") so the model only tokenizes and runs
+        // each unique string once, then scatter back by index.
         struct Plan {
-            has_text: bool,
+            text_idx: Option<usize>,
             /// Parsed `properties` (None when absent or malformed).
             properties: Option<serde_json::Value>,
-            /// Number of redactable strings collected from `properties`.
-            prop_count: usize,
+            /// Deduplicated input indices for redactable `properties` strings.
+            prop_indices: Vec<usize>,
         }
-        let mut inputs: Vec<String> = Vec::new();
+        let mut unique_inputs: Vec<String> = Vec::new();
+        let mut input_lookup: HashMap<String, usize> = HashMap::new();
+        let mut intern = |s: String| -> usize {
+            if let Some(&idx) = input_lookup.get(&s) {
+                idx
+            } else {
+                let idx = unique_inputs.len();
+                input_lookup.insert(s.clone(), idx);
+                unique_inputs.push(s);
+                idx
+            }
+        };
         let mut plans: Vec<Plan> = Vec::with_capacity(rows.len());
         for row in &rows {
-            // `text` only when the column is enabled.
-            let has_text =
-                cols.element_text && matches!(row.text.as_deref(), Some(t) if !t.is_empty());
-            if has_text {
-                inputs.push(row.text.clone().unwrap());
-            }
-            let (properties, prop_count) = match row.properties.as_deref() {
+            let text_idx = if cols.element_text {
+                row.text
+                    .as_deref()
+                    .filter(|t| !t.is_empty())
+                    .map(|t| intern(t.to_owned()))
+            } else {
+                None
+            };
+            let (properties, prop_indices) = match row.properties.as_deref() {
                 // `properties` only when that column is enabled.
                 Some(p) if cols.element_properties && !p.is_empty() => {
                     match serde_json::from_str::<serde_json::Value>(p) {
                         Ok(v) => {
                             let mut strs = Vec::new();
                             crate::tree_json::collect_redactable(&v, &fields, &mut strs);
-                            let n = strs.len();
-                            inputs.extend(strs);
-                            (Some(v), n)
+                            let idxs = strs.into_iter().map(&mut intern).collect();
+                            (Some(v), idxs)
                         }
                         // Malformed JSON: can't scrub it, but still redact
                         // `text` + stamp so the row doesn't busy-loop.
@@ -626,42 +642,41 @@ impl Worker {
                                 error = %e,
                                 "skipping malformed elements.properties (text still redacted, row stamped)"
                             );
-                            (None, 0)
+                            (None, Vec::new())
                         }
                     }
                 }
-                _ => (None, 0),
+                _ => (None, Vec::new()),
             };
             plans.push(Plan {
-                has_text,
+                text_idx,
                 properties,
-                prop_count,
+                prop_indices,
             });
         }
 
-        let outputs = if inputs.is_empty() {
+        let outputs = if unique_inputs.is_empty() {
             Vec::new()
         } else {
-            let o = self.redactor.redact_batch(&inputs).await?;
-            if o.len() != inputs.len() {
+            let o = self.redactor.redact_batch(&unique_inputs).await?;
+            if o.len() != unique_inputs.len() {
                 anyhow::bail!(
                     "redactor returned {} outputs for {} element inputs",
                     o.len(),
-                    inputs.len()
+                    unique_inputs.len()
                 );
             }
             o
         };
 
-        // Scatter back, consuming `outputs` in the same flatten order.
-        let mut k = 0usize;
+        // Scatter back and commit the whole batch inside ONE SQLite transaction.
+        let mut batch_updates: Vec<(i64, Option<String>, Option<String>)> =
+            Vec::with_capacity(rows.len());
         for (row, plan) in rows.iter().zip(plans.iter()) {
-            let text_out = if plan.has_text {
-                let redacted = outputs[k].redacted.clone();
-                k += 1;
-                // Only write `text` back if it actually changed.
+            let text_out = if let Some(idx) = plan.text_idx {
+                let redacted = &outputs[idx].redacted;
                 if Some(redacted.as_str()) != row.text.as_deref() {
-                    Some(redacted)
+                    Some(redacted.clone())
                 } else {
                     None
                 }
@@ -670,11 +685,11 @@ impl Worker {
             };
 
             let props_out = if let Some(mut v) = plan.properties.clone() {
-                let slice: Vec<String> = outputs[k..k + plan.prop_count]
+                let slice: Vec<String> = plan
+                    .prop_indices
                     .iter()
-                    .map(|o| o.redacted.clone())
+                    .map(|&idx| outputs[idx].redacted.clone())
                     .collect();
-                k += plan.prop_count;
                 let changed = crate::tree_json::apply_redacted_strings(&mut v, &fields, &slice);
                 if changed {
                     Some(serde_json::to_string(&v)?)
@@ -685,14 +700,12 @@ impl Worker {
                 None
             };
 
+            batch_updates.push((row.id, text_out, props_out));
+        }
+
+        {
             let writer = self.writer.lock().await?;
-            tables::write_redacted_element(
-                writer.pool(),
-                row.id,
-                text_out.as_deref(),
-                props_out.as_deref(),
-            )
-            .await?;
+            tables::write_redacted_elements_batch(writer.pool(), &batch_updates).await?;
         }
 
         let n = rows.len() as u32;
@@ -850,35 +863,27 @@ impl Worker {
         let mut writes = 0u32;
         for row in &rows {
             // Keep one model pass, but append compact semantic context for
-            // editable accessibility nodes. A value such as `hunter2` is
-            // ambiguous in flat screen text; `placeholder=API key` or
-            // `is_password=true` makes the same value unambiguous. Only spans
-            // intersecting the synthetic payload are mapped back, so the
-            // metadata itself never pollutes stored/searchable text.
-            let augmented = crate::a11y_context::augment_text(
+            // editable accessibility nodes + any non-substring element/title
+            // strings on this frame so `elements` reconciles in the same pass.
+            let mut augmented = crate::a11y_context::augment_text(
                 &row.full_text,
                 row.accessibility_tree_json.as_deref(),
+            );
+            let frame_elements = self.fetch_frame_elements_if_enabled(row.id).await?;
+            let elements_covered = append_novel_frame_strings(
+                &mut augmented.text,
+                &frame_elements,
+                row.window_name.as_deref(),
+                row.browser_url.as_deref(),
+                self.cfg.columns,
             );
             match self.redactor.redact_with_map(&augmented.text).await? {
                 Some((out, mut map)) => {
                     map.extend_pairs(augmented.secret_pairs(&out.spans));
-                    // Propagate the single detection to every derived copy that
-                    // still needs it (no extra model pass) — CRITICAL: before
-                    // stamping full_text, mirroring the enclave arm below. The
-                    // fetch filters `full_text_redacted_at IS NULL`, so once
-                    // full_text is stamped the frame is never re-selected; if we
-                    // stamped it first and a derived write then failed (transient
-                    // DB error) or the process died mid-pass, that copy (e.g. the
-                    // raw OCR words in text_json) would be served raw forever
-                    // (#4116/#4117). Writing derived copies first means a failure
-                    // leaves full_text un-stamped and the whole frame is retried;
-                    // each copy's own `*_redacted_at IS NULL` guard makes the
-                    // retry idempotent. Establishes the invariant the single-
-                    // column fetch gate relies on: full_text stamped ⟹ every
-                    // enabled derived copy is done (malformed blobs excepted —
-                    // they're warned + skipped inside the helper, unfixable by
-                    // retry, so they must not wedge full_text).
                     writes += self.propagate_frame_derived(row, &map).await?;
+                    if elements_covered && !frame_elements.is_empty() {
+                        writes += self.propagate_frame_elements(&frame_elements, &map).await?;
+                    }
                     let writer = self.writer.lock().await?;
                     tables::write_redacted(
                         writer.pool(),
@@ -890,21 +895,9 @@ impl Worker {
                     writes += 1;
                 }
                 None => {
-                    // Span-less / no-map redactor (the Tinfoil enclave, whose
-                    // detections aren't exposed as spans). We can't build a
-                    // map to propagate, so scrub the JSON / window_name
-                    // derived copies by driving the redactor directly —
-                    // CRITICAL: before stamping full_text. The fetch filters
-                    // `full_text_redacted_at IS NULL`, so once full_text is
-                    // stamped the frame is never re-selected; a derived copy
-                    // skipped now would be served raw forever (#4116/#4117).
-                    // A malformed derived blob is warned + skipped inside the
-                    // helper (its watermark stays NULL) but full_text is still
-                    // redacted below — same as the map arm, and it avoids a
-                    // busy-loop re-parsing a permanently-malformed blob.
                     writes += self.redact_frame_derived_with_redactor(row).await?;
-                    // accessibility_text is left to the Accessibility pass
-                    // (it has its own model-pass fallback target).
+                    // accessibility_text and elements are left to their dedicated
+                    // fallback passes when the redactor is span-less (enclave).
                     let out = self.redactor.redact(&row.full_text).await?;
                     let writer = self.writer.lock().await?;
                     tables::write_redacted(
@@ -1044,6 +1037,78 @@ impl Worker {
         }
 
         Ok(writes)
+    }
+
+    pub(super) async fn fetch_frame_elements_if_enabled(
+        &self,
+        frame_id: i64,
+    ) -> Result<Vec<tables::ElementRow>, anyhow::Error> {
+        let cols = self.cfg.columns;
+        if (!cols.element_text && !cols.element_properties)
+            || !self.cfg.tables.contains(&TargetTable::Elements)
+        {
+            return Ok(Vec::new());
+        }
+        match tables::fetch_unredacted_frame_elements(&self.pool, frame_id).await {
+            Ok(rows) => Ok(rows),
+            Err(e) => {
+                let err = anyhow::Error::from(e);
+                if is_missing_object(&err) {
+                    Ok(Vec::new())
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
+    pub(super) async fn propagate_frame_elements(
+        &self,
+        rows: &[tables::ElementRow],
+        map: &crate::RedactionMap,
+    ) -> Result<u32, anyhow::Error> {
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let cols = self.cfg.columns;
+        let fields = cols.a11y_json_fields();
+        let mut updates: Vec<(i64, Option<String>, Option<String>)> =
+            Vec::with_capacity(rows.len());
+        for row in rows {
+            let text_out = if cols.element_text && !map.is_empty() {
+                row.text.as_deref().filter(|t| !t.is_empty()).and_then(|t| {
+                    let red = map.apply(t);
+                    (red != t).then_some(red)
+                })
+            } else {
+                None
+            };
+            let props_out = if cols.element_properties && !map.is_empty() {
+                match row.properties.as_deref().filter(|p| !p.is_empty()) {
+                    Some(p) => {
+                        match crate::tree_json::redact_tree_json_with_fields(p, map, &fields) {
+                            Ok(Some(json)) if json != p => Some(json),
+                            Ok(_) => None,
+                            Err(e) => {
+                                warn!(
+                                    element_id = row.id,
+                                    error = %e,
+                                    "skipping malformed elements.properties during frame propagation"
+                                );
+                                None
+                            }
+                        }
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            updates.push((row.id, text_out, props_out));
+        }
+        let writer = self.writer.lock().await?;
+        tables::write_redacted_elements_batch(writer.pool(), &updates).await?;
+        Ok(updates.len() as u32)
     }
 
     /// Enclave (span-less) path: scrub the frame's JSON / `window_name`
@@ -1210,4 +1275,86 @@ impl Worker {
         s.last_error = None;
         Ok(n)
     }
+}
+
+fn is_missing_object<E: std::fmt::Display + ?Sized>(e: &E) -> bool {
+    let msg = e.to_string().to_lowercase();
+    msg.contains("no such table") || msg.contains("no such column")
+}
+
+/// Append any unique non-empty strings from `frame_elements`, `window_name`, or
+/// `browser_url` (honoring `cols`) that do not already appear verbatim in
+/// `detection_input` so a single `redact_with_map` / `redact_complete_with_map`
+/// pass covers every enabled surface of the frame, including `elements` rows.
+///
+/// Bounded to 32 KiB of appended novel strings so pathological trees stay fast;
+/// returns `true` when every string from `frame_elements` fit in the input (and
+/// therefore `elements` watermarks may be stamped from the resulting map).
+pub(super) fn append_novel_frame_strings(
+    detection_input: &mut String,
+    frame_elements: &[tables::ElementRow],
+    window_name: Option<&str>,
+    browser_url: Option<&str>,
+    cols: RedactColumns,
+) -> bool {
+    const MAX_NOVEL_BYTES: usize = 32 * 1024;
+    let mut added_bytes = 0usize;
+    let fields = cols.a11y_json_fields();
+
+    let mut try_push = |s: &str, required_for_elements: bool| -> bool {
+        if s.is_empty() || detection_input.contains(s) {
+            return true;
+        }
+        let need = 1 + s.len();
+        if added_bytes.saturating_add(need) > MAX_NOVEL_BYTES {
+            return !required_for_elements;
+        }
+        if !detection_input.is_empty() {
+            detection_input.push('\n');
+        }
+        detection_input.push_str(s);
+        added_bytes += need;
+        true
+    };
+
+    if cols.window_name {
+        if let Some(wn) = window_name {
+            let _ = try_push(wn, false);
+        }
+    }
+    if cols.browser_url {
+        if let Some(url) = browser_url {
+            let _ = try_push(url, false);
+        }
+    }
+
+    let mut all_elements_fit = true;
+    for row in frame_elements {
+        if cols.element_text {
+            if let Some(t) = row.text.as_deref() {
+                if !try_push(t, true) {
+                    all_elements_fit = false;
+                    break;
+                }
+            }
+        }
+        if cols.element_properties {
+            if let Some(p) = row.properties.as_deref().filter(|p| !p.is_empty()) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(p) {
+                    let mut strs = Vec::new();
+                    crate::tree_json::collect_redactable(&v, &fields, &mut strs);
+                    for s in strs {
+                        if !try_push(&s, true) {
+                            all_elements_fit = false;
+                            break;
+                        }
+                    }
+                    if !all_elements_fit {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    all_elements_fit
 }

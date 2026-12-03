@@ -272,6 +272,17 @@ pub trait Redactor: Send + Sync {
     ) -> Result<Option<(RedactionOutput, RedactionMap)>, RedactError> {
         Ok(None)
     }
+
+    /// Completion-strict variant of [`Self::redact_with_map`]: propagates AI
+    /// detector errors instead of falling back to regex-only output, while
+    /// still yielding a reusable [`RedactionMap`] from one model pass for
+    /// `HybridParquetV1` frame propagation.
+    async fn redact_complete_with_map(
+        &self,
+        _text: &str,
+    ) -> Result<Option<(RedactionOutput, RedactionMap)>, RedactError> {
+        Ok(None)
+    }
 }
 
 /// Desired detector contract, available before model initialization succeeds.

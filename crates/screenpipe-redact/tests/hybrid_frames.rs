@@ -212,3 +212,120 @@ async fn archived_elements_and_ui_are_redacted_while_audio_stays_unchanged() {
     db.verify_storage().await.unwrap();
     db.close().await;
 }
+
+#[tokio::test]
+async fn hybrid_frame_propagates_ai_and_regex_spans_to_elements_in_single_model_pass() {
+    use screenpipe_redact::{
+        PipelineConfig, RedactError, RedactedSpan, RedactionOutput, SpanLabel,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingSpanAi {
+        calls: AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl screenpipe_redact::Redactor for CountingSpanAi {
+        fn name(&self) -> &str {
+            "mock_onnx"
+        }
+        fn version(&self) -> u32 {
+            9
+        }
+        async fn redact_batch(
+            &self,
+            texts: &[String],
+        ) -> Result<Vec<RedactionOutput>, RedactError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(texts
+                .iter()
+                .map(|text| {
+                    let mut spans = Vec::new();
+                    if let Some(pos) = text.find("HunterSecretToken99") {
+                        spans.push(RedactedSpan {
+                            start: pos,
+                            end: pos + "HunterSecretToken99".len(),
+                            label: SpanLabel::Secret,
+                            subtype: None,
+                            text: "HunterSecretToken99".into(),
+                        });
+                    }
+                    RedactionOutput {
+                        input: text.clone(),
+                        redacted: text.replace("HunterSecretToken99", "[SECRET]"),
+                        spans,
+                    }
+                })
+                .collect())
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
+            .await
+            .unwrap(),
+    );
+    db.execute_raw_sql_write(
+        "INSERT INTO frames(id,timestamp,full_text,accessibility_text,accessibility_tree_json,text_json,window_name) \
+         VALUES(1,'2026-12-03T18:00:00Z', \
+           'Email alice@example.com token HunterSecretToken99', \
+           'Email alice@example.com token HunterSecretToken99', \
+           '{\"text\":\"HunterSecretToken99\",\"value\":\"alice@example.com\"}', \
+           '[{\"text\":\"HunterSecretToken99\",\"left\":\"0.1\"}]', \
+           'Doc HunterSecretToken99'); \
+         INSERT INTO elements(id,frame_id,source,role,text,properties) VALUES \
+           (1,1,'accessibility','AXStaticText','Token HunterSecretToken99',NULL), \
+           (2,1,'accessibility','AXTextField',NULL,'{\"value\":\"alice@example.com\"}'), \
+           (3,1,'accessibility','AXButton','Cancel',NULL);",
+    )
+    .await
+    .unwrap();
+    db.seal_frame_payloads().await.unwrap();
+
+    let ai = Arc::new(CountingSpanAi {
+        calls: AtomicUsize::new(0),
+    });
+    let pipeline = Arc::new(Pipeline::regex_then_ai(
+        ai.clone(),
+        PipelineConfig {
+            policy: TextRedactionPolicy::from_labels(&["secret".into(), "email".into()]),
+            ai_min_chars: 1,
+            ..Default::default()
+        },
+    ));
+    let worker = Worker::new_with_writer(
+        db.pool.clone(),
+        db.coordinated_writer(),
+        pipeline,
+        WorkerConfig::default(),
+    )
+    .with_frame_storage(Arc::clone(&db));
+
+    assert_eq!(worker.process_hybrid_frames(1).await.unwrap(), 1);
+    assert_eq!(
+        ai.calls.load(Ordering::SeqCst),
+        1,
+        "all frame surfaces + elements must reconcile from ONE model call"
+    );
+
+    let payloads = db.frame_payloads(&[1], Projection::All).await.unwrap();
+    let serialized = serde_json::to_string(&payloads[&1]).unwrap();
+    assert!(!serialized.contains("alice@example.com"), "{serialized}");
+    assert!(!serialized.contains("HunterSecretToken99"), "{serialized}");
+
+    let unredacted_elements: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM elements WHERE redacted_at IS NULL")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(unredacted_elements, 0);
+
+    let el_dump = db
+        .query_raw_sql("SELECT id, text, properties FROM elements ORDER BY id")
+        .await
+        .unwrap()
+        .to_string();
+    assert!(!el_dump.contains("alice@example.com"), "{el_dump}");
+    assert!(!el_dump.contains("HunterSecretToken99"), "{el_dump}");
+    db.close().await;
+}
