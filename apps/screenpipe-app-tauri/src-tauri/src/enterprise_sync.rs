@@ -1900,32 +1900,28 @@ mod imp {
                 credential,
             )
         };
-        let (status, body) = match crate::enterprise::recording_events::send_heartbeat(
+        let response = ee_sync::send_with_enterprise_transport_fallback(
+            http.client,
             request(heartbeat_url),
-            pending.clone(),
+            alternate_authorization_endpoint(heartbeat_url).as_deref(),
+            "heartbeat request",
         )
         .await
-        {
-            Ok(response) => response,
-            Err(error) => {
-                // Do not replay enrollment after an ambiguous POST outcome.
-                // A connection error occurs before the heartbeat reached the server.
-                let alternate = alternate_authorization_endpoint(heartbeat_url)
-                    .filter(|_| error.is_connect());
-                let cause = ee_sync::http_error_detail("heartbeat request", error);
-                let Some(alternate) = alternate else {
-                    return Err(NativePolicyFetchError::Unavailable(cause));
-                };
-                warn!("enterprise: {cause}; trying alternate heartbeat endpoint");
-                crate::enterprise::recording_events::send_heartbeat(request(&alternate), pending)
-                    .await
-                    .map_err(|error| {
-                        let alternate_cause =
-                            ee_sync::http_error_detail("alternate heartbeat request", error);
-                        NativePolicyFetchError::Unavailable(format!("{cause}; {alternate_cause}"))
-                    })?
+        .map_err(|cause| {
+            if let Some((_, event)) = &pending {
+                crate::enterprise::recording_events::delivery_failed(event, &cause);
             }
-        };
+            NativePolicyFetchError::Unavailable(cause)
+        })?;
+        let (status, body) =
+            crate::enterprise::recording_events::handle_heartbeat_response(response, pending)
+                .await
+                .map_err(|error| {
+                    NativePolicyFetchError::Unavailable(ee_sync::http_error_detail(
+                        "heartbeat response",
+                        error,
+                    ))
+                })?;
         if status.is_success() {
             return Ok(());
         }
@@ -2971,6 +2967,97 @@ mod imp {
                 received,
                 server,
             )
+        }
+
+        #[cfg(target_os = "windows")]
+        #[tokio::test]
+        async fn enrollment_heartbeat_uses_windows_pac_proxy() {
+            use std::io::{Read, Write};
+
+            let _env_lock = crate::enterprise::sync::tests::ENV_LOCK.lock().unwrap();
+            let names = [
+                "http_proxy",
+                "https_proxy",
+                "HTTPS_PROXY",
+                "all_proxy",
+                "ALL_PROXY",
+                "no_proxy",
+                "NO_PROXY",
+            ];
+            let saved = names
+                .iter()
+                .map(|name| ((*name).to_string(), std::env::var_os(name)))
+                .collect::<Vec<_>>();
+            for name in names {
+                std::env::remove_var(name);
+            }
+
+            let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let proxy_addr = proxy.local_addr().unwrap();
+            let (receipt_tx, receipt_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let (mut stream, _) = proxy.accept().unwrap();
+                let mut request = [0_u8; 8192];
+                let count = stream.read(&mut request).unwrap();
+                receipt_tx.send(request[..count].to_vec()).unwrap();
+                let body = r#"{"ok":true}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            });
+            let pac = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::path("/heartbeat.pac"))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200)
+                        .insert_header("Content-Type", "application/x-ns-proxy-autoconfig")
+                        .set_body_string(format!(
+                            "function FindProxyForURL(url, host) {{ return 'PROXY {proxy_addr}'; }}"
+                        )),
+                )
+                .mount(&pac)
+                .await;
+            proxyres::config::set_auto_config_url_override(Some(&format!(
+                "{}/heartbeat.pac",
+                pac.uri()
+            )));
+
+            let http = crate::enterprise::sync::enterprise_http_client_with_timeout(
+                std::time::Duration::from_secs(10),
+            );
+            let result = super::send_enrollment_heartbeat(
+                (&http).into(),
+                "http://heartbeat.invalid/api/enterprise/heartbeat",
+                "test-device",
+                &super::EnterprisePolicyCredential::LicenseKey("test-key".into()),
+                None,
+            )
+            .await;
+
+            proxyres::config::set_auto_config_url_override(None);
+            for (name, value) in saved {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+            result.unwrap();
+            let receipt = String::from_utf8_lossy(
+                &receipt_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap(),
+            )
+            .to_ascii_lowercase();
+            assert!(
+                receipt.starts_with(
+                    "post http://heartbeat.invalid/api/enterprise/heartbeat http/1.1"
+                ),
+                "{receipt}"
+            );
+            assert!(receipt.contains("x-license-key: test-key"), "{receipt}");
         }
 
         #[tokio::test]

@@ -1192,7 +1192,7 @@ async fn send_enterprise_upload_request(
     send_with_enterprise_transport_fallback(client, request, alternate.as_deref(), operation).await
 }
 
-pub(super) async fn send_with_enterprise_transport_fallback(
+pub(crate) async fn send_with_enterprise_transport_fallback(
     client: &reqwest::Client,
     request: reqwest::RequestBuilder,
     alternate: Option<&str>,
@@ -3371,7 +3371,7 @@ async fn fulfill_log_requests(
     {
         Ok(r) => r,
         Err(e) => {
-            warn!("log-requests: poll failed: {}", e.without_url());
+            warn!("log-requests: poll failed: {e}");
             return None;
         }
     };
@@ -3896,7 +3896,7 @@ pub(crate) mod tests {
     };
     use tempfile::TempDir;
 
-    pub(super) static ENV_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn enterprise_log_identifier_is_regex_safe() {
