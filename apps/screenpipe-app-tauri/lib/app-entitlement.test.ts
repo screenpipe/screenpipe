@@ -913,7 +913,8 @@ describe("hasPersistedEntitlementEvidence", () => {
 
 describe("planDisplayName", () => {
   it("maps the self-serve tiers the same on every build", () => {
-    expect(planDisplayName("standard")).toBe("Basic");
+    expect(planDisplayName("standard")).toBe("Personal");
+    expect(planDisplayName("basic")).toBe("Personal");
     expect(planDisplayName("pro")).toBe("Business");
     expect(planDisplayName("pro_max")).toBe("Business Max");
     expect(planDisplayName("pro_ultra")).toBe("Business Ultra");

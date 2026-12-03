@@ -8,6 +8,7 @@ import { Check, ExternalLinkIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   getBusinessCapacityUpgrade,
+  planDisplayName,
   type BusinessCapacityUpgrade,
 } from "@/lib/app-entitlement";
 import type { SelectablePlan } from "@/lib/upgrade-flow";
@@ -78,11 +79,11 @@ export const ACCOUNT_PLANS: PlanRow[] = [
   },
   {
     id: "standard",
-    name: "basic",
+    name: planDisplayName("standard").toLowerCase(),
     monthly: 25,
     cadence: "/ month",
     points: ["150 AI credits / month", "unlimited history & scheduled tasks"],
-    cta: "choose basic",
+    cta: "choose personal",
     purchase: { kind: "checkout", plan: "standard" },
   },
   {

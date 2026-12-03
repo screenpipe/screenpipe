@@ -648,7 +648,7 @@ export function normalizePlanLabel(plan: string | null | undefined) {
 }
 
 // Map an internal plan id to the public pricing-page display name.
-// The pricing page (app/onboarding) renames the tiers: standard→"Basic",
+// The pricing page (app/onboarding) renames the tiers: standard→"Personal",
 // pro→"Business", enterprise→"Enterprise". Keep this in sync with the Rust
 // `plan_display_name` in src-tauri/src/tray.rs.
 //
@@ -663,7 +663,8 @@ export function planDisplayName(
 ): string {
   switch ((plan || "none").toLowerCase()) {
     case "standard":
-      return "Basic";
+    case "basic":
+      return "Personal";
     case "pro":
       return "Business";
     case "pro_max":
