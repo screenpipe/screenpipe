@@ -24,6 +24,7 @@ RUN apt-get update \
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY third-party ./third-party
 RUN cargo build --locked --release -p screenpipe-gateway --bins
 
 FROM debian:bookworm-slim AS base
