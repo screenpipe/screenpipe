@@ -477,6 +477,7 @@ impl<P: std::borrow::Borrow<Pipeline> + Send> crate::RequiredRedaction for Requi
             );
             self.attempt = match &p.ai_failure_circuit {
                 Some(circuit) => Some(circuit.begin_attempt().await.ok_or_else(|| {
+                    crate::text_pii_metrics::record_blocked_completion();
                     RedactError::Unavailable("required PII model is backing off".into())
                 })?),
                 None => None,
@@ -491,6 +492,7 @@ impl<P: std::borrow::Borrow<Pipeline> + Send> crate::RequiredRedaction for Requi
                     circuit.record_success(attempt).await;
                 }
                 Err(_) => {
+                    crate::text_pii_metrics::record_blocked_completion();
                     circuit.record_failure(attempt).await;
                 }
                 Ok(None) => {}
@@ -568,6 +570,7 @@ impl Redactor for Pipeline {
         }) {
             let attempt = match &self.ai_failure_circuit {
                 Some(circuit) => Some(circuit.begin_attempt().await.ok_or_else(|| {
+                    crate::text_pii_metrics::record_blocked_completion();
                     RedactError::Unavailable("configured detector is backing off".into())
                 })?),
                 None => None,
@@ -577,6 +580,7 @@ impl Redactor for Pipeline {
                 if result.is_ok() {
                     circuit.record_success(attempt).await;
                 } else {
+                    crate::text_pii_metrics::record_blocked_completion();
                     circuit.record_failure(attempt).await;
                 }
             }
@@ -658,11 +662,16 @@ impl Redactor for Pipeline {
                 };
 
                 let Some(circuit_attempt) = attempt else {
+                    crate::text_pii_metrics::record_regex_fallback();
                     out.push(current);
                     continue;
                 };
 
-                match ai.redact(&current.redacted).await {
+                let result = ai.redact(&current.redacted).await;
+                if result.is_err() && self.ai_failure_circuit.is_some() {
+                    crate::text_pii_metrics::record_regex_fallback();
+                }
+                match result {
                     Ok(ai_out) => {
                         if let (Some(circuit), Some(attempt)) =
                             (&self.ai_failure_circuit, circuit_attempt)

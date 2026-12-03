@@ -79,6 +79,7 @@ pub mod pseudonym;
 pub mod redaction_map;
 pub mod role_fusion;
 pub mod sessions;
+pub mod text_pii_metrics;
 pub mod tree_json;
 pub mod worker;
 
