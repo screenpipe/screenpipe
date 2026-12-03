@@ -244,6 +244,19 @@ async fn enrich_chunks_with_deadline(
 /// to the Tinfoil enclave. The complete bounded bundle is processed in one
 /// local pass so a secret cannot straddle independently-redacted chunks.
 pub(crate) async fn redact_diagnostics_locally(text: String) -> Result<String, String> {
+    // These transport headers are never intentionally logged, but dependency
+    // diagnostics can render header-like text. Strip their values before the
+    // general PII pipeline so Enterprise license and proxy credentials have a
+    // deterministic fail-closed boundary.
+    let transport_secrets =
+        regex::Regex::new(r"(?im)^((?:x-license-key|proxy-authorization)\s*[:=]\s*)[^\r\n]*")
+            .expect("static transport-secret regex");
+    let text = transport_secrets
+        .replace_all(&text, "$1[REDACTED]")
+        .into_owned();
+    let url_queries = regex::Regex::new(r"(?i)(https?://[^\s?#]+)\?[^\s]+")
+        .expect("static diagnostic URL-query regex");
+    let text = url_queries.replace_all(&text, "$1?[REDACTED]").into_owned();
     let regex = REGEX.get_or_init(|| async { regex_pipeline() }).await;
     let redacted = redact_one(regex, regex, &text).await;
     info!(
@@ -436,6 +449,9 @@ mod tests {
             "database postgres://operator:hunter2@db.internal/prod\n",
             "proxy https://service:password@example.com/private\n",
             "Authorization: Bearer abcdef1234567890\n",
+            "Proxy-Authorization: Basic proxy-scheme-credential-sentinel\n",
+            "Proxy-Authorization=Negotiate proxy-negotiate-sentinel\n",
+            "X-License-Key: license-sentinel\n",
             "api_key=deadbeef password=hunter2\n",
             "screenpipe://auth?api_key=eyJhbGciOiJIUzI1NiJ9.fake-signature&source=email"
         )
@@ -446,6 +462,9 @@ mod tests {
         assert!(!redacted.contains("operator:hunter2"));
         assert!(!redacted.contains("service:password"));
         assert!(!redacted.contains("abcdef1234567890"));
+        assert!(!redacted.contains("proxy-scheme-credential-sentinel"));
+        assert!(!redacted.contains("proxy-negotiate-sentinel"));
+        assert!(!redacted.contains("license-sentinel"));
         assert!(!redacted.contains("deadbeef"));
         assert!(!redacted.contains("hunter2"));
         assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9.fake-signature"));

@@ -91,7 +91,7 @@ dark-light = "2.0.0"
 tokio = { version = "1.36.0", features = ["full"] }
 
 # HTTP client
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "multipart", "json", "form", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "multipart", "json", "form", "rustls", "socks"] }
 
 # tracing
 tracing = "0.1.40"
@@ -245,6 +245,9 @@ pbkdf2 = "0.12.2"
 sha1 = "0.10"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+proxyres = "=1.5.7"
+hyper-util = { version = "0.1", features = ["client-proxy"] }
+http-v1 = { package = "http", version = "1" }
 # The native win32 overlay pill. Replaces the WebView2 shortcut-reminder window
 # on windows; linux keeps the webview one.
 screenpipe-overlay-win = { path = "../../../crates/screenpipe-overlay-win" }

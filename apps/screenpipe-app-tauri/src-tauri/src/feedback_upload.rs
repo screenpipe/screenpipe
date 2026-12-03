@@ -447,11 +447,11 @@ async fn collect_recording_diagnostics(app: &AppHandle) -> String {
 }
 
 async fn checked_response(
+    client: &Client,
     request: reqwest::RequestBuilder,
     label: &'static str,
 ) -> Result<Response, String> {
-    let response = request
-        .send()
+    let response = crate::outbound_http::send(client, request, label, API_TIMEOUT)
         .await
         .map_err(|_| format!("{label} failed"))?;
     if response.status().is_success() {
@@ -477,6 +477,7 @@ async fn put_bytes(
             return Err(format!("{label} timed out"));
         }
         let result = checked_response(
+            client,
             client
                 .put(url)
                 .header("Content-Type", content_type)
@@ -555,6 +556,7 @@ async fn upload_report(
         video_ext: requested_video_ext,
     };
     let signed: SignedUploadEnvelope = checked_response(
+        client,
         client
             .post(format!("{base_url}/api/logs"))
             .json(&provision)
@@ -643,6 +645,7 @@ async fn upload_report(
         screenpipe_id: request.analytics_id.as_deref(),
     };
     let confirm: serde_json::Value = checked_response(
+        client,
         client
             .post(format!("{base_url}/api/logs/confirm"))
             .json(&confirm_body)
