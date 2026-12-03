@@ -3371,7 +3371,7 @@ async fn fulfill_log_requests(
     {
         Ok(r) => r,
         Err(e) => {
-            warn!("log-requests: poll failed: {}", e.without_url());
+            warn!("log-requests: poll failed: {e}");
             return None;
         }
     };
