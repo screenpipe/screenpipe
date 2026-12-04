@@ -95,6 +95,7 @@ import {
 } from './services/cloudflare-ai-gateway';
 import { getCloudflareHostedChatUsage } from './services/cloudflare-ai-gateway-usage';
 import { attachHostedTrainingConsent, loadHostedTrainingConsent } from './services/hosted-chat-training';
+import { captureConsentedChatInteraction } from './services/training-capture';
 import { buildBackgroundPipeAllowanceAdvisory } from './services/background-pipe-advisory';
 import { logApiAuthAudit, logApiRouteAudit } from './services/api-audit';
 // import { handleTTSWebSocketUpgrade } from './handlers/voice-ws';
@@ -661,6 +662,9 @@ export async function handleRequest(request: Request, env: Env, ctx: ExecutionCo
 				// "auto" had every such row priced by the $0.01 unknown-model
 				// fallback (most auto traffic is free Vertex MaaS = $0 real cost).
 				const servedModel = resolveServedModel(response, body.model);
+				const gatewayMode = response.headers.get('x-screenpipe-gateway') === 'experiential' ? 'experiential'
+					: response.headers.has('x-screenpipe-background-fallback') ? 'direct' : 'cloudflare';
+				const gatewayReason = response.headers.get('x-screenpipe-gateway-reason');
 				logApiRouteAudit({
 					requested_model: requestedModel,
 					resolved_model: body.model,
@@ -668,14 +672,37 @@ export async function handleRequest(request: Request, env: Env, ctx: ExecutionCo
 					served_tier: response.headers.get('x-screenpipe-served-tier'),
 					router_tier: routerTier,
 					workload: latency,
-					gateway_mode: response.headers.get('x-screenpipe-gateway') === 'experiential' ? 'experiential'
-						: response.headers.has('x-screenpipe-background-fallback') ? 'direct' : 'cloudflare',
-					gateway_reason: response.headers.get('x-screenpipe-gateway-reason'),
+					gateway_mode: gatewayMode,
+					gateway_reason: gatewayReason,
 					fallback_model: response.headers.get('x-screenpipe-background-fallback'),
 					fallback_reason: response.headers.get('x-screenpipe-background-fallback-reason'),
 					latency_ms: latencyMs,
 					status_code: response.status,
 				});
+
+				if (response.ok) {
+					const captured = captureConsentedChatInteraction(
+						env,
+						gatewayContext,
+						authResult,
+						body,
+						response,
+						{
+							endpoint: '/v1/chat/completions',
+							requestedModel,
+							resolvedModel: body.model,
+							servedModel,
+							gatewayMode,
+							gatewayReason,
+							latencyMs,
+							stream: Boolean(body.stream),
+						},
+					);
+					response = captured.response;
+					if (captured.capturePromise) {
+						ctx.waitUntil(captured.capturePromise);
+					}
+				}
 
 				// Flex-served Gemini bills at half rate. tryModel tags the response
 				// with x-screenpipe-served-tier=flex; price (and log) under the

@@ -5,7 +5,7 @@ import type { AuthResult } from '../types';
 
 export const TRAINING_CONSENT_NOTICE_VERSION = '2026-11-25';
 
-type TrainingConsent = { allowed: false } | {
+export type TrainingConsent = { allowed: false } | {
   allowed: true; epoch: string; noticeVersion: string; grantedAt: string;
 };
 const consentContext = Symbol('hosted-chat-training-consent');
@@ -43,6 +43,10 @@ export async function loadHostedTrainingConsent(request: Request, auth: AuthResu
 
 export function attachHostedTrainingConsent<T extends object>(context: T, consent: TrainingConsent): T {
   return Object.assign(context, { [consentContext]: Object.freeze({ ...consent }) });
+}
+
+export function getHostedTrainingConsent(context: object): TrainingConsent {
+  return (context as { [consentContext]?: TrainingConsent })[consentContext] ?? denied;
 }
 
 /** Explicitly deny unattributed and service requests. These tags describe

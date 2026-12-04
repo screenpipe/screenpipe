@@ -187,6 +187,8 @@ export interface Env {
 	ANTHROPIC_API_KEY: string;
 	DEEPGRAM_API_KEY: string;
 	DEEPGRAM_LIVE_TRANSCRIPTION_COST_PER_HOUR?: string;
+	/** Private R2 bucket for server-verified consented training capture. */
+	TRAINING_CAPTURE_BUCKET?: R2Bucket;
 	RATE_LIMITER: DurableObjectNamespace;
 	CLERK_SECRET_KEY: string;
 	GEMINI_API_KEY: string;
