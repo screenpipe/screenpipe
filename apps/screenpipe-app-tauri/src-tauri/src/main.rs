@@ -977,15 +977,18 @@ async fn main() {
         default_hook(info);
     }));
 
-    // Set permanent OLLAMA_ORIGINS env var on Windows if not present
+    // Set permanent OLLAMA_ORIGINS env var on Windows to local desktop origins if not present or wildcard
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
+        const DESIRED_OLLAMA_ORIGINS: &str =
+            "http://tauri.localhost,https://tauri.localhost,tauri://localhost,http://localhost:1420";
 
-        if env::var("OLLAMA_ORIGINS").is_err() {
+        let current = env::var("OLLAMA_ORIGINS");
+        if current.is_err() || current.as_deref() == Some("*") {
             match std::process::Command::new("setx")
-                .args(&["OLLAMA_ORIGINS", "*"])
+                .args(&["OLLAMA_ORIGINS", DESIRED_OLLAMA_ORIGINS])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
             {
@@ -996,7 +999,7 @@ async fn main() {
                             String::from_utf8_lossy(&output.stderr)
                         );
                     } else {
-                        info!("permanently set OLLAMA_ORIGINS=* for user");
+                        info!("set OLLAMA_ORIGINS to desktop local origins for user");
                     }
                 }
                 Err(e) => {

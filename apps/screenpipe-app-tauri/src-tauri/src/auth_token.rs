@@ -452,8 +452,21 @@ fn rewrite_json_file(path: &Path, edit: impl FnOnce(&mut serde_json::Value) -> O
         return;
     };
     let tmp = path.with_extension("scrub.tmp");
-    if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if std::fs::write(&tmp, &bytes).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
     }
 }
 
@@ -466,6 +479,26 @@ mod tests {
     /// JWT-shaped fixture (`eyJ` + two dots) so it passes `looks_like_jwt`.
     const JWT: &str = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.sig";
     const JWT_ALT: &str = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ5In0.sig";
+
+    #[test]
+    #[cfg(unix)]
+    fn rewrite_json_file_sets_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("auth.json");
+        std::fs::write(&file, r#"{"providers":{"screenpipe":{"apiKey":"token"}}}"#).unwrap();
+        // Give it world-readable permissions first
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        scrub_pi_auth_json(&file);
+
+        let perms = std::fs::metadata(&file).unwrap().permissions();
+        assert_eq!(
+            perms.mode() & 0o777,
+            0o600,
+            "scrubbed auth file must have 0600 permissions"
+        );
+    }
 
     #[test]
     fn normalizes_only_cloud_session_token_shapes() {
