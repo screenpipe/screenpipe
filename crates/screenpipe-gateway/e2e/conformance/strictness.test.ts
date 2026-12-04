@@ -465,6 +465,10 @@ describe("the spec itself stays strict — a relaxation fails HERE", () => {
       "RollupList.next_cursor",
       // Skill listings are metadata-only; package appears only for view=full.
       "TeamSkillSummary.package",
+      // Capture metadata only applies to certain kinds and is not projected by the gateway.
+      "RecordSummary.monitor_name",
+      "RecordSummary.focused",
+      "RecordSummary.event_type",
     ]);
     const gaps: string[] = [];
     for (const [name, schema] of Object.entries<any>(doc.components.schemas)) {
