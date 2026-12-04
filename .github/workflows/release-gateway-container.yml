@@ -38,6 +38,9 @@ concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 env:
   IMAGE: ghcr.io/screenpipe/screenpipe-gateway
 

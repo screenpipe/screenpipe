@@ -30,6 +30,9 @@ concurrency:
   group: linux-appimage-smoke-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   CARGO_INCREMENTAL: "0"
   GIT_LFS_SKIP_SMUDGE: "1"

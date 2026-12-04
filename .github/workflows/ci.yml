@@ -36,6 +36,9 @@ concurrency:
   # Keep scheduled/manual runs separate via event_name.
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   GIT_LFS_SKIP_SMUDGE: 1
 

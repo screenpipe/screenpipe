@@ -51,6 +51,9 @@ concurrency:
   # Only the newest push or PR revision can describe the current tree.
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   GIT_LFS_SKIP_SMUDGE: 1
 
