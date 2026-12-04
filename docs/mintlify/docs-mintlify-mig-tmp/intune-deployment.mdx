@@ -112,7 +112,7 @@ Screenpipe enterprise supports two update managers:
 - **Intune/MDM-managed**: the recommended default for centrally managed fleets. Upload each new `.intunewin`, use the registry `Version` detection rule above, and supersede the previous app entry.
 - **Screenpipe-managed automatic updates**: the app can self-update from signed enterprise releases when enabled in the enterprise dashboard.
 
-In the enterprise dashboard, leave app updates on **auto-detect** unless you explicitly want the app to self-update. Devices installed through this Intune package stamp `UpdateManager=mdm`, so auto-detect keeps in-app updates disabled and lets Intune remain the source of truth.
+In the enterprise dashboard, leave app updates on **Manual only** unless you explicitly want the app to self-update. Only **Screenpipe automatic** enables the in-app updater. Every other value, including the legacy MDM and Auto-detect settings, is treated as **Manual only**, so Intune remains the source of truth. To let devices self-update, select **Screenpipe automatic**. Hidden devices also need **Automatic install default** turned on, because the employee override only applies to visible devices.
 
 ## Step 8 — assignments
 
