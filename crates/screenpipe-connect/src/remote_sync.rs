@@ -9,6 +9,9 @@
 
 use anyhow::{Context, Result};
 use russh::client;
+use russh::keys::known_hosts::{
+    check_known_hosts, check_known_hosts_path, learn_known_hosts, learn_known_hosts_path,
+};
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey};
 use russh_sftp::client::SftpSession;
 use serde::{Deserialize, Serialize};
@@ -242,16 +245,95 @@ WHERE audio_transcriptions_fts MATCH 'query' ORDER BY at.timestamp DESC;
 
 // ── SSH plumbing ────────────────────────────────────────────────────────
 
-struct SshHandler;
+struct SshHandler {
+    host: String,
+    port: u16,
+    known_hosts_path: Option<PathBuf>,
+}
+
+impl SshHandler {
+    pub fn new(host: String, port: u16) -> Self {
+        let host = host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        Self {
+            host,
+            port,
+            known_hosts_path: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_known_hosts_path(host: String, port: u16, path: PathBuf) -> Self {
+        let host = host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        Self {
+            host,
+            port,
+            known_hosts_path: Some(path),
+        }
+    }
+}
 
 impl client::Handler for SshHandler {
     type Error = anyhow::Error;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &PublicKey,
+        server_public_key: &PublicKey,
     ) -> Result<bool, Self::Error> {
-        Ok(true) // accept-new
+        let check = if let Some(ref path) = self.known_hosts_path {
+            check_known_hosts_path(&self.host, self.port, server_public_key, path)
+        } else {
+            check_known_hosts(&self.host, self.port, server_public_key)
+        };
+
+        match check {
+            Ok(true) => {
+                debug!("verified SSH host key for {}:{}", self.host, self.port);
+                Ok(true)
+            }
+            Ok(false) => {
+                // Trust on first use (accept-new): record the key and accept
+                info!(
+                    "first connection to {}:{}; recording host key in known_hosts",
+                    self.host, self.port
+                );
+                let learn = if let Some(ref path) = self.known_hosts_path {
+                    learn_known_hosts_path(&self.host, self.port, server_public_key, path)
+                } else {
+                    learn_known_hosts(&self.host, self.port, server_public_key)
+                };
+                if let Err(e) = learn {
+                    warn!(
+                        "failed to record host key for {}:{}: {}",
+                        self.host, self.port, e
+                    );
+                    anyhow::bail!(
+                        "failed to record host key for {}:{} in known_hosts (rejecting connection): {}",
+                        self.host, self.port, e
+                    );
+                }
+                Ok(true)
+            }
+            Err(e) => {
+                warn!(
+                    "SSH host key verification failed for {}:{}: {}",
+                    self.host, self.port, e
+                );
+                anyhow::bail!(
+                    "SSH host key verification failed for {}:{}: {}",
+                    self.host,
+                    self.port,
+                    e
+                );
+            }
+        }
     }
 }
 
@@ -277,10 +359,11 @@ async fn load_private_key(key_path: &str) -> Result<Arc<russh::keys::PrivateKey>
 /// Open + authenticate an SSH session (shared by SFTP sync and remote exec).
 async fn ssh_session(config: &SyncConfig) -> Result<client::Handle<SshHandler>> {
     let key = load_private_key(&config.key_path).await?;
+    let handler = SshHandler::new(config.host.clone(), config.port);
     let mut session = client::connect(
         Arc::new(client::Config::default()),
         (config.host.as_str(), config.port),
-        SshHandler,
+        handler,
     )
     .await
     .with_context(|| format!("SSH connection to {}:{} failed", config.host, config.port))?;
@@ -1308,5 +1391,80 @@ mod tests {
         assert!(f2.excluded("a.secret", "x/a.secret"));
         assert!(!f2.excluded("a.txt", "x/a.txt"));
         assert!(!f2.excluded("input.mp4", "data/input.mp4"));
+    }
+
+    #[tokio::test]
+    async fn test_ssh_host_key_verification() {
+        use russh::client::Handler;
+        let tmp = tempfile::tempdir().unwrap();
+        let known_hosts = tmp.path().join("known_hosts");
+
+        let key_a = PublicKey::from_openssh(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH08c5K7PZgYJvj5c4z+fV6S2o3l1v7p8q9r0s1t2u3v",
+        )
+        .unwrap();
+        let key_b = PublicKey::from_openssh(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII19d6L8QahZKwk6d50+gW7T3p4m2w8q9r0s1t2u3v4w",
+        )
+        .unwrap();
+
+        let mut handler = SshHandler::with_known_hosts_path(
+            "myserver.example".to_string(),
+            22,
+            known_hosts.clone(),
+        );
+
+        // First connection: new host -> TOFU records key_a and returns true
+        let accepted = handler.check_server_key(&key_a).await.unwrap();
+        assert!(accepted);
+        assert!(known_hosts.exists());
+
+        // Second connection with same key: verifies against known_hosts -> true
+        let verified = handler.check_server_key(&key_a).await.unwrap();
+        assert!(verified);
+
+        // Third connection with rogue key: key changed -> returns Err!
+        let rogue = handler.check_server_key(&key_b).await;
+        assert!(rogue.is_err(), "mismatched host key must be rejected");
+    }
+
+    #[tokio::test]
+    async fn test_ssh_host_key_nonstandard_port_and_casing() {
+        use russh::client::Handler;
+        let tmp = tempfile::tempdir().unwrap();
+        let known_hosts = tmp.path().join("known_hosts");
+        let key = PublicKey::from_openssh(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH08c5K7PZgYJvj5c4z+fV6S2o3l1v7p8q9r0s1t2u3v",
+        )
+        .unwrap();
+
+        // 1. Non-standard port with uppercase host
+        let mut h1 =
+            SshHandler::with_known_hosts_path("MyServer.Example".into(), 2222, known_hosts.clone());
+        assert!(h1.check_server_key(&key).await.unwrap());
+
+        // Verify file content has [myserver.example]:2222
+        let content = std::fs::read_to_string(&known_hosts).unwrap();
+        assert!(content.contains("[myserver.example]:2222 "));
+
+        // 2. Second connection with lowercase host and brackets
+        let mut h2 = SshHandler::with_known_hosts_path(
+            "[myserver.example]".into(),
+            2222,
+            known_hosts.clone(),
+        );
+        assert!(h2.check_server_key(&key).await.unwrap());
+
+        // 3. Read-only known_hosts must fail closed on new host
+        let mut perms = std::fs::metadata(&known_hosts).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&known_hosts, perms).unwrap();
+
+        let mut h3 =
+            SshHandler::with_known_hosts_path("other.example".into(), 22, known_hosts.clone());
+        assert!(
+            h3.check_server_key(&key).await.is_err(),
+            "must fail closed when known_hosts cannot be written"
+        );
     }
 }
