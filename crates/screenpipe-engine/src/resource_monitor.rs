@@ -798,7 +798,8 @@ impl ResourceTelemetryReporter {
         // Always run locally so resource-pressure warnings still fire when
         // analytics/debug/file logging are disabled.
         let monitor = Arc::clone(self);
-        let posthog_interval = posthog_interval.unwrap_or(crate::telemetry_reporting::RESOURCE_DIAGNOSTIC_REPORT_INTERVAL);
+        let posthog_interval = posthog_interval
+            .unwrap_or(crate::telemetry_reporting::RESOURCE_DIAGNOSTIC_REPORT_INTERVAL);
         // Keep a startup sample for short sessions, then send window summaries.
         let mut last_posthog_update: Option<Instant> = None;
         let mut window = ResourceReportWindow::default();
