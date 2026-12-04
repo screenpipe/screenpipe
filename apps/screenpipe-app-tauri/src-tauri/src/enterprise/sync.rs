@@ -2984,6 +2984,71 @@ async fn acknowledge_log_request(
     true
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct AuthBackoff {
+    failures: u32,
+    next_attempt_at: Option<tokio::time::Instant>,
+    last_credentials: (String, String),
+}
+
+impl AuthBackoff {
+    pub(super) fn new() -> Self {
+        Self {
+            failures: 0,
+            next_attempt_at: None,
+            last_credentials: (String::new(), String::new()),
+        }
+    }
+
+    pub(super) fn check(&mut self, cfg: &EnterpriseSyncConfig, now: tokio::time::Instant) -> bool {
+        let creds = (cfg.license_key.clone(), cfg.device_id.clone());
+        if self.last_credentials != creds {
+            self.reset();
+            self.last_credentials = creds;
+        }
+        match self.next_attempt_at {
+            Some(next) => now >= next,
+            None => true,
+        }
+    }
+
+    pub(super) fn remaining_backoff(&self, now: tokio::time::Instant) -> Option<Duration> {
+        self.next_attempt_at.and_then(|next| {
+            if next > now {
+                Some(next - now)
+            } else {
+                None
+            }
+        })
+    }
+
+    pub(super) fn record_auth_failure(&mut self, now: tokio::time::Instant) -> Duration {
+        self.failures = self.failures.saturating_add(1);
+        let shift = (self.failures - 1).min(5);
+        let secs = (60u64).saturating_mul(1u64 << shift).min(1800);
+        let delay = Duration::from_secs(secs);
+        self.next_attempt_at = Some(now + delay);
+        delay
+    }
+
+    pub(super) fn record_success(&mut self) {
+        self.failures = 0;
+        self.next_attempt_at = None;
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.failures = 0;
+        self.next_attempt_at = None;
+    }
+}
+
+pub(super) enum LogPollOutcome {
+    Handled(String),
+    None,
+    AuthDenied(reqwest::StatusCode),
+    Error,
+}
+
 /// Poll the control plane for an admin "collect logs" request and fulfill it by
 /// uploading the device's logs, then ack so the server clears the command.
 ///
@@ -3000,14 +3065,27 @@ async fn fulfill_log_requests(
     http: &reqwest::Client,
     already_handled: Option<&str>,
 ) -> Option<String> {
+    match fulfill_log_requests_outcome(cfg, http, already_handled).await {
+        LogPollOutcome::Handled(s) => Some(s),
+        _ => None,
+    }
+}
+
+async fn fulfill_log_requests_outcome(
+    cfg: &mut EnterpriseSyncConfig,
+    http: &reqwest::Client,
+    already_handled: Option<&str>,
+) -> LogPollOutcome {
     // Local MDM restrictions apply even to a policy-aware server. The v1
     // endpoint authenticates this device and checks hosted diagnostic access
     // both when issuing the request and when accepting its bundle.
     if !EnterpriseUploadMode::local_support_allowed(&cfg.ingest_url) {
-        return None;
+        return LogPollOutcome::None;
     }
 
-    let base = control_plane_base(&cfg.ingest_url)?;
+    let Some(base) = control_plane_base(&cfg.ingest_url) else {
+        return LogPollOutcome::None;
+    };
     let url = format!("{base}/api/enterprise/log-requests");
 
     let resp = match http
@@ -3020,24 +3098,29 @@ async fn fulfill_log_requests(
         Ok(r) => r,
         Err(e) => {
             warn!("log-requests: poll failed: {e}");
-            return None;
+            return LogPollOutcome::Error;
         }
     };
-    if !resp.status().is_success() {
-        warn!("log-requests: poll returned HTTP {}", resp.status());
-        return None;
+    let status = resp.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        warn!("log-requests: poll returned HTTP {}", status);
+        return LogPollOutcome::AuthDenied(status);
+    }
+    if !status.is_success() {
+        warn!("log-requests: poll returned HTTP {}", status);
+        return LogPollOutcome::Error;
     }
     let pending: LogRequestsResponse = match resp.json().await {
         Ok(p) => p,
         Err(e) => {
             warn!("log-requests: bad payload: {e}");
-            return None;
+            return LogPollOutcome::Error;
         }
     };
     if pending.upload_version == Some(1) {
         let (Some(license_id), Some(device_id)) = (pending.license_id, pending.device_id) else {
             warn!("log-requests: resumable delivery is missing its workspace or device scope");
-            return None;
+            return LogPollOutcome::None;
         };
         let requested_at = if pending.requested {
             let Some(at) = pending
@@ -3046,7 +3129,7 @@ async fn fulfill_log_requests(
                 .filter(|at| !at.trim().is_empty())
             else {
                 warn!("log-requests: resumable delivery is missing its request timestamp");
-                return None;
+                return LogPollOutcome::None;
             };
             Some(at)
         } else {
@@ -3062,21 +3145,21 @@ async fn fulfill_log_requests(
         {
             warn!("log-requests: support log delivery pending; retry on next poll: {error}");
         }
-        return None;
+        return LogPollOutcome::None;
     }
     let requested_at = match pending.requested_at {
         Some(ts) if pending.requested && !ts.trim().is_empty() => ts,
-        _ => return None,
+        _ => return LogPollOutcome::None,
     };
     if already_handled == Some(requested_at.as_str()) {
-        return None; // already serviced this request this session
+        return LogPollOutcome::None; // already serviced this request this session
     }
 
     // Legacy servers upload via the generic support endpoint. They still need
     // a successful, fresh storage-policy check before reading any log files.
     if let Err(error) = cfg.resolve_support_mode().await {
         debug!("log-requests: policy resolution failed: {error}");
-        return None;
+        return LogPollOutcome::None;
     }
 
     // Only strict write-only storage disables remote support logs.
@@ -3087,7 +3170,7 @@ async fn fulfill_log_requests(
         EnterpriseUploadMode::DirectWriteOnly(_) | EnterpriseUploadMode::Blocked(_)
     ) {
         debug!("log-requests: disabled for write-only or unresolved mode");
-        return None;
+        return LogPollOutcome::None;
     }
 
     info!("enterprise sync: admin requested device logs — collecting + uploading");
@@ -3096,7 +3179,9 @@ async fn fulfill_log_requests(
         cfg.device_id,
         cfg.upload_mode.label()
     );
-    let path = submit_device_logs(cfg, http, &feedback).await?;
+    let Some(path) = submit_device_logs(cfg, http, &feedback).await else {
+        return LogPollOutcome::None;
+    };
 
     // Ack: echo requested_at back so the server's (requested_at > fulfilled_at)
     // gate flips to done and the dashboard shows it collected. A failed ack is
@@ -3104,7 +3189,7 @@ async fn fulfill_log_requests(
     // for this process so a permanent control-plane failure cannot block newer
     // requests or trigger a duplicate upload loop.
     acknowledge_log_request(cfg, http, &url, &requested_at, &path).await;
-    Some(requested_at)
+    LogPollOutcome::Handled(requested_at)
 }
 
 async fn run_log_request_loop(
@@ -3123,17 +3208,39 @@ async fn run_log_request_loop(
         shutdown.clone(),
     )));
     let mut last_log_req = None;
+    let mut auth_backoff = AuthBackoff::new();
     loop {
         let mut cfg = updates.borrow_and_update().clone();
-        if let Some(handled) = fulfill_log_requests(&mut cfg, &http, last_log_req.as_deref()).await
-        {
-            last_log_req = Some(handled);
+        let now = tokio::time::Instant::now();
+        if auth_backoff.check(&cfg, now) {
+            match fulfill_log_requests_outcome(&mut cfg, &http, last_log_req.as_deref()).await {
+                LogPollOutcome::Handled(handled) => {
+                    auth_backoff.record_success();
+                    last_log_req = Some(handled);
+                }
+                LogPollOutcome::None => {
+                    auth_backoff.record_success();
+                }
+                LogPollOutcome::AuthDenied(status) => {
+                    let delay = auth_backoff.record_auth_failure(tokio::time::Instant::now());
+                    warn!("log-requests: auth failed (HTTP {status}); backing off for {delay:?}");
+                }
+                LogPollOutcome::Error => {}
+            }
         }
 
+        let sleep_duration = auth_backoff
+            .remaining_backoff(tokio::time::Instant::now())
+            .unwrap_or(LOG_REQUEST_INTERVAL)
+            .max(LOG_REQUEST_INTERVAL);
+
         tokio::select! {
-            _=tokio::time::sleep(LOG_REQUEST_INTERVAL)=>{},
-            changed=updates.changed()=>{ if changed.is_err(){break;} },
-            _=screenshot_delivery::stopped(&mut shutdown)=>break,
+            _ = tokio::time::sleep(sleep_duration) => {},
+            changed = updates.changed() => {
+                if changed.is_err() { break; }
+                auth_backoff.reset();
+            },
+            _ = screenshot_delivery::stopped(&mut shutdown) => break,
         }
         if *shutdown.borrow() {
             break;
@@ -3149,31 +3256,63 @@ async fn run_diagnostic_reports(
 ) {
     let mut last_screenshot_diagnostic = None;
     let mut last_diagnostic = None;
+    let mut auth_backoff = AuthBackoff::new();
     loop {
         let cfg = updates.borrow_and_update().clone();
-        match screenshot_delivery::report(
-            &cfg,
-            &http,
-            local.as_ref(),
-            last_screenshot_diagnostic.as_deref(),
-        )
-        .await
-        {
-            Ok(Some(at)) => last_screenshot_diagnostic = Some(at),
-            Ok(None) => {}
-            Err(error) => {
-                warn!(%error,"Screenshot diagnostic retained; support reporting will retry")
+        let now = tokio::time::Instant::now();
+        if auth_backoff.check(&cfg, now) {
+            let mut auth_failed = false;
+            match screenshot_delivery::report(
+                &cfg,
+                &http,
+                local.as_ref(),
+                last_screenshot_diagnostic.as_deref(),
+            )
+            .await
+            {
+                Ok(Some(at)) => {
+                    auth_backoff.record_success();
+                    last_screenshot_diagnostic = Some(at);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    if error.contains("401") || error.contains("403") {
+                        auth_failed = true;
+                    }
+                    warn!(%error, "Screenshot diagnostic retained; support reporting will retry");
+                }
+            }
+            match diagnostics::report(&cfg, &http, last_diagnostic.as_deref()).await {
+                Ok(Some(at)) => {
+                    auth_backoff.record_success();
+                    last_diagnostic = Some(at);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    if error.contains("401") || error.contains("403") {
+                        auth_failed = true;
+                    }
+                    warn!(%error, "enterprise sync diagnostic retained; report will retry");
+                }
+            }
+            if auth_failed {
+                let delay = auth_backoff.record_auth_failure(tokio::time::Instant::now());
+                warn!("sync-diagnostics: auth failed (HTTP 401/403); backing off for {delay:?}");
             }
         }
-        match diagnostics::report(&cfg, &http, last_diagnostic.as_deref()).await {
-            Ok(Some(at)) => last_diagnostic = Some(at),
-            Ok(None) => {}
-            Err(error) => warn!(%error, "enterprise sync diagnostic retained; report will retry"),
-        }
+
+        let sleep_duration = auth_backoff
+            .remaining_backoff(tokio::time::Instant::now())
+            .unwrap_or(LOG_REQUEST_INTERVAL)
+            .max(LOG_REQUEST_INTERVAL);
+
         tokio::select! {
-            _=tokio::time::sleep(LOG_REQUEST_INTERVAL)=>{},
-            changed=updates.changed()=>{ if changed.is_err(){break;} },
-            _=screenshot_delivery::stopped(&mut shutdown)=>break,
+            _ = tokio::time::sleep(sleep_duration) => {},
+            changed = updates.changed() => {
+                if changed.is_err() { break; }
+                auth_backoff.reset();
+            },
+            _ = screenshot_delivery::stopped(&mut shutdown) => break,
         }
         if *shutdown.borrow() {
             break;
@@ -4163,6 +4302,82 @@ pub(crate) mod tests {
         .await;
 
         assert!(!ok);
+    }
+
+    #[test]
+    fn auth_backoff_exponential_delay_and_credential_reset() {
+        let mut backoff = AuthBackoff::new();
+        let mut cfg = EnterpriseSyncConfig {
+            license_key: "sek_initial".into(),
+            device_id: "dev-1".into(),
+            stable_device_id: None,
+            device_label: "test".into(),
+            ingest_url: "https://screenpipe.com/api/enterprise/ingest".into(),
+            cursor_path: PathBuf::from("/tmp/cursor.json"),
+            upload_mode: EnterpriseUploadMode::HostedIngest,
+            log_dirs: Vec::new(),
+        };
+
+        let t0 = tokio::time::Instant::now();
+        assert!(backoff.check(&cfg, t0));
+        assert!(backoff.remaining_backoff(t0).is_none());
+
+        // 1st failure: 60s
+        let d1 = backoff.record_auth_failure(t0);
+        assert_eq!(d1, Duration::from_secs(60));
+        assert!(!backoff.check(&cfg, t0));
+        assert_eq!(backoff.remaining_backoff(t0), Some(Duration::from_secs(60)));
+        assert!(backoff.check(&cfg, t0 + Duration::from_secs(60)));
+
+        // 2nd failure: 120s
+        let t1 = t0 + Duration::from_secs(60);
+        let d2 = backoff.record_auth_failure(t1);
+        assert_eq!(d2, Duration::from_secs(120));
+
+        // 3rd failure: 240s
+        let t2 = t1 + Duration::from_secs(120);
+        let d3 = backoff.record_auth_failure(t2);
+        assert_eq!(d3, Duration::from_secs(240));
+
+        // Capped at 1800s (30m)
+        let mut t_curr = t2;
+        for _ in 0..10 {
+            t_curr += Duration::from_secs(1800);
+            let d = backoff.record_auth_failure(t_curr);
+            assert!(d <= Duration::from_secs(1800));
+        }
+        assert_eq!(backoff.record_auth_failure(t_curr), Duration::from_secs(1800));
+
+        // Rotating license key resets backoff immediately
+        cfg.license_key = "sek_rotated".into();
+        assert!(backoff.check(&cfg, t_curr));
+        assert!(backoff.remaining_backoff(t_curr).is_none());
+
+        // Success resets failures
+        let d_after = backoff.record_auth_failure(t_curr);
+        assert_eq!(d_after, Duration::from_secs(60));
+        backoff.record_success();
+        assert!(backoff.check(&cfg, t_curr));
+    }
+
+    #[tokio::test]
+    async fn log_requests_denied_auth_triggers_auth_denied_outcome() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/enterprise/log-requests"))
+            .respond_with(wiremock::ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = TempDir::new().unwrap();
+        let mut cfg = test_cfg(&dir, format!("{}/api/enterprise/ingest", server.uri()));
+        let http = reqwest::Client::new();
+        match fulfill_log_requests_outcome(&mut cfg, &http, None).await {
+            LogPollOutcome::AuthDenied(status) => {
+                assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+            }
+            other => panic!("expected AuthDenied, got outcome: {:?}", matches!(other, LogPollOutcome::AuthDenied(_))),
+        }
     }
 
     fn frame(id: i64, ts: &str, app: &str, text: &str) -> FrameRow {
