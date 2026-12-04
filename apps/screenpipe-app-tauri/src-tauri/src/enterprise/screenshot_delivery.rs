@@ -5,11 +5,18 @@
 //! Independent draining of the server-owned screenshot queue. A scheduling
 //! turn never limits accepted work; only durable server acknowledgements count.
 use super::*;
+use redb::{Database, ReadableDatabase, TableDefinition, TableError};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
-pub(super) const LOG_NAME: &str = "enterprise-screenshot-delivery.log";
+const LOG_NAME: &str = "enterprise-screenshot-delivery.log";
+const STATE_DB: &str = "enterprise-screenshot-delivery.redb";
 const CAPTURE_PAUSED: &str = "capture_paused";
+const DELIVERY: TableDefinition<(), &[u8]> = TableDefinition::new("delivery");
+// Opening redb acquires an exclusive file lock. Serialize short state accesses
+// in this process so delivery, reporting, and log collection can share it.
+static STATE_ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Round {
     after: i64,
@@ -66,19 +73,62 @@ fn scope(cfg: &EnterpriseSyncConfig) -> String {
     }
     format!("{:x}", hash.finalize())
 }
-fn path(cfg: &EnterpriseSyncConfig) -> PathBuf {
-    cfg.cursor_path.with_file_name(LOG_NAME)
+
+fn state_dir(cfg: &EnterpriseSyncConfig) -> Result<&Path, String> {
+    cfg.cursor_path
+        .parent()
+        .ok_or_else(|| "screenshot state directory missing".into())
 }
-fn load(cfg: &EnterpriseSyncConfig, source: &str) -> Result<State, String> {
-    let state = match std::fs::symlink_metadata(path(cfg)) {
-        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
-            serde_json::from_slice::<State>(&std::fs::read(path(cfg)).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?
+
+fn owned_file(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => Ok(true),
+        Ok(_) => Err(format!("invalid screenshot state file: {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("inspect screenshot state file: {error}")),
+    }
+}
+
+fn read_state(dir: &Path) -> Result<Option<State>, String> {
+    let _access = STATE_ACCESS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let path = dir.join(STATE_DB);
+    if owned_file(&path)? {
+        let db =
+            Database::create(path).map_err(|error| format!("open screenshot state: {error}"))?;
+        let read = db
+            .begin_read()
+            .map_err(|error| format!("begin screenshot state read: {error}"))?;
+        match read.open_table(DELIVERY) {
+            Ok(table) => {
+                let snapshot = table
+                    .get(())
+                    .map_err(|error| format!("read screenshot state: {error}"))?
+                    .ok_or("missing committed screenshot state")?;
+                return serde_json::from_slice(snapshot.value())
+                    .map(Some)
+                    .map_err(|error| format!("decode screenshot state: {error}"));
+            }
+            Err(TableError::TableDoesNotExist(_)) => {}
+            Err(error) => return Err(format!("open screenshot state table: {error}")),
         }
-        Ok(_) => return Err("screenshot diagnostic is not an owned regular file".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
-        Err(e) => return Err(e.to_string()),
-    };
+    }
+
+    // Keep the legacy file available until the first committed SQLite snapshot.
+    let legacy = dir.join(LOG_NAME);
+    if owned_file(&legacy)? {
+        let bytes = std::fs::read(legacy)
+            .map_err(|error| format!("read legacy screenshot state: {error}"))?;
+        return serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|error| format!("decode legacy screenshot state: {error}"));
+    }
+    Ok(None)
+}
+
+fn load(cfg: &EnterpriseSyncConfig, source: &str) -> Result<State, String> {
+    let state = read_state(state_dir(cfg)?)?.unwrap_or_default();
     Ok(
         if state.scope == scope(cfg) && (source.is_empty() || state.source_id == source) {
             state
@@ -91,19 +141,50 @@ fn load(cfg: &EnterpriseSyncConfig, source: &str) -> Result<State, String> {
         },
     )
 }
+
 fn save(cfg: &EnterpriseSyncConfig, state: &State) -> Result<(), String> {
-    use std::io::Write;
-    let target = path(cfg);
-    let parent = target
-        .parent()
-        .ok_or("screenshot diagnostic directory missing")?;
-    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    serde_json::to_writer_pretty(&mut file, state).map_err(|e| e.to_string())?;
-    file.write_all(b"\n").map_err(|e| e.to_string())?;
-    file.as_file().sync_all().map_err(|e| e.to_string())?;
-    file.persist(target).map_err(|e| e.to_string())?;
-    Ok(())
+    let dir = state_dir(cfg)?;
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("create screenshot state directory: {error}"))?;
+    let snapshot =
+        serde_json::to_vec(state).map_err(|error| format!("encode screenshot state: {error}"))?;
+    let _access = STATE_ACCESS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let path = dir.join(STATE_DB);
+    owned_file(&path)?;
+    // Atomic commits use copy-on-write pages inside the same stable file.
+    let db = Database::create(path).map_err(|error| format!("open screenshot state: {error}"))?;
+    let transaction = db
+        .begin_write()
+        .map_err(|error| format!("begin screenshot state commit: {error}"))?;
+    {
+        let mut table = transaction
+            .open_table(DELIVERY)
+            .map_err(|error| format!("open screenshot state table: {error}"))?;
+        table
+            .insert((), snapshot.as_slice())
+            .map_err(|error| format!("write screenshot state: {error}"))?;
+    }
+    transaction
+        .commit()
+        .map_err(|error| format!("commit screenshot state: {error}"))
+}
+
+pub(crate) fn support_diagnostic(dir: &Path) -> Result<Option<String>, String> {
+    let Some(state) = read_state(dir)? else {
+        return Ok(None);
+    };
+    let Some(error) = state.error else {
+        return Ok(None);
+    };
+    // Export the failure, not the database or internal retry state.
+    serde_json::to_string(&serde_json::json!({
+        "phase": state.phase,
+        "error": error,
+    }))
+    .map(Some)
+    .map_err(|error| format!("encode screenshot support diagnostic: {error}"))
 }
 async fn fail(
     cfg: &EnterpriseSyncConfig,
@@ -672,14 +753,9 @@ pub(super) async fn report(
 ) -> Result<Option<String>, String> {
     // The persisted file is independently scoped and never cleared by metadata
     // uploads. Only errors cross this endpoint; server JPEG receipts own recovery.
-    let raw = match std::fs::symlink_metadata(path(cfg)) {
-        Ok(m) if m.is_file() && !m.file_type().is_symlink() => {
-            std::fs::read(path(cfg)).map_err(|e| e.to_string())?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        _ => return Err("screenshot diagnostic is not an owned regular file".into()),
+    let Some(state) = read_state(state_dir(cfg)?)? else {
+        return Ok(None);
     };
-    let state: State = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
     if state.scope != scope(cfg) {
         return Ok(None);
     }

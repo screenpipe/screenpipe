@@ -449,6 +449,43 @@ async fn failure_survives_metadata_success_restart_and_separate_reporting_ack() 
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
+#[tokio::test]
+async fn legacy_state_survives_migration_and_an_interrupted_update() {
+    let (server, _) = server(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = cfg(&server, &dir);
+    let mut state = load(&cfg, &cfg.device_id).unwrap();
+    state.retry_at.insert(17, 42);
+    let legacy = dir.path().join(LOG_NAME);
+    std::fs::write(&legacy, serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(load(&cfg, &cfg.device_id).unwrap().retry_at[&17], 42);
+
+    let permissions = std::fs::metadata(&legacy).unwrap().permissions();
+    let mut read_only = permissions.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&legacy, read_only).unwrap();
+    save(&cfg, &state).unwrap();
+
+    {
+        let db = Database::open(dir.path().join(STATE_DB)).unwrap();
+        let write = db.begin_write().unwrap();
+        state.retry_at.insert(17, 84);
+        let bytes = serde_json::to_vec(&state).unwrap();
+        write
+            .open_table(DELIVERY)
+            .unwrap()
+            .insert((), bytes.as_slice())
+            .unwrap();
+        // Dropping an uncommitted write must leave the last retry deadline intact.
+    }
+    assert_eq!(load(&cfg, &cfg.device_id).unwrap().retry_at[&17], 42);
+    save(&cfg, &state).unwrap();
+    assert_eq!(load(&cfg, &cfg.device_id).unwrap().retry_at[&17], 84);
+    let original: State = serde_json::from_slice(&std::fs::read(&legacy).unwrap()).unwrap();
+    assert_eq!(original.retry_at[&17], 42);
+    std::fs::set_permissions(&legacy, permissions).unwrap();
+}
+
 pub(super) async fn collected_failure(log_dir: &std::path::Path) -> String {
     let _lock = crate::enterprise_policy::sync_streams_test_lock();
     let _restore = Restore;
