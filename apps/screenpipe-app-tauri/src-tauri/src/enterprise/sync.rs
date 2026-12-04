@@ -2954,6 +2954,28 @@ pub struct LogRequestsResponse {
     license_id: Option<String>,
     #[serde(default)]
     device_id: Option<String>,
+    /// Present once the same control plane can accept live logs for this enrollment.
+    #[serde(default)]
+    live_log_export: bool,
+}
+
+impl LogRequestsResponse {
+    fn live_log_target(
+        &self,
+        cfg: &EnterpriseSyncConfig,
+        base: &str,
+    ) -> Option<crate::desktop_log_export::Target> {
+        if !self.live_log_export || self.upload_version != Some(1) {
+            return None;
+        }
+        crate::desktop_log_export::Target::new(
+            base,
+            &cfg.license_key,
+            self.license_id.as_deref()?,
+            self.device_id.as_deref()?,
+            &cfg.device_id,
+        )
+    }
 }
 
 async fn acknowledge_log_request(
@@ -3065,26 +3087,26 @@ async fn fulfill_log_requests(
     http: &reqwest::Client,
     already_handled: Option<&str>,
 ) -> Option<String> {
-    match fulfill_log_requests_outcome(cfg, http, already_handled).await {
+    let mut live_logs = crate::desktop_log_export::Stream::default();
+    match fulfill_log_requests_outcome(cfg, http, already_handled, &mut live_logs).await {
         LogPollOutcome::Handled(s) => Some(s),
         _ => None,
     }
 }
 
-async fn fulfill_log_requests_outcome(
-    cfg: &mut EnterpriseSyncConfig,
+async fn poll_log_requests(
+    cfg: &EnterpriseSyncConfig,
     http: &reqwest::Client,
-    already_handled: Option<&str>,
-) -> LogPollOutcome {
+) -> Result<(String, LogRequestsResponse), LogPollOutcome> {
     // Local MDM restrictions apply even to a policy-aware server. The v1
     // endpoint authenticates this device and checks hosted diagnostic access
     // both when issuing the request and when accepting its bundle.
     if !EnterpriseUploadMode::local_support_allowed(&cfg.ingest_url) {
-        return LogPollOutcome::None;
+        return Err(LogPollOutcome::None);
     }
 
     let Some(base) = control_plane_base(&cfg.ingest_url) else {
-        return LogPollOutcome::None;
+        return Err(LogPollOutcome::None);
     };
     let url = format!("{base}/api/enterprise/log-requests");
 
@@ -3098,25 +3120,43 @@ async fn fulfill_log_requests_outcome(
         Ok(r) => r,
         Err(e) => {
             warn!("log-requests: poll failed: {e}");
-            return LogPollOutcome::Error;
+            return Err(LogPollOutcome::Error);
         }
     };
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         warn!("log-requests: poll returned HTTP {}", status);
-        return LogPollOutcome::AuthDenied(status);
+        return Err(LogPollOutcome::AuthDenied(status));
     }
     if !status.is_success() {
         warn!("log-requests: poll returned HTTP {}", status);
-        return LogPollOutcome::Error;
+        return Err(LogPollOutcome::Error);
     }
     let pending: LogRequestsResponse = match resp.json().await {
         Ok(p) => p,
         Err(e) => {
             warn!("log-requests: bad payload: {e}");
-            return LogPollOutcome::Error;
+            return Err(LogPollOutcome::Error);
         }
     };
+    Ok((base, pending))
+}
+
+async fn fulfill_log_requests_outcome(
+    cfg: &mut EnterpriseSyncConfig,
+    http: &reqwest::Client,
+    already_handled: Option<&str>,
+    live_logs: &mut crate::desktop_log_export::Stream,
+) -> LogPollOutcome {
+    let (base, pending) = match poll_log_requests(cfg, http).await {
+        Ok(result) => result,
+        Err(outcome) => {
+            live_logs.stop();
+            return outcome;
+        }
+    };
+    live_logs.update(pending.live_log_target(cfg, &base), http);
+
     if pending.upload_version == Some(1) {
         let (Some(license_id), Some(device_id)) = (pending.license_id, pending.device_id) else {
             warn!("log-requests: resumable delivery is missing its workspace or device scope");
@@ -3135,6 +3175,7 @@ async fn fulfill_log_requests_outcome(
         } else {
             None
         };
+        let url = format!("{base}/api/enterprise/log-requests");
         let scope = support_log_delivery::Scope {
             control_plane: base,
             license_id,
@@ -3188,6 +3229,7 @@ async fn fulfill_log_requests_outcome(
     // best-effort, matching the pre-existing protocol: mark the request handled
     // for this process so a permanent control-plane failure cannot block newer
     // requests or trigger a duplicate upload loop.
+    let url = format!("{base}/api/enterprise/log-requests");
     acknowledge_log_request(cfg, http, &url, &requested_at, &path).await;
     LogPollOutcome::Handled(requested_at)
 }
@@ -3208,12 +3250,20 @@ async fn run_log_request_loop(
         shutdown.clone(),
     )));
     let mut last_log_req = None;
+    let mut live_logs = crate::desktop_log_export::Stream::default();
     let mut auth_backoff = AuthBackoff::new();
     loop {
         let mut cfg = updates.borrow_and_update().clone();
         let now = tokio::time::Instant::now();
         if auth_backoff.check(&cfg, now) {
-            match fulfill_log_requests_outcome(&mut cfg, &http, last_log_req.as_deref()).await {
+            match fulfill_log_requests_outcome(
+                &mut cfg,
+                &http,
+                last_log_req.as_deref(),
+                &mut live_logs,
+            )
+            .await
+            {
                 LogPollOutcome::Handled(handled) => {
                     auth_backoff.record_success();
                     last_log_req = Some(handled);
@@ -3238,6 +3288,7 @@ async fn run_log_request_loop(
             _ = tokio::time::sleep(sleep_duration) => {},
             changed = updates.changed() => {
                 if changed.is_err() { break; }
+                live_logs.stop();
                 auth_backoff.reset();
             },
             _ = screenshot_delivery::stopped(&mut shutdown) => break,
@@ -3554,6 +3605,7 @@ pub async fn run(
             // recovered key. Fulfillment state lives server-side.
             screenshot_delivery::publish_config(&screenshot_config, &cfg);
             log_request_loop.0.abort();
+            let _ = (&mut log_request_loop.0).await;
             log_request_loop = screenshot_delivery::Worker(tokio::spawn(run_log_request_loop(
                 http.clone(),
                 shutdown.clone(),
@@ -3853,6 +3905,25 @@ pub(crate) mod tests {
         let empty: LogRequestsResponse = serde_json::from_str(r#"{}"#).unwrap();
         assert!(!empty.requested);
         assert!(empty.requested_at.is_none());
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = "https://screenpipe.example";
+        let cfg = test_cfg(&temp, format!("{base}/api/enterprise/ingest"));
+        assert!(pending.live_log_target(&cfg, base).is_none());
+        assert!(idle.live_log_target(&cfg, base).is_none());
+        assert!(empty.live_log_target(&cfg, base).is_none());
+
+        let mut enabled: LogRequestsResponse = serde_json::from_value(serde_json::json!({
+            "requested": false,
+            "upload_version": 1,
+            "license_id": "test-license",
+            "device_id": "canonical-device",
+            "live_log_export": true,
+        }))
+        .unwrap();
+        assert!(enabled.live_log_target(&cfg, base).is_some());
+        enabled.device_id = None;
+        assert!(enabled.live_log_target(&cfg, base).is_none());
     }
 
     #[tokio::test]
@@ -4372,7 +4443,8 @@ pub(crate) mod tests {
         let dir = TempDir::new().unwrap();
         let mut cfg = test_cfg(&dir, format!("{}/api/enterprise/ingest", server.uri()));
         let http = reqwest::Client::new();
-        match fulfill_log_requests_outcome(&mut cfg, &http, None).await {
+        let mut live_logs = crate::desktop_log_export::Stream::default();
+        match fulfill_log_requests_outcome(&mut cfg, &http, None, &mut live_logs).await {
             LogPollOutcome::AuthDenied(status) => {
                 assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
             }
