@@ -10,7 +10,7 @@
       },
       "devDependencies": {
         "@tauri-apps/cli": "^2.0.0",
-        "vite": "^5.0.0",
+        "vite": "^5.4.21",
       },
     },
   },
@@ -113,7 +113,15 @@
 
     "@rollup/rollup-win32-x64-msvc": ["@rollup/rollup-win32-x64-msvc@4.60.4", "", { "os": "win32", "cpu": "x64" }, "sha512-QVTUovf40zgTqlFVrKA1uXMVvU2QWEFWfAH8Wdc48IxLvrJMQVMBRjuQyUpzZCDkakImib9eVazbWlC6ksWtJw=="],
 
-    "@screenpipe/sdk": ["@screenpipe/sdk@file:../..", { "devDependencies": { "@napi-rs/cli": "^2.18.4", "@types/node": "^22.10.1" }, "optionalDependencies": { "@screenpipe/sdk-darwin-arm64": "0.4.0", "@screenpipe/sdk-darwin-x64": "0.4.0", "@screenpipe/sdk-win32-arm64-msvc": "0.4.0", "@screenpipe/sdk-win32-x64-msvc": "0.4.0" } }],
+    "@screenpipe/sdk": ["@screenpipe/sdk@file:../..", { "devDependencies": { "@napi-rs/cli": "^2.18.4", "@types/node": "^22.10.1" }, "optionalDependencies": { "@screenpipe/sdk-darwin-arm64": "0.4.3", "@screenpipe/sdk-darwin-x64": "0.4.3", "@screenpipe/sdk-win32-arm64-msvc": "0.4.3", "@screenpipe/sdk-win32-x64-msvc": "0.4.3" } }],
+
+    "@screenpipe/sdk-darwin-arm64": ["@screenpipe/sdk-darwin-arm64@0.4.3", "", { "os": "darwin", "cpu": "arm64" }, "sha512-OhREHbyeP8wogoI25O/4E1NH4aZXSpuWIu2u4TnjCTTjSHi9JaFgMvu6OK2xEahYjM43S7o428ivErdGdWwSZw=="],
+
+    "@screenpipe/sdk-darwin-x64": ["@screenpipe/sdk-darwin-x64@0.4.3", "", { "os": "darwin", "cpu": "x64" }, "sha512-cCYGCYipwYl3B5n+4xeM1JasBPxEa+tXhJGNuVAdyo5/AQzRmUAsZFI7buWxkN02tklg1Pl7t41Py5wtn0FIuA=="],
+
+    "@screenpipe/sdk-win32-arm64-msvc": ["@screenpipe/sdk-win32-arm64-msvc@0.4.3", "", { "os": "win32", "cpu": "arm64" }, "sha512-9drIt4tyqv+y472rBXntNDycmECAUZrQVmz2UF23R7dweYNpfcIZCR8xOsgbWN10oSwOJ/5mlYQBu4kCPnpl1g=="],
+
+    "@screenpipe/sdk-win32-x64-msvc": ["@screenpipe/sdk-win32-x64-msvc@0.4.3", "", { "os": "win32", "cpu": "x64" }, "sha512-Lt5VV2Bbxjah3/Vb617k0U0UW35h7Zp3kEbIKxRKC1ROwEfRPROIsW7DKV24T8rmg8RO8ZfLrdx3nCNF2kbdtQ=="],
 
     "@tauri-apps/api": ["@tauri-apps/api@2.11.0", "", {}, "sha512-7CinYODhky9lmO23xHnUFv0Xt43fbtWMyxZcLcRBlFkcgXKuEirBvHpmtJ89YMhyeGcq20Wuc47Fa4XjyniywA=="],
 
