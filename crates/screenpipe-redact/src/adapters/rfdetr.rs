@@ -1502,7 +1502,14 @@ mod tests {
                 "expected truthy for {truthy:?}"
             );
         }
-        for falsy in [None, Some(""), Some("0"), Some("false"), Some("no"), Some("off")] {
+        for falsy in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("no"),
+            Some("off"),
+        ] {
             assert!(
                 !imp::parse_disable_coreml_flag(falsy),
                 "expected falsy for {falsy:?}"
