@@ -1224,6 +1224,11 @@ function HomeContent() {
   const checkRecorder = async () => {
     await Promise.all([fetchHealth(), refreshRecordingDevices()]);
   };
+  const restartRecorder = async () => {
+    const result = await commands.overlayRestartRecording();
+    if (result.status === "error") throw new Error(result.error);
+    await checkRecorder();
+  };
   const openScreenPermission = () => {
     void commands.openPermissionSettings("screenRecording").catch(() =>
       toast({ title: ui("Could not open System Settings"), variant: "destructive" })
@@ -1260,6 +1265,7 @@ function HomeContent() {
       recorderStarting={isServerStarting === true}
       onCheck={checkRecorder}
       onOpenRecording={openRecordingSettings}
+      onRestartRecording={meetingState.active ? undefined : restartRecorder}
       onOpenPermission={openScreenPermission}
       onOpenStorage={openStorageSettings}
     />
