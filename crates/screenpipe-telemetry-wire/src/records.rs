@@ -605,7 +605,15 @@ mod tests {
         let mut current = frame(2, "current");
         current.monitor_name = Some("monitor_2".into());
         current.focused = Some(false);
-        let body = build_jsonl("dev-a", "Synthetic PC", &[legacy, current], &[], &[], &[], &[]);
+        let body = build_jsonl(
+            "dev-a",
+            "Synthetic PC",
+            &[legacy, current],
+            &[],
+            &[],
+            &[],
+            &[],
+        );
         let parsed = parse_jsonl(&body);
         assert_eq!(parsed.skipped_lines, 0);
         let old = serde_json::to_value(&parsed.records[0]).unwrap();
