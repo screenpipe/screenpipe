@@ -413,6 +413,20 @@ async function tryModel(
       return tryModel(model, body, env, ctx, flexEligible, gatewayContext, 'experiential_provider_rate_limit');
     }
 
+    // An upstream gateway outage (502, 503, 504, 524, or policy check outage) on
+    // Experiential should seamlessly fall back to Cloudflare native for the same
+    // model, rather than breaking the request or cascading across siblings that
+    // all route through the same failing bridge.
+    if (env.HOSTED_CHAT_GATEWAY === 'experiential' && attemptGateway === 'experiential' && !originalReason &&
+        (isTransient(Number(error?.status) || 500, String(error?.message || '')) || (error as any)?.privacyGate === true) &&
+        !isSafetyRefusalError(error) && !isProviderQuotaOrBillingLimitError(error) && !isHostedChatAllowanceError(error)) {
+      console.warn('screenpipe.ai-gateway-retained-route', JSON.stringify({
+        source_model: model, rejected_gateway: 'experiential', retained_gateway: 'cloudflare',
+        status: Number(error?.status) || 500, reason: 'experiential_upstream_unavailable',
+      }));
+      return tryModel(model, body, env, ctx, flexEligible, gatewayContext, 'experiential_upstream_unavailable');
+    }
+
     if (isSafetyRefusalError(error)) {
       const refusal = error instanceof SafetyRefusalError
         ? error

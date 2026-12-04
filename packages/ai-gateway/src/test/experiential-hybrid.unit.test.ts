@@ -54,6 +54,10 @@ describe('hybrid route keeps features on their working transport',()=>{
     const c=await resolveHostedChatConnection(env,'openai',context,'gpt-5.5',text,'experiential_unsupported_request');
     expect(c.gateway).toBe('cloudflare');expect(c.model).toBe('gpt-5.5');expect(c.gatewayReason).toBe('experiential_unsupported_request');
   });
+  it('upstream unavailable recovery falls back to Cloudflare native for the same model',async()=>{
+    const c=await resolveHostedChatConnection(env,'openai',context,'gpt-5.6-luna',text,'experiential_upstream_unavailable');
+    expect(c.gateway).toBe('cloudflare');expect(c.model).toBe('gpt-5.6-luna');expect(c.gatewayReason).toBe('experiential_upstream_unavailable');
+  });
   it('requires authentication to Cloudflare before using its spend-controlled bridge',async()=>{
     await expect(resolveHostedChatConnection({...env,CLOUDFLARE_AI_GATEWAY_TOKEN:undefined},'openai',context,'gpt-5.4-mini',text)).rejects.toMatchObject({status:503});
   });
