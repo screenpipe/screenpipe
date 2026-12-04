@@ -5,7 +5,7 @@
 
 import { workflowReviewLink } from "@/lib/workflows/notification";
 import { CALENDAR_CONNECTIONS_URL, routeNotificationDeeplink } from "@/lib/notifications/actions";
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useToast } from "@/components/ui/use-toast";
 import { useChangelogDialog } from "@/lib/hooks/use-changelog-dialog";
 import { useStatusDialog } from "@/lib/hooks/use-status-dialog";
@@ -25,6 +25,13 @@ import { isBusinessSubscriptionPurchaseDeepLink } from "@/lib/utils/purchase-dee
 import { localFetch } from "@/lib/api";
 import { foregroundAfterOAuth } from "@/lib/connections/foreground-oauth";
 import { settingsSectionFromDeepLink } from "@/lib/utils/settings-deep-link";
+import {
+  apiKeyFromAuthDeepLink,
+  reviewDeepLinkSignIn,
+  type AccountSwitchRequest,
+} from "@/lib/auth-deeplink";
+import { isPrimaryWindow } from "@/lib/utils/is-primary-window";
+import { AccountSwitchDialog } from "@/components/account-switch-dialog";
 import posthog from "posthog-js";
 import { handleExternalDeepLink } from "@/lib/external-deeplink";
 import {
@@ -42,6 +49,8 @@ import { useUiLocale } from "@/lib/i18n/provider";
 
 
 const DEEPLINK_RECENT_TTL_MS = 1_000;
+// How long a sign-in deep link waits for this window's settings to load.
+const SETTINGS_LOAD_WAIT_MS = 10_000;
 const activeDeepLinks = new Set<string>();
 const recentDeepLinks = new Map<string, number>();
 
@@ -74,8 +83,14 @@ export function DeeplinkHandler() {
   const { toast } = useToast();
   const { setShowChangelogDialog } = useChangelogDialog();
   const { open: openStatusDialog } = useStatusDialog();
-  const { settings, loadUser, reloadStore } = useSettings();
+  const { settings, loadUser, reloadStore, isSettingsLoaded } = useSettings();
   const userToken = settings.user?.token;
+  // A deep link is processed outside the render that received it and can
+  // outlive it, so the sign-in review reads the account through a ref.
+  const settingsStateRef = useRef({ user: settings.user, isSettingsLoaded });
+  settingsStateRef.current = { user: settings.user, isSettingsLoaded };
+  const [accountSwitch, setAccountSwitch] =
+    useState<AccountSwitchRequest | null>(null);
   const setPendingNavigation = useTimelineStore((s) => s.setPendingNavigation);
 
   useEffect(() => {
@@ -205,9 +220,25 @@ export function DeeplinkHandler() {
       }
 
       // Handle API key auth
-      if (url.includes("api_key=")) {
-        const apiKey = parsedUrl.searchParams.get("api_key");
-        if (apiKey) {
+      const apiKey = apiKeyFromAuthDeepLink(parsedUrl);
+      if (apiKey) {
+        // On cold launch via deep link, wait for settings to finish loading from disk
+        // before evaluating currentUser, so an existing account is not mistaken for logged-out.
+        const start = Date.now();
+        while (
+          !settingsStateRef.current.isSettingsLoaded &&
+          Date.now() - start < 10_000
+        ) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+
+        const review = await reviewDeepLinkSignIn({
+          token: apiKey,
+          currentUser: settingsStateRef.current.user,
+          canPrompt: isPrimaryWindow(),
+        });
+
+        if (review.action === "sign-in") {
           try {
             await loadUser(apiKey);
             toast({
@@ -231,6 +262,15 @@ export function DeeplinkHandler() {
               description: msg || ui("Unknown error"),
             });
           }
+        } else if (review.action === "confirm-switch") {
+          setAccountSwitch((prev) => prev ?? review);
+        } else if (review.action === "unverified") {
+          console.warn("rejected sign-in deep link:", review.reason);
+          toast({
+            title: ui("Failed to load user"),
+            description: review.reason || ui("Unknown error"),
+            variant: "destructive",
+          });
         }
       }
 
@@ -652,5 +692,10 @@ export function DeeplinkHandler() {
     userToken,
   ]);
 
-  return null; // This component doesn't render anything
+  return (
+    <AccountSwitchDialog
+      request={accountSwitch}
+      onResolve={() => setAccountSwitch(null)}
+    />
+  );
 }
