@@ -258,13 +258,12 @@ async function main() {
 }
 
 export async function verifyPrebuiltFrontend(directory, snapshot) {
-	if (snapshot.mode === 'off') throw new Error('[build-frontend] shared release frontend requires localization')
 	if (!(await hasIndex(directory))) throw new Error('[build-frontend] shared release frontend is missing index.html')
-	await verifyLocalizationArtifact(directory, snapshot)
+	await verifyLocalizationArtifact(directory, snapshot, { requireSnapshot: true })
 }
 
-export async function verifyLocalizationArtifact(directory, snapshot) {
-	if (snapshot.mode === 'off') return
+export async function verifyLocalizationArtifact(directory, snapshot, { requireSnapshot = false } = {}) {
+	if (snapshot.mode === 'off' && !requireSnapshot) return
 	const files = []
 	await walk(path.join(directory, '_next', 'static'), files)
 	let foundRevision = false
