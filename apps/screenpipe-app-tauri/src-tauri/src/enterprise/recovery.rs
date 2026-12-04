@@ -4,6 +4,7 @@
 
 //! Independent, durable Enterprise support recovery channel.
 
+use super::auth_backoff::{is_auth_rejection, AuthBackoff};
 use super::sync::{control_plane_base, EnterpriseSyncConfig};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -255,15 +256,15 @@ async fn retain_failure(cfg: &EnterpriseSyncConfig, error: &str) -> String {
     redacted
 }
 
-trait RecoveryHost {
+pub(crate) trait RecoveryHost {
     fn prepare(&self) -> Result<(), String>;
     fn restart(&self) -> Result<(), String>;
 }
 
-struct AppRecoveryHost<'a>(&'a AppHandle);
-impl RecoveryHost for AppRecoveryHost<'_> {
+struct AppRecoveryHost(AppHandle);
+impl RecoveryHost for AppRecoveryHost {
     fn prepare(&self) -> Result<(), String> {
-        crate::store::persist_store_before_restart(self.0)
+        crate::store::persist_store_before_restart(&self.0)
     }
     fn restart(&self) -> Result<(), String> {
         crate::process_exit::try_recovery_relaunch(self.0.clone())
@@ -584,32 +585,93 @@ async fn tick<H: RecoveryHost>(
 }
 
 pub(crate) async fn run(
-    mut cfg: EnterpriseSyncConfig,
+    cfg: EnterpriseSyncConfig,
     http: reqwest::Client,
     app: AppHandle,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    run_with_host(
+        AppRecoveryHost(app),
+        cfg,
+        http,
+        shutdown,
+        crate::commands::get_enterprise_file_config,
+    )
+    .await
+}
+
+/// `file_config` is re-read before every poll so a replacement key repairs
+/// the running worker without a restart. It is also the credential the
+/// back-off is keyed on: a new key is tried on the next wake, not after the
+/// remaining back-off.
+pub(crate) async fn run_with_host<H: RecoveryHost>(
+    host: H,
+    cfg: EnterpriseSyncConfig,
+    http: reqwest::Client,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+    file_config: impl Fn() -> crate::commands::EnterpriseFileConfig,
+) {
+    run_with_host_and_backoff(
+        host,
+        cfg,
+        http,
+        shutdown,
+        file_config,
+        AuthBackoff::new(),
+    )
+    .await
+}
+
+pub(crate) async fn run_with_host_and_backoff<H: RecoveryHost>(
+    host: H,
+    mut cfg: EnterpriseSyncConfig,
+    http: reqwest::Client,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
+    file_config: impl Fn() -> crate::commands::EnterpriseFileConfig,
+    mut auth_backoff: AuthBackoff,
 ) {
     let instance_id = process_instance_id();
     loop {
-        let file_cfg = crate::commands::get_enterprise_file_config();
+        let file_cfg = file_config();
         if let Some(key) = file_cfg.license_key.filter(|key| !key.trim().is_empty()) {
             cfg.license_key = key;
         }
         if let Some(url) = file_cfg.ingest_url.filter(|url| !url.trim().is_empty()) {
             cfg.ingest_url = url;
         }
-        let mut authorized = cfg.clone();
-        authorized.upload_mode =
-            super::sync::EnterpriseUploadMode::Blocked("recovery support policy unresolved".into());
-        if let Err(error) = authorized.resolve_support_mode().await {
-            debug!("enterprise recovery: policy resolution failed; request will be refused");
-            let _ = retain_failure(&authorized, &error.to_string()).await;
+        let now = tokio::time::Instant::now();
+        if auth_backoff.check(&cfg, now) {
+            let mut authorized = cfg.clone();
+            authorized.upload_mode =
+                super::sync::EnterpriseUploadMode::Blocked("recovery support policy unresolved".into());
+            let mut auth_failed = false;
+            if let Err(error) = authorized.resolve_support_mode().await {
+                debug!("enterprise recovery: policy resolution failed; request will be refused");
+                auth_failed |= matches!(error, super::sync::EnterpriseSyncError::IngestAuthRejected);
+                let _ = retain_failure(&authorized, &error.to_string()).await;
+            }
+            match tick(&authorized, &http, &host, instance_id).await {
+                Ok(_) => {
+                    auth_backoff.record_success();
+                }
+                Err(error) => {
+                    auth_failed |= is_auth_rejection(&error);
+                    let _ = retain_failure(&authorized, &error).await;
+                    warn!("enterprise recovery: tick retained for retry");
+                }
+            }
+            if auth_failed {
+                let delay = auth_backoff.record_auth_failure(tokio::time::Instant::now());
+                warn!("enterprise recovery: credential rejected (HTTP 401/403); backing off for {delay:?}");
+            }
         }
-        if let Err(error) = tick(&authorized, &http, &AppRecoveryHost(&app), instance_id).await {
-            let _ = retain_failure(&authorized, &error).await;
-            warn!("enterprise recovery: tick retained for retry");
-        }
-        if super::sync::sleep_or_shutdown(super::sync::LOG_REQUEST_INTERVAL, &mut shutdown).await {
+
+        let sleep_duration = auth_backoff.wait(
+            tokio::time::Instant::now(),
+            super::sync::LOG_REQUEST_INTERVAL,
+        );
+
+        if super::sync::sleep_or_shutdown(sleep_duration, &mut shutdown).await {
             break;
         }
     }
@@ -618,11 +680,15 @@ pub(crate) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     };
-    use wiremock::{matchers::method, Mock, MockServer, Request, Respond, ResponseTemplate};
+    use wiremock::{
+        matchers::{method, path},
+        Mock, MockServer, Request, Respond, ResponseTemplate,
+    };
 
     #[derive(Default)]
     struct Host {
@@ -1531,5 +1597,86 @@ mod tests {
             }
             assert_eq!(*host.restarted.lock().unwrap(), 0);
         }
+    }
+
+    /// Wait until `condition` holds, failing with `what` after five seconds.
+    async fn wait_until(what: &str, condition: impl Fn() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_loop_backs_off_on_401_and_resets_on_credential_change() {
+        let server = MockServer::start().await;
+        let polls = Arc::new(AtomicUsize::new(0));
+        let seen_keys = Arc::new(Mutex::new(Vec::new()));
+        let (counter, keys) = (polls.clone(), seen_keys.clone());
+        Mock::given(method("POST"))
+            .and(path("/api/enterprise/recovery-requests"))
+            .respond_with(move |request: &Request| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                keys.lock().unwrap().push(
+                    request
+                        .headers
+                        .get("x-license-key")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+                ResponseTemplate::new(401)
+            })
+            .mount(&server)
+            .await;
+
+        let root = tempfile::tempdir().unwrap();
+        let cfg = config(root.path(), &server);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        // The deployed key the loop re-reads before every poll.
+        let saved_key = Arc::new(Mutex::new("rotatable-key".to_string()));
+        let key_source = saved_key.clone();
+        let file_config = move || {
+            let mut config = crate::commands::EnterpriseFileConfig::default();
+            config.license_key = Some(key_source.lock().unwrap().clone());
+            config
+        };
+        let backoff = AuthBackoff::with_intervals(Duration::from_secs(1), Duration::from_secs(30))
+            .with_credential_recheck(Duration::from_millis(50));
+        let loop_handle = tokio::spawn(run_with_host_and_backoff(
+            Host::default(),
+            cfg,
+            reqwest::Client::new(),
+            shutdown_rx,
+            file_config,
+            backoff,
+        ));
+
+        // The first poll is rejected, so the loop must not retry at its
+        // ordinary one-minute cadence but after the first back-off step.
+        wait_until("first poll", || polls.load(Ordering::SeqCst) >= 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(polls.load(Ordering::SeqCst), 1, "still inside the 1s back-off");
+        wait_until("second poll", || polls.load(Ordering::SeqCst) >= 2).await;
+
+        // The second rejection doubles the back-off to 2s. A replacement key
+        // must not wait for it: the loop keeps checking its credential and
+        // polls again straight away, with the new key.
+        *saved_key.lock().unwrap() = "rotated-key".to_string();
+        let rotated_at = tokio::time::Instant::now();
+        wait_until("poll after key rotation", || polls.load(Ordering::SeqCst) >= 3).await;
+        assert!(
+            rotated_at.elapsed() < Duration::from_secs(1),
+            "a new key was held back for {:?} by a 2s back-off",
+            rotated_at.elapsed()
+        );
+        assert_eq!(
+            *seen_keys.lock().unwrap(),
+            ["rotatable-key", "rotatable-key", "rotated-key"]
+        );
+
+        let _ = shutdown_tx.send(true);
+        let _ = loop_handle.await;
     }
 }

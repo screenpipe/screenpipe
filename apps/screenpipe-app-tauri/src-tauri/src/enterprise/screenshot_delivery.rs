@@ -698,21 +698,33 @@ async fn run_with_recovery<R: LicenseKeyRecovery>(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     recovery: R,
 ) {
+    let mut auth_backoff = crate::enterprise::AuthBackoff::new();
     loop {
         if *shutdown.borrow() {
             break;
         }
+        let now = tokio::time::Instant::now();
+        let backed_off = !auth_backoff.check(&cfg, now);
         let previous_error = load(&cfg, "")
             .ok()
             .and_then(|state| state.error.map(|e| e.occurred_at));
         let result = tokio::select! {
             biased;
             _=stopped(&mut shutdown)=>break,
-            changed=updates.changed()=>{ if changed.is_err() { break; } cfg=updates.borrow().clone(); continue; },
-            result=turn_with_recovery(&mut cfg,local.as_ref(),&http,Some(&publish),&recovery), if !crate::search_only::is_active()=>Some(result),
+            changed=updates.changed()=>{
+                if changed.is_err() { break; }
+                cfg=updates.borrow().clone();
+                auth_backoff.reset();
+                continue;
+            },
+            result=turn_with_recovery(&mut cfg,local.as_ref(),&http,Some(&publish),&recovery), if !crate::search_only::is_active() && !backed_off=>Some(result),
             _=tokio::time::sleep(LOG_REQUEST_INTERVAL), if crate::search_only::is_active()=>None,
         };
         if let Some(Err(cause)) = &result {
+            if crate::enterprise::auth_backoff::is_auth_rejection(cause) {
+                let delay = auth_backoff.record_auth_failure(tokio::time::Instant::now());
+                warn!("screenshot delivery: credential rejected (HTTP 401/403); backing off for {delay:?}");
+            }
             match load(&cfg, "") {
                 Ok(mut state) => {
                     if state.error.as_ref().map(|e| &e.occurred_at) == previous_error.as_ref() {
@@ -728,6 +740,7 @@ async fn run_with_recovery<R: LicenseKeyRecovery>(
         }
         let capture_paused = matches!(&result, Some(Ok(turn)) if turn.capture_paused);
         if let Some(Ok(turn)) = &result {
+            auth_backoff.record_success();
             if turn.progressed && !capture_paused {
                 tokio::task::yield_now().await;
                 continue;
@@ -735,11 +748,15 @@ async fn run_with_recovery<R: LicenseKeyRecovery>(
         }
         // Failed IDs have durable retry deadlines. Keep discovering new work
         // on the existing control-plane cadence instead of idling the queue.
-        let delay = LOG_REQUEST_INTERVAL;
+        let delay = auth_backoff.wait(tokio::time::Instant::now(), LOG_REQUEST_INTERVAL);
         tokio::select! {
             _=tokio::time::sleep(delay)=>{},
-            _=local.wait_for_screenshot_work(), if !capture_paused=>{},
-            changed=updates.changed()=>{ if changed.is_err(){break;} cfg=updates.borrow().clone(); },
+            _=local.wait_for_screenshot_work(), if !capture_paused && !backed_off=>{},
+            changed=updates.changed()=>{
+                if changed.is_err(){break;}
+                cfg=updates.borrow().clone();
+                auth_backoff.reset();
+            },
             _=stopped(&mut shutdown)=>break,
         }
     }

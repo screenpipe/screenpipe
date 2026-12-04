@@ -1566,6 +1566,7 @@ mod imp {
         AccountToken,
     }
 
+    #[derive(Debug)]
     enum EnterprisePolicyCredential {
         LicenseKey(String),
         AccountToken(String),
@@ -1620,6 +1621,17 @@ mod imp {
             credentials.push(EnterprisePolicyCredential::AccountToken(token));
         }
         credentials
+    }
+
+    fn policy_credential_fingerprint(credentials: &[EnterprisePolicyCredential]) -> String {
+        let mut parts = Vec::with_capacity(credentials.len());
+        for cred in credentials {
+            match cred {
+                EnterprisePolicyCredential::LicenseKey(k) => parts.push(format!("k:{k}")),
+                EnterprisePolicyCredential::AccountToken(t) => parts.push(format!("t:{t}")),
+            }
+        }
+        parts.join("\0")
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -2493,10 +2505,27 @@ mod imp {
             if !startup_delay.is_zero() {
                 tokio::time::sleep(startup_delay).await;
             }
+            let mut auth_backoff = crate::enterprise::auth_backoff::AuthBackoff::new();
             loop {
                 if !crate::app_mode::is_managed(&app) {
                     stop_raw_uploader();
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    continue;
+                }
+
+                let credentials = current_policy_credentials();
+                let cred_fingerprint = policy_credential_fingerprint(&credentials);
+                let now = tokio::time::Instant::now();
+                if !auth_backoff.check_credential(&cred_fingerprint, now) {
+                    // Every saved credential was explicitly rejected. Send
+                    // nothing until the back-off expires; a changed credential
+                    // is picked up on the next short wait.
+                    let wait = auth_backoff.wait(now, NATIVE_POLICY_POLL_INTERVAL);
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {},
+                        _ = crate::search_only::lifecycle_changed() => {},
+                        _ = crate::enterprise::recording_events::changed() => {},
+                    }
                     continue;
                 }
 
@@ -2531,6 +2560,7 @@ mod imp {
                 let mut next_poll = native_policy_poll_interval(&authorization);
                 match authorization {
                     NativeAuthorizationResult::Authorized(policy) => {
+                        auth_backoff.record_success();
                         match grant_current_policy(&app, request, &policy, false) {
                             Ok(()) => crate::recording::resume_enterprise_recording(&app).await,
                             Err(error) => {
@@ -2546,6 +2576,7 @@ mod imp {
                             .await;
                     }
                     NativeAuthorizationResult::RecordingDisabled => {
+                        auth_backoff.record_success();
                         info!("enterprise: recording paused for this device by workspace admin");
                         revoke_current_policy(&app, request, "admin_disabled");
                         // Publish cancellation and retain native teardown before
@@ -2582,8 +2613,21 @@ mod imp {
                             show_enterprise_auth_recovery(&app);
                         });
                     }
-                    NativeAuthorizationResult::Rejected
-                    | NativeAuthorizationResult::NoCredential => {
+                    NativeAuthorizationResult::Rejected => {
+                        let delay = auth_backoff.record_auth_failure(tokio::time::Instant::now());
+                        warn!(
+                            "enterprise: saved credentials rejected (HTTP 401/403); backing off for {delay:?}"
+                        );
+                        crate::enterprise::managed_settings::POLICY_REFRESH.apply(request, || {
+                            if crate::enterprise_policy::is_app_ui_hidden() {
+                                crate::enterprise_policy::set_enterprise_policy(Vec::new(), false);
+                                let _ = crate::commands::apply_enterprise_ui_visibility(app.clone());
+                            }
+                            crate::enterprise_recording_access::revoke_enterprise_recording_from_watcher(&app, "authorization_rejected");
+                            show_enterprise_auth_recovery(&app);
+                        });
+                    }
+                    NativeAuthorizationResult::NoCredential => {
                         crate::enterprise::managed_settings::POLICY_REFRESH.apply(request, || {
                             if crate::enterprise_policy::is_app_ui_hidden() {
                                 crate::enterprise_policy::set_enterprise_policy(Vec::new(), false);
@@ -2600,6 +2644,7 @@ mod imp {
                     }
                 }
 
+                let next_poll = auth_backoff.wait(tokio::time::Instant::now(), next_poll);
                 tokio::select! {
                     _ = tokio::time::sleep(next_poll) => {},
                     _ = crate::search_only::lifecycle_changed() => {},
@@ -4498,6 +4543,32 @@ mod imp {
                 native_policy_poll_interval(&NativeAuthorizationResult::Rejected),
                 NATIVE_POLICY_POLL_INTERVAL
             );
+        }
+
+        #[test]
+        fn native_policy_auth_backoff_applies_and_resets_on_credential_change() {
+            let mut backoff = crate::enterprise::auth_backoff::AuthBackoff::new();
+            let t0 = tokio::time::Instant::now();
+            let cred1 = "ent_license_1";
+            let cred2 = "ent_license_2";
+
+            assert!(backoff.check_credential(cred1, t0));
+
+            // 1st 401 rejection -> 60s
+            let d1 = backoff.record_auth_failure(t0);
+            assert_eq!(d1, std::time::Duration::from_secs(60));
+            assert!(!backoff.check_credential(cred1, t0));
+
+            // 2nd 401 rejection -> 120s
+            let t1 = t0 + std::time::Duration::from_secs(60);
+            let d2 = backoff.record_auth_failure(t1);
+            assert_eq!(d2, std::time::Duration::from_secs(120));
+            assert!(!backoff.check_credential(cred1, t1));
+
+            // Credential change (e.g. user re-authenticates) immediately resets backoff!
+            assert!(backoff.check_credential(cred2, t1));
+            assert_eq!(backoff.failures(), 0);
+            assert_eq!(backoff.remaining_backoff(t1), None);
         }
 
         #[test]

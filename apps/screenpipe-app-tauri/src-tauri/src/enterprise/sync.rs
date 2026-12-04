@@ -2984,63 +2984,7 @@ async fn acknowledge_log_request(
     true
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct AuthBackoff {
-    failures: u32,
-    next_attempt_at: Option<tokio::time::Instant>,
-    last_credentials: (String, String),
-}
-
-impl AuthBackoff {
-    pub(super) fn new() -> Self {
-        Self {
-            failures: 0,
-            next_attempt_at: None,
-            last_credentials: (String::new(), String::new()),
-        }
-    }
-
-    pub(super) fn check(&mut self, cfg: &EnterpriseSyncConfig, now: tokio::time::Instant) -> bool {
-        let creds = (cfg.license_key.clone(), cfg.device_id.clone());
-        if self.last_credentials != creds {
-            self.reset();
-            self.last_credentials = creds;
-        }
-        match self.next_attempt_at {
-            Some(next) => now >= next,
-            None => true,
-        }
-    }
-
-    pub(super) fn remaining_backoff(&self, now: tokio::time::Instant) -> Option<Duration> {
-        self.next_attempt_at.and_then(|next| {
-            if next > now {
-                Some(next - now)
-            } else {
-                None
-            }
-        })
-    }
-
-    pub(super) fn record_auth_failure(&mut self, now: tokio::time::Instant) -> Duration {
-        self.failures = self.failures.saturating_add(1);
-        let shift = (self.failures - 1).min(5);
-        let secs = (60u64).saturating_mul(1u64 << shift).min(1800);
-        let delay = Duration::from_secs(secs);
-        self.next_attempt_at = Some(now + delay);
-        delay
-    }
-
-    pub(super) fn record_success(&mut self) {
-        self.failures = 0;
-        self.next_attempt_at = None;
-    }
-
-    pub(super) fn reset(&mut self) {
-        self.failures = 0;
-        self.next_attempt_at = None;
-    }
-}
+pub(crate) use super::auth_backoff::{is_auth_rejection, AuthBackoff};
 
 pub(super) enum LogPollOutcome {
     Handled(String),
@@ -3194,9 +3138,19 @@ async fn fulfill_log_requests_outcome(
 
 async fn run_log_request_loop(
     http: reqwest::Client,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+    updates: tokio::sync::watch::Receiver<EnterpriseSyncConfig>,
+    local: Arc<dyn LocalApiClient>,
+) {
+    run_log_request_loop_with_backoff(http, shutdown, updates, local, AuthBackoff::new()).await
+}
+
+async fn run_log_request_loop_with_backoff(
+    http: reqwest::Client,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     mut updates: tokio::sync::watch::Receiver<EnterpriseSyncConfig>,
     local: Arc<dyn LocalApiClient>,
+    mut auth_backoff: AuthBackoff,
 ) {
     // Routine reports may wait for the local capture service or a remote
     // acknowledgement. Give them a separate lifetime-bound worker so neither
@@ -3208,7 +3162,6 @@ async fn run_log_request_loop(
         shutdown.clone(),
     )));
     let mut last_log_req = None;
-    let mut auth_backoff = AuthBackoff::new();
     loop {
         let mut cfg = updates.borrow_and_update().clone();
         let now = tokio::time::Instant::now();
@@ -3231,8 +3184,7 @@ async fn run_log_request_loop(
 
         let sleep_duration = auth_backoff
             .remaining_backoff(tokio::time::Instant::now())
-            .unwrap_or(LOG_REQUEST_INTERVAL)
-            .max(LOG_REQUEST_INTERVAL);
+            .unwrap_or(LOG_REQUEST_INTERVAL);
 
         tokio::select! {
             _ = tokio::time::sleep(sleep_duration) => {},
@@ -3251,12 +3203,21 @@ async fn run_log_request_loop(
 async fn run_diagnostic_reports(
     http: reqwest::Client,
     local: Arc<dyn LocalApiClient>,
+    updates: tokio::sync::watch::Receiver<EnterpriseSyncConfig>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    run_diagnostic_reports_with_backoff(http, local, updates, shutdown, AuthBackoff::new()).await
+}
+
+async fn run_diagnostic_reports_with_backoff(
+    http: reqwest::Client,
+    local: Arc<dyn LocalApiClient>,
     mut updates: tokio::sync::watch::Receiver<EnterpriseSyncConfig>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut auth_backoff: AuthBackoff,
 ) {
     let mut last_screenshot_diagnostic = None;
     let mut last_diagnostic = None;
-    let mut auth_backoff = AuthBackoff::new();
     loop {
         let cfg = updates.borrow_and_update().clone();
         let now = tokio::time::Instant::now();
@@ -3276,7 +3237,7 @@ async fn run_diagnostic_reports(
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    if error.contains("401") || error.contains("403") {
+                    if is_auth_rejection(&error) {
                         auth_failed = true;
                     }
                     warn!(%error, "Screenshot diagnostic retained; support reporting will retry");
@@ -3289,7 +3250,7 @@ async fn run_diagnostic_reports(
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    if error.contains("401") || error.contains("403") {
+                    if is_auth_rejection(&error) {
                         auth_failed = true;
                     }
                     warn!(%error, "enterprise sync diagnostic retained; report will retry");
@@ -3303,8 +3264,7 @@ async fn run_diagnostic_reports(
 
         let sleep_duration = auth_backoff
             .remaining_backoff(tokio::time::Instant::now())
-            .unwrap_or(LOG_REQUEST_INTERVAL)
-            .max(LOG_REQUEST_INTERVAL);
+            .unwrap_or(LOG_REQUEST_INTERVAL);
 
         tokio::select! {
             _ = tokio::time::sleep(sleep_duration) => {},
@@ -3492,6 +3452,38 @@ pub(crate) fn enterprise_http_client_with_timeout(timeout: Duration) -> reqwest:
         .expect("reqwest client builds")
 }
 
+/// Poll backfill work for the live sync loop. A rejected credential holds
+/// back only this poll, with the same schedule as the support pollers; live
+/// sync keeps its own cadence. `None` when nothing was polled.
+async fn poll_backfill(
+    cfg: &EnterpriseSyncConfig,
+    local: &dyn LocalApiClient,
+    http: &reqwest::Client,
+    shutdown: &tokio::sync::watch::Receiver<bool>,
+    auth_backoff: &mut AuthBackoff,
+) -> Option<bool> {
+    if !auth_backoff.check(cfg, tokio::time::Instant::now()) {
+        return None;
+    }
+    match backfill::fulfill_requests(cfg, local, http, shutdown).await {
+        Ok(more_pending) => {
+            auth_backoff.record_success();
+            Some(more_pending)
+        }
+        Err(EnterpriseSyncError::IngestAuthRejected) => {
+            let delay = auth_backoff.record_auth_failure(tokio::time::Instant::now());
+            warn!(
+                "enterprise backfill: credential rejected (HTTP 401/403); backing off for {delay:?}"
+            );
+            None
+        }
+        Err(error) => {
+            warn!("enterprise backfill: will retry: {}", error);
+            None
+        }
+    }
+}
+
 pub async fn run(
     mut cfg: EnterpriseSyncConfig,
     local: Arc<dyn LocalApiClient>,
@@ -3523,6 +3515,9 @@ pub async fn run(
     }
     let mut cursor = Cursor::load(&cfg.cursor_path);
     let recovery = SavedOrAccountLicenseKeyRecovery;
+    // Only the backfill poll is held back by a rejected credential; live
+    // sync keeps its own cadence and recovery path.
+    let mut backfill_auth_backoff = AuthBackoff::new();
     let _screenshot_worker = screenshot_delivery::Worker(tokio::spawn(screenshot_delivery::run(
         cfg.clone(),
         Arc::clone(&local),
@@ -3616,9 +3611,11 @@ pub async fn run(
                 }
                 // Historical recovery has its own cursor and a bounded work budget.
                 // Live syncing always runs first. Failure here never rewinds it.
-                match backfill::fulfill_requests(&cfg, local.as_ref(), &http, &shutdown).await {
-                    Ok(more_pending) => continue_backfill = more_pending,
-                    Err(error) => warn!("enterprise backfill: will retry: {}", error),
+                if let Some(more_pending) =
+                    poll_backfill(&cfg, local.as_ref(), &http, &shutdown, &mut backfill_auth_backoff)
+                        .await
+                {
+                    continue_backfill = more_pending;
                 }
             }
             Err(EnterpriseSyncError::IngestAuthRejected) => {
@@ -4378,6 +4375,197 @@ pub(crate) mod tests {
             }
             other => panic!("expected AuthDenied, got outcome: {:?}", matches!(other, LogPollOutcome::AuthDenied(_))),
         }
+    }
+
+    /// Wait until the mock has seen `count` polls, failing after five seconds.
+    async fn wait_for_polls(poll_count: &AtomicUsize, count: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while poll_count.load(Ordering::SeqCst) < count {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected {count} polls, saw {}",
+                poll_count.load(Ordering::SeqCst)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Back-off steps short enough to observe quickly. The loop tests only
+    /// depend on their ratios, so a loaded machine delays polls without
+    /// changing their verdict.
+    fn loop_test_backoff() -> AuthBackoff {
+        AuthBackoff::with_intervals(Duration::from_millis(300), Duration::from_secs(5))
+    }
+
+    #[tokio::test]
+    async fn log_request_loop_backs_off_on_401_and_resumes_for_a_new_key() {
+        let server = wiremock::MockServer::start().await;
+        let poll_count = Arc::new(AtomicUsize::new(0));
+        let counter = poll_count.clone();
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/enterprise/log-requests"))
+            .respond_with(move |_: &wiremock::Request| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                wiremock::ResponseTemplate::new(401)
+            })
+            .mount(&server)
+            .await;
+
+        let dir = TempDir::new().unwrap();
+        let cfg = test_cfg(&dir, format!("{}/api/enterprise/ingest", server.uri()));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let (updates_tx, updates_rx) = tokio::sync::watch::channel(cfg.clone());
+        let local = counting_local(Arc::new(AtomicUsize::new(0)), Vec::new());
+        let loop_handle = tokio::spawn(run_log_request_loop_with_backoff(
+            reqwest::Client::new(),
+            shutdown_rx,
+            updates_rx,
+            Arc::new(local),
+            loop_test_backoff(),
+        ));
+
+        // One rejection: the retry waits for the 300ms back-off step.
+        wait_for_polls(&poll_count, 1).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(poll_count.load(Ordering::SeqCst), 1);
+        wait_for_polls(&poll_count, 2).await;
+
+        // A second rejection doubles the wait to 600ms...
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(poll_count.load(Ordering::SeqCst), 2);
+
+        // ...but a published replacement key is polled straight away.
+        let mut rotated = cfg.clone();
+        rotated.license_key = "sek_rotated".into();
+        let rotated_at = tokio::time::Instant::now();
+        updates_tx.send_replace(rotated);
+        wait_for_polls(&poll_count, 3).await;
+        assert!(
+            rotated_at.elapsed() < Duration::from_millis(300),
+            "a new key was held back for {:?} by a 600ms back-off",
+            rotated_at.elapsed()
+        );
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .last()
+                .and_then(|request| request.headers.get("x-license-key").and_then(|value| value.to_str().ok())),
+            Some("sek_rotated")
+        );
+
+        let _ = shutdown_tx.send(true);
+        let _ = loop_handle.await;
+    }
+
+    #[tokio::test]
+    async fn diagnostic_reports_backs_off_on_upload_status_auth_rejection() {
+        let _env_lock = ENV_LOCK.lock().unwrap();
+        let _mode_env = UploadModeEnvGuard::clear();
+        let server = wiremock::MockServer::start().await;
+        let poll_count = Arc::new(AtomicUsize::new(0));
+        let counter = poll_count.clone();
+
+        // Mode resolve returns hosted_ingest so upload-status is reached
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/enterprise/storage-binding/mode"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "desired_mode": "hosted_ingest" })),
+            )
+            .mount(&server)
+            .await;
+
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/api/enterprise/upload-status"))
+            .respond_with(move |_: &wiremock::Request| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                wiremock::ResponseTemplate::new(401)
+            })
+            .mount(&server)
+            .await;
+
+        let dir = TempDir::new().unwrap();
+        let cfg = test_cfg(&dir, format!("{}/api/enterprise/ingest", server.uri()));
+
+        // Write a failure so diagnostics has something to report
+        let failure_detail = "synthetic failure for diagnostic test";
+        diagnostics::retain(&cfg, failure_detail).await.unwrap();
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let (_updates_tx, updates_rx) = tokio::sync::watch::channel(cfg);
+        let local = counting_local(Arc::new(AtomicUsize::new(0)), Vec::new());
+        let loop_handle = tokio::spawn(run_diagnostic_reports_with_backoff(
+            reqwest::Client::new(),
+            Arc::new(local),
+            updates_rx,
+            shutdown_rx,
+            loop_test_backoff(),
+        ));
+
+        // One rejection: the retry waits for the 300ms back-off step.
+        wait_for_polls(&poll_count, 1).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(poll_count.load(Ordering::SeqCst), 1);
+        wait_for_polls(&poll_count, 2).await;
+
+        // A second rejection doubles the wait to 600ms.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(poll_count.load(Ordering::SeqCst), 2);
+        wait_for_polls(&poll_count, 3).await;
+
+        let _ = shutdown_tx.send(true);
+        let _ = loop_handle.await;
+    }
+
+    #[tokio::test]
+    async fn backfill_poll_backs_off_after_auth_rejection_and_resumes_for_a_new_key() {
+        let server = wiremock::MockServer::start().await;
+        let poll_count = Arc::new(AtomicUsize::new(0));
+        let counter = poll_count.clone();
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/enterprise/backfill-requests"))
+            .respond_with(move |_: &wiremock::Request| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                wiremock::ResponseTemplate::new(403)
+            })
+            .mount(&server)
+            .await;
+        let dir = TempDir::new().unwrap();
+        let mut cfg = test_cfg(&dir, format!("{}/api/enterprise/ingest", server.uri()));
+        let (_shutdown_tx, shutdown) = tokio::sync::watch::channel(false);
+        let local = counting_local(Arc::new(AtomicUsize::new(0)), Vec::new());
+        let http = enterprise_http_client();
+        let mut backoff = loop_test_backoff();
+
+        // A 403 is reported as a rejected credential and starts the back-off.
+        assert!(poll_backfill(&cfg, &local, &http, &shutdown, &mut backoff)
+            .await
+            .is_none());
+        assert_eq!(poll_count.load(Ordering::SeqCst), 1);
+
+        // While backed off the control plane is not contacted.
+        assert!(poll_backfill(&cfg, &local, &http, &shutdown, &mut backoff)
+            .await
+            .is_none());
+        assert_eq!(poll_count.load(Ordering::SeqCst), 1);
+
+        // A different credential is tried immediately.
+        cfg.license_key = "sek_rotated".into();
+        assert!(poll_backfill(&cfg, &local, &http, &shutdown, &mut backoff)
+            .await
+            .is_none());
+        assert_eq!(poll_count.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .last()
+                .and_then(|request| request.headers.get("x-license-key").and_then(|value| value.to_str().ok())),
+            Some("sek_rotated")
+        );
     }
 
     fn frame(id: i64, ts: &str, app: &str, text: &str) -> FrameRow {

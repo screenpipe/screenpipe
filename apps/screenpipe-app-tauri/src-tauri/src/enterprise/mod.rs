@@ -12,6 +12,11 @@ pub(crate) mod raw_upload;
 pub(crate) mod raw_upload_attestation;
 
 #[cfg(feature = "enterprise-support")]
+pub mod auth_backoff;
+#[cfg(feature = "enterprise-support")]
+pub use auth_backoff::AuthBackoff;
+
+#[cfg(feature = "enterprise-support")]
 pub mod sync;
 
 #[cfg(feature = "enterprise-support")]
