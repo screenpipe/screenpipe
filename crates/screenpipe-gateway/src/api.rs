@@ -2345,6 +2345,8 @@ mod tests {
                 dev,
                 label,
                 &[FrameRow {
+                    monitor_name: None,
+                    focused: None,
                     accessibility_tree: None,
                     frame_id: 1,
                     timestamp: format!("2026-07-22T{hour}:00:00Z"),
@@ -3170,6 +3172,8 @@ mod tests {
             "dev-a",
             "alice-mbp",
             &[FrameRow {
+                monitor_name: None,
+                focused: None,
                 accessibility_tree: None,
                 frame_id: 9,
                 timestamp: "2026-07-22T10:00:00Z".to_string(),

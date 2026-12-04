@@ -73,6 +73,8 @@ fn batch_for(device: &Device) -> Vec<u8> {
         device.label,
         &[
             FrameRow {
+                monitor_name: None,
+                focused: None,
                 accessibility_tree: None,
                 frame_id: 1,
                 timestamp: ts(0),
@@ -85,6 +87,8 @@ fn batch_for(device: &Device) -> Vec<u8> {
                 )),
             },
             FrameRow {
+                monitor_name: None,
+                focused: None,
                 accessibility_tree: None,
                 frame_id: 2,
                 timestamp: ts(5),
@@ -160,6 +164,8 @@ fn batch_for(device: &Device) -> Vec<u8> {
             device.id,
             device.label,
             &[FrameRow {
+                monitor_name: None,
+                focused: None,
                 accessibility_tree: None,
                 frame_id: STALE_FRAME_ID,
                 timestamp: format!("{STALE_DAY}T{:02}:00:00Z", device.hour),

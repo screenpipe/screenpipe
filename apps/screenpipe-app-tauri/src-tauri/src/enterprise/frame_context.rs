@@ -119,6 +119,8 @@ mod tests {
                 assert_eq!(db.seal_frame_payloads().await.unwrap(), 2);
             }
             let row = |id| FrameRow {
+                monitor_name: None,
+                focused: None,
                 frame_id: id,
                 timestamp: "2026-10-15T00:00:00Z".into(),
                 app_name: None,
