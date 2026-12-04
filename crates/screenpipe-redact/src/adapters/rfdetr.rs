@@ -366,6 +366,26 @@ mod imp {
     use ort::session::{builder::GraphOptimizationLevel, Session};
     use ort::value::TensorRef;
 
+    /// Returns `true` when the caller opted out of CoreML via
+    /// `SCREENPIPE_RFDETR_DISABLE_COREML=1|true|yes`.
+    ///
+    /// Useful on memory-constrained 8 GB Macs (CPU peak memory footprint is
+    /// ~972 MB vs ~2.40 GB cached CoreML MLProgram) and for A/B diagnostics
+    /// without recompiling.
+    #[cfg(feature = "onnx-coreml")]
+    pub(super) fn parse_disable_coreml_flag(val: Option<&str>) -> bool {
+        matches!(
+            val.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+            Some("1" | "true" | "yes" | "on")
+        )
+    }
+
+    #[cfg(feature = "onnx-coreml")]
+    fn coreml_disabled_by_env() -> bool {
+        let val = std::env::var("SCREENPIPE_RFDETR_DISABLE_COREML").ok();
+        parse_disable_coreml_flag(val.as_deref())
+    }
+
     /// Wrap ORT Session::builder() in panic handling. ONNX Runtime can panic
     /// on initialization if the API fails (e.g. missing drivers, corrupted binary,
     /// ABI mismatch). This converts such panics into proper Err values.
@@ -398,11 +418,29 @@ mod imp {
                 // Offload to Apple Metal GPU (`ComputeUnits::CPUAndGPU`) instead of
                 // `ComputeUnits::All` (ANE). Exported FP16 / W16A32 ONNX ops underflow
                 // on the ANE compiler (measured on v38: detections collapsed 164 -> 13
-                // over 400 real frames). `MLProgram` + `ComputeUnits::CPUAndGPU`
-                // preserves full CPU parity at ~114-201 ms p50 vs ~926 ms CPU fallback.
+                // over 400 real frames).
+                //
+                // Verified 2026-12-04 on `rfdetr_v122a.onnx` (768x768 W16A32, 811 nodes,
+                // 5-window tiled 1080p via `rfdetr_ep_probe` on Apple Silicon):
+                //   - `MLProgram` + `CPUAndGPU` + static shapes + subgraphs (4 partitions,
+                //     799/811 nodes on CoreML): 183 ms/frame cached (125 ms with a11y),
+                //     10.2 s CPU time / 30 frames, 1,592 MB RSS / 2,402 MB peak footprint
+                //     (cold compile: 29.3 s, 1,855 MB RSS).
+                //   - CPU EP (`no arena, 2t`): 2,023 ms/frame (1,287 ms with a11y),
+                //     99.2 s CPU time / 30 frames, 986 MB RSS / 972 MB peak footprint.
+                // CoreML MLProgram is 11.0x faster and uses 9.7x less CPU than CPU EP,
+                // while `SCREENPIPE_RFDETR_DISABLE_COREML=1` preserves a low-RAM CPU
+                // fallback (~972 MB vs ~2.40 GB peak footprint) without recompiling.
                 #[cfg(feature = "onnx-coreml")]
                 #[allow(unused_mut)]
-                let mut builder = {
+                let mut builder = if coreml_disabled_by_env() {
+                    tracing::info!(
+                        "SCREENPIPE_RFDETR_DISABLE_COREML set — using CPU EP for rfdetr"
+                    );
+                    builder.with_execution_providers([ort::ep::CPU::default()
+                        .with_arena_allocator(false)
+                        .build()])?
+                } else {
                     let mut coreml = ort::ep::CoreML::default()
                         .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
                         .with_compute_units(ort::ep::coreml::ComputeUnits::CPUAndGPU)
@@ -1451,6 +1489,23 @@ mod tests {
             assert!(
                 msg.contains("rfdetr") || msg.contains("checksum") || msg.contains("GET"),
                 "unexpected error variant: {msg}"
+            );
+        }
+    }
+
+    #[cfg(feature = "onnx-coreml")]
+    #[test]
+    fn disable_coreml_env_flag_parses_truthy_and_falsy_values() {
+        for truthy in ["1", "true", "TRUE", "yes", "on", " 1 "] {
+            assert!(
+                imp::parse_disable_coreml_flag(Some(truthy)),
+                "expected truthy for {truthy:?}"
+            );
+        }
+        for falsy in [None, Some(""), Some("0"), Some("false"), Some("no"), Some("off")] {
+            assert!(
+                !imp::parse_disable_coreml_flag(falsy),
+                "expected falsy for {falsy:?}"
             );
         }
     }
