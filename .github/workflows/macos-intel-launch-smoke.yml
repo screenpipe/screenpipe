@@ -78,6 +78,9 @@ concurrency:
   group: macos-intel-launch-smoke-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   GIT_LFS_SKIP_SMUDGE: 1
   # Native x86_64 hardware (not cross-compiled) — pre_build.js also

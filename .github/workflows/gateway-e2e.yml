@@ -34,6 +34,9 @@ concurrency:
   group: gateway-e2e-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   unit:
     runs-on: ubuntu-latest

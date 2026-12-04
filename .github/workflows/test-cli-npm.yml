@@ -1,3 +1,6 @@
+# screenpipe — AI that knows everything you've seen, said, or heard
+# https://screenpipe.com
+
 name: Test CLI npm (blank slate)
 
 on:
@@ -8,9 +11,15 @@ concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
+# Every job only installs Bun and runs the published npm package: no checkout,
+# no GitHub API call. Each job below is narrowed to no permissions.
+permissions:
+  contents: read
+
 jobs:
   test-macos-arm64:
     runs-on: macos-latest  # Apple Silicon (M1)
+    permissions: {}
     steps:
       - name: Verify blank slate
         run: |
@@ -49,6 +58,7 @@ jobs:
     # gets cancelled. macos-15-intel is the current (and final) hosted x86_64
     # macOS image.
     runs-on: macos-15-intel  # Intel
+    permissions: {}
     steps:
       - name: Verify blank slate
         run: |
@@ -70,6 +80,7 @@ jobs:
 
   test-windows:
     runs-on: windows-latest
+    permissions: {}
     steps:
       - name: Verify blank slate
         shell: pwsh
@@ -98,6 +109,7 @@ jobs:
 
   test-linux:
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - name: Verify blank slate
         run: |

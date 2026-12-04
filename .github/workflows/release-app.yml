@@ -41,6 +41,9 @@ concurrency:
   # A recovery dispatch must not interrupt a build uploading the same release.
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 env:
   GIT_LFS_SKIP_SMUDGE: 1
 

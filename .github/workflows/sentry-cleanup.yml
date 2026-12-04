@@ -1,3 +1,6 @@
+# screenpipe — AI that knows everything you've seen, said, or heard
+# https://screenpipe.com
+
 name: Sentry Cleanup - Resolve Stale Issues
 
 on:
@@ -24,6 +27,9 @@ concurrency:
   # Prevent overlapping cleanup runs (schedule + dispatch + post-release).
   group: ${{ github.workflow }}
   cancel-in-progress: false
+
+permissions:
+  contents: read
 
 env:
   GIT_LFS_SKIP_SMUDGE: 1
