@@ -3388,10 +3388,23 @@ mod tests {
             .unwrap();
             let capture_started = std::time::Instant::now();
             write_audio_to_file(&samples, 16000, &fresh, false).unwrap();
-            let fresh_id = db
-                .insert_audio_chunk(fresh.to_str().unwrap(), Some(chrono::Utc::now()))
-                .await
-                .unwrap();
+            let mut fresh_id = None;
+            for attempt in 0..20 {
+                match db
+                    .insert_audio_chunk(fresh.to_str().unwrap(), Some(chrono::Utc::now()))
+                    .await
+                {
+                    Ok(id) => {
+                        fresh_id = Some(id);
+                        break;
+                    }
+                    Err(e) if attempt < 19 => {
+                        tokio::time::sleep(Duration::from_millis(50 * (attempt + 1))).await;
+                    }
+                    Err(e) => panic!("failed to insert fresh chunk: {e}"),
+                }
+            }
+            let fresh_id = fresh_id.unwrap();
             assert!(db.audio_chunk_exists(fresh_id).await.unwrap());
             assert_eq!(manager.metrics.snapshot().segments_batch_processed, 0);
             eprintln!(

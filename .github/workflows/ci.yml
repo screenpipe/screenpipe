@@ -201,12 +201,18 @@ jobs:
             Write-Host "7-Zip already present at $sevenZipDir"
             exit 0
           }
-          $7zipUrl = "https://7-zip.org/a/7z2301-x64.exe"
+          $7zipUrls = @(
+            "https://7-zip.org/a/7z2301-x64.exe",
+            "https://www.7-zip.org/a/7z2301-x64.exe",
+            "https://github.com/ip7z/7zip/releases/download/24.09/7z2409-x64.exe"
+          )
           $7zipInstaller = "7z-installer.exe"
           $downloaded = $false
-          for ($i = 1; $i -le 5; $i++) {
+          for ($i = 1; $i -le 6; $i++) {
+            $url = $7zipUrls[($i - 1) % $7zipUrls.Count]
             try {
-              Invoke-WebRequest -Uri $7zipUrl -OutFile $7zipInstaller -UseBasicParsing -TimeoutSec 60
+              Write-Host "Downloading 7-Zip from $url (attempt $i)..."
+              Invoke-WebRequest -Uri $url -OutFile $7zipInstaller -UseBasicParsing -TimeoutSec 60
               $downloaded = $true
               break
             } catch {
