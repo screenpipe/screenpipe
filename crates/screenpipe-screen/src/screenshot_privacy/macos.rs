@@ -823,6 +823,19 @@ fn dock_masks(
     filters: &WindowFilters,
     detector: Option<&dyn screenpipe_a11y::incognito::IncognitoDetector>,
 ) -> Option<Vec<Surface>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        dock_masks_inner(dock_pid, display, filters, detector)
+    }))
+    .ok()
+    .flatten()
+}
+
+fn dock_masks_inner(
+    dock_pid: Option<i32>,
+    display: cidre::cg::Rect,
+    filters: &WindowFilters,
+    detector: Option<&dyn screenpipe_a11y::incognito::IncognitoDetector>,
+) -> Option<Vec<Surface>> {
     use cidre::{ax, cf};
     let Some(pid) = dock_pid else {
         return Some(Vec::new());
