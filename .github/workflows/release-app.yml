@@ -212,6 +212,7 @@ jobs:
     outputs:
       enabled: ${{ steps.localization.outputs.enabled }}
       frontend: ${{ steps.localization.outputs.frontend }}
+      mode: ${{ steps.localization.outputs.mode }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -228,8 +229,7 @@ jobs:
           source-run-id: ${{ inputs.enterprise_only && needs.check_commit.outputs.shared_native == 'true' && inputs.native_run_id || '' }}
           release-sha: ${{ needs.check_commit.outputs.release_sha }}
           token: ${{ github.token }}
-          gt-project-id: ${{ secrets.GT_PROJECT_ID }}
-          gt-api-key: ${{ secrets.GT_API_KEY }}
+          localization-mode: "off"
 
   publish-tauri:
     needs: [check_commit, draft, localization]
@@ -274,8 +274,8 @@ jobs:
     timeout-minutes: 120
     env:
       SCREENPIPE_PREBUILT_FRONTEND: ${{ needs.localization.outputs.frontend == 'true' && format('{0}/.release-localization/frontend', github.workspace) || '' }}
-      SCREENPIPE_I18N_MODE: cached
-      SCREENPIPE_I18N_SNAPSHOT: ${{ needs.localization.outputs.enabled == 'true' && format('{0}/.release-localization/snapshot.json', github.workspace) || '' }}
+      SCREENPIPE_I18N_MODE: ${{ needs.localization.outputs.mode || 'off' }}
+      SCREENPIPE_I18N_SNAPSHOT: ${{ needs.localization.outputs.mode == 'cached' && format('{0}/.release-localization/snapshot.json', github.workspace) || '' }}
     steps:
       - name: Enable Git long paths on Windows
         if: matrix.os_type == 'windows'
@@ -795,7 +795,10 @@ jobs:
 
       - name: Use production config for release
         shell: bash
-        run: cp -p apps/screenpipe-app-tauri/src-tauri/tauri.prod.conf.json apps/screenpipe-app-tauri/src-tauri/tauri.conf.json
+        working-directory: apps/screenpipe-app-tauri/src-tauri
+        run: |
+          # Use the standard build hook for pinned revisions that require localization in build:production.
+          sed 's/"bun run build:production"/"bun run build"/' tauri.prod.conf.json > tauri.conf.json
 
       - name: Set macOS deployment target
         if: matrix.os_type == 'macos'
@@ -1967,8 +1970,8 @@ jobs:
     env:
       SHARED_NATIVE: ${{ needs.check_commit.outputs.shared_native == 'true' }}
       SCREENPIPE_PREBUILT_FRONTEND: ${{ needs.localization.outputs.frontend == 'true' && format('{0}/.release-localization/frontend', github.workspace) || '' }}
-      SCREENPIPE_I18N_MODE: cached
-      SCREENPIPE_I18N_SNAPSHOT: ${{ needs.localization.outputs.enabled == 'true' && format('{0}/.release-localization/snapshot.json', github.workspace) || '' }}
+      SCREENPIPE_I18N_MODE: ${{ needs.localization.outputs.mode || 'off' }}
+      SCREENPIPE_I18N_SNAPSHOT: ${{ needs.localization.outputs.mode == 'cached' && format('{0}/.release-localization/snapshot.json', github.workspace) || '' }}
     runs-on: ${{ inputs.force_github_runners && 'windows-2022' || 'screenpipe-release-windows' }}
     timeout-minutes: 120
     steps:
@@ -2220,7 +2223,10 @@ jobs:
 
       - name: Use enterprise config
         shell: bash
-        run: cp -p apps/screenpipe-app-tauri/src-tauri/tauri.enterprise.conf.json apps/screenpipe-app-tauri/src-tauri/tauri.conf.json
+        working-directory: apps/screenpipe-app-tauri/src-tauri
+        run: |
+          # Use the standard build hook for pinned revisions that require localization in build:production.
+          sed 's/"bun run build:production"/"bun run build"/' tauri.enterprise.conf.json > tauri.conf.json
 
       - name: Install CodeSignTool for binary signing
         shell: pwsh
@@ -2478,8 +2484,8 @@ jobs:
     env:
       SHARED_NATIVE: ${{ needs.check_commit.outputs.shared_native == 'true' }}
       SCREENPIPE_PREBUILT_FRONTEND: ${{ needs.localization.outputs.frontend == 'true' && format('{0}/.release-localization/frontend', github.workspace) || '' }}
-      SCREENPIPE_I18N_MODE: cached
-      SCREENPIPE_I18N_SNAPSHOT: ${{ needs.localization.outputs.enabled == 'true' && format('{0}/.release-localization/snapshot.json', github.workspace) || '' }}
+      SCREENPIPE_I18N_MODE: ${{ needs.localization.outputs.mode || 'off' }}
+      SCREENPIPE_I18N_SNAPSHOT: ${{ needs.localization.outputs.mode == 'cached' && format('{0}/.release-localization/snapshot.json', github.workspace) || '' }}
     runs-on: ${{ inputs.force_github_runners && 'ubuntu-24.04' || 'screenpipe-release-linux' }}
     timeout-minutes: 120
     steps:
@@ -2656,7 +2662,10 @@ jobs:
 
       - name: Use enterprise config
         shell: bash
-        run: cp -p apps/screenpipe-app-tauri/src-tauri/tauri.enterprise.conf.json apps/screenpipe-app-tauri/src-tauri/tauri.conf.json
+        working-directory: apps/screenpipe-app-tauri/src-tauri
+        run: |
+          # Use the standard build hook for pinned revisions that require localization in build:production.
+          sed 's/"bun run build:production"/"bun run build"/' tauri.enterprise.conf.json > tauri.conf.json
 
       - name: Build (enterprise, Linux x64)
         working-directory: apps/screenpipe-app-tauri
@@ -2802,8 +2811,8 @@ jobs:
     env:
       SHARED_NATIVE: ${{ needs.check_commit.outputs.shared_native == 'true' }}
       SCREENPIPE_PREBUILT_FRONTEND: ${{ needs.localization.outputs.frontend == 'true' && format('{0}/.release-localization/frontend', github.workspace) || '' }}
-      SCREENPIPE_I18N_MODE: cached
-      SCREENPIPE_I18N_SNAPSHOT: ${{ needs.localization.outputs.enabled == 'true' && format('{0}/.release-localization/snapshot.json', github.workspace) || '' }}
+      SCREENPIPE_I18N_MODE: ${{ needs.localization.outputs.mode || 'off' }}
+      SCREENPIPE_I18N_SNAPSHOT: ${{ needs.localization.outputs.mode == 'cached' && format('{0}/.release-localization/snapshot.json', github.workspace) || '' }}
     name: release-enterprise-macos (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -2933,13 +2942,16 @@ jobs:
         working-directory: apps/screenpipe-app-tauri
         run: bun ./scripts/pre_build.js
 
-      - name: Prepare localized macOS bundle resources
+      - name: Prepare macOS permission resources
         if: needs.check_commit.outputs.shared_native == 'true'
         working-directory: apps/screenpipe-app-tauri
         run: bun scripts/i18n/prepare.mjs
 
       - name: Use enterprise config
-        run: cp -p apps/screenpipe-app-tauri/src-tauri/tauri.enterprise.conf.json apps/screenpipe-app-tauri/src-tauri/tauri.conf.json
+        working-directory: apps/screenpipe-app-tauri/src-tauri
+        run: |
+          # Use the standard build hook for pinned revisions that require localization in build:production.
+          sed 's/"bun run build:production"/"bun run build"/' tauri.enterprise.conf.json > tauri.conf.json
 
       - name: Configure macOS sidecar bundle entries
         shell: bash
