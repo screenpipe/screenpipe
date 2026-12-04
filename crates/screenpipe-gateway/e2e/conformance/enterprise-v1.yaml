@@ -1005,6 +1005,15 @@ components:
         source: { type: [string, "null"] }
         frame_id: { type: [integer, "null"] }
         memory_id: { type: [integer, "null"] }
+        monitor_name:
+          type: [string, "null"]
+          description: Capture display label on hosted frame records, distinct from the device label.
+        focused:
+          type: [boolean, "null"]
+          description: Whether the window was focused at capture time, when known.
+        event_type:
+          type: [string, "null"]
+          description: Input event type on hosted UI records, such as scroll.
 
     Device:
       type: object
