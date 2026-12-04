@@ -35,9 +35,8 @@ mod imp {
     const DEFAULT_API_BASE: &str = "https://screenpipe.com";
     const LOCAL_STATE_INTERVAL: Duration = Duration::from_secs(5);
     const REQUEST_POLL_INTERVAL: Duration = Duration::from_secs(60);
-    // The control plane considers devices offline after five minutes without a
-    // heartbeat. Leave room for request latency and the local state loop.
-    const IDLE_REQUEST_POLL_INTERVAL: Duration = Duration::from_secs(180);
+    // Back off idle polling to 15 minutes to reduce serverless function invocations
+    const IDLE_REQUEST_POLL_INTERVAL: Duration = Duration::from_secs(15 * 60); // 15 minutes
     const CONSENT_RETRY_INTERVAL: Duration = Duration::from_secs(30);
     const REVOCATION_CHECK_INTERVAL: Duration = Duration::from_millis(200);
     const REVOCATION_SYNC_TIMEOUT: Duration = Duration::from_secs(10);
@@ -701,7 +700,7 @@ mod imp {
                 server_enabled: true,
                 request: None,
             });
-            assert_eq!(request_poll_interval(&idle), Duration::from_secs(180));
+            assert_eq!(request_poll_interval(&idle), Duration::from_secs(15 * 60));
 
             let pending = Ok(PollResult {
                 server_enabled: true,

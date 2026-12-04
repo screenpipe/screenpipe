@@ -5,7 +5,7 @@ use std::time::Duration;
 
 /// Healthy diagnostics are summaries, not activity events. Local sampling and
 /// failure checks keep their existing cadence.
-pub const DESKTOP_DIAGNOSTIC_REPORT_INTERVAL: Duration = Duration::from_secs(5 * 60);
+pub const DESKTOP_DIAGNOSTIC_REPORT_INTERVAL: Duration = Duration::from_secs(15 * 60);
 pub const CLI_DIAGNOSTIC_REPORT_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 /// Routine CPU/RAM fleet summaries are hourly. Keep local resource sampling
@@ -88,12 +88,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn desktop_healthy_minute_checks_emit_twelve_snapshots_per_hour() {
+    fn desktop_healthy_minute_checks_emit_four_snapshots_per_hour() {
         let mut schedule = HealthReportSchedule::new(DESKTOP_DIAGNOSTIC_REPORT_INTERVAL);
         let reports: Vec<_> = (0..60)
             .filter(|minute| schedule.should_report(Duration::from_secs(minute * 60), [0, 0]))
             .collect();
-        assert_eq!(reports, (0..60).step_by(5).collect::<Vec<_>>());
+        assert_eq!(reports, (0..60).step_by(15).collect::<Vec<_>>());
     }
 
     #[test]
