@@ -57,6 +57,7 @@ let submitSpy: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.sessionStorage.clear();
   mocks.locale = "en";
   window.history.replaceState({}, "", "/onboarding");
   document.querySelectorAll("form").forEach((form) => form.remove());
@@ -297,5 +298,39 @@ describe("hosted onboarding checkout", () => {
       screen.queryByTestId("onboarding-plan-free"),
     ).not.toBeInTheDocument();
     expect(next).not.toHaveBeenCalled();
+  });
+
+  it("does not emit duplicate client onboarding_card_checkout_completed and deduplicates onboarding_plan_activated across remounts", async () => {
+    window.history.replaceState({}, "", "/onboarding?checkout=complete");
+    mocks.settings.user = {
+      token: "token-1",
+      has_payment_method: true,
+      subscription_plan: "basic",
+    };
+    const next = vi.fn();
+
+    const firstMount = render(<PlanSelectionStep handleNextSlide={next} />);
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+    firstMount.unmount();
+
+    // Simulate remount while onboarding advances for the same resolved user.
+    render(<PlanSelectionStep handleNextSlide={next} />);
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(2));
+
+    expect(mocks.capture).not.toHaveBeenCalledWith(
+      "onboarding_card_checkout_completed",
+      expect.anything(),
+    );
+    expect(mocks.capture).not.toHaveBeenCalledWith(
+      "onboarding_card_checkout_completed",
+    );
+    const activatedCalls = mocks.capture.mock.calls.filter(
+      ([eventName]) => eventName === "onboarding_plan_activated",
+    );
+    expect(activatedCalls).toHaveLength(1);
+    expect(activatedCalls[0][1]).toEqual({
+      plan: "basic",
+      confirmation: "payment_method",
+    });
   });
 });
