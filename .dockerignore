@@ -4,14 +4,13 @@
 #
 # Allow-list build context: the only Docker build in the repo is the
 # gateway image (crates/screenpipe-gateway/Dockerfile), which needs the
-# workspace manifest, crates/, and patched dependencies. Everything heavy
+# workspace manifest + crates/ sources and nothing else. Everything heavy
 # (app targets, node_modules, .git) stays out of the daemon upload.
 
 *
 !Cargo.toml
 !Cargo.lock
 !crates/
-!third-party/
 crates/**/target
 crates/**/node_modules
 # Test fixtures carry credentials (conformance/fixtures/tokens.json) and are

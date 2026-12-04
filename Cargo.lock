@@ -567,7 +567,7 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "rand 0.9.4",
- "reqwest 0.13.4",
+ "reqwest 0.13.3",
  "secrecy",
  "serde",
  "serde_json",
@@ -6638,7 +6638,7 @@ dependencies = [
  "percent-encoding",
  "quick-xml 0.41.0",
  "rand 0.10.1",
- "reqwest 0.13.4",
+ "reqwest 0.13.3",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -7520,21 +7520,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "proxyres"
-version = "1.5.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a00f4d479f47dd74278f11f62243b0c1eb9b72331acebeb75bc82070ba68fc04"
-dependencies = [
- "core-foundation-sys",
- "libc",
- "libloading 0.9.0",
- "log",
- "windows 0.62.2",
- "windows-core 0.62.2",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "pulp"
 version = "0.21.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8024,6 +8009,8 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "reqwest"
 version = "0.12.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -8045,7 +8032,6 @@ dependencies = [
  "native-tls",
  "percent-encoding",
  "pin-project-lite",
- "proxyres",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -8066,7 +8052,9 @@ dependencies = [
 
 [[package]]
 name = "reqwest"
-version = "0.13.4"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62e0021ea2c22aed41653bc7e1419abb2c97e038ff2c33d0e1309e49a97deec0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -8085,7 +8073,6 @@ dependencies = [
  "mime_guess",
  "percent-encoding",
  "pin-project-lite",
- "proxyres",
  "quinn",
  "rustls",
  "rustls-pki-types",
@@ -8727,7 +8714,7 @@ dependencies = [
  "ort-sys",
  "rand 0.9.4",
  "realfft",
- "reqwest 0.13.4",
+ "reqwest 0.13.3",
  "rubato",
  "samplerate",
  "screenpipe-config",
@@ -8840,7 +8827,7 @@ dependencies = [
  "objc2-foundation",
  "once_cell",
  "percent-encoding",
- "reqwest 0.13.4",
+ "reqwest 0.13.3",
  "russh",
  "russh-sftp",
  "rustls-native-certs",
@@ -8896,7 +8883,7 @@ dependencies = [
  "once_cell",
  "rand 0.9.4",
  "regex",
- "reqwest 0.13.4",
+ "reqwest 0.13.3",
  "screenpipe-cpu-features",
  "screenpipe-events",
  "screenpipe-fs",
@@ -9004,7 +8991,7 @@ dependencies = [
  "once_cell",
  "port_check",
  "regex",
- "reqwest 0.13.4",
+ "reqwest 0.13.3",
  "rpassword",
  "rusqlite",
  "screenpipe-a11y",
@@ -9092,7 +9079,7 @@ dependencies = [
  "futures",
  "http-body-util",
  "object_store",
- "reqwest 0.13.4",
+ "reqwest 0.13.3",
  "screenpipe-config",
  "screenpipe-db",
  "screenpipe-sync",
@@ -9155,7 +9142,7 @@ dependencies = [
  "ort",
  "rand 0.9.4",
  "regex",
- "reqwest 0.13.4",
+ "reqwest 0.13.3",
  "screenpipe-db",
  "screenpipe-fs",
  "screenpipe-resource",
@@ -9218,7 +9205,7 @@ dependencies = [
  "memory-stats",
  "once_cell",
  "pipewire",
- "reqwest 0.13.4",
+ "reqwest 0.13.3",
  "rusty-tesseract",
  "sck-rs",
  "screenpipe-a11y",
@@ -9271,7 +9258,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "regex",
- "reqwest 0.13.4",
+ "reqwest 0.13.3",
  "screenpipe-core",
  "serde",
  "serde_json",
@@ -9318,7 +9305,7 @@ dependencies = [
  "chacha20poly1305",
  "hex",
  "rand 0.9.4",
- "reqwest 0.13.4",
+ "reqwest 0.13.3",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -11050,7 +11037,7 @@ dependencies = [
  "p384 0.13.1",
  "pem",
  "regex",
- "reqwest 0.13.4",
+ "reqwest 0.13.3",
  "rsa",
  "rustls",
  "serde",
