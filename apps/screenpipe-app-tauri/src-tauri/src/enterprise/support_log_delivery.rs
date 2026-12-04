@@ -91,26 +91,24 @@ pub(super) async fn deliver(
 
     // The authenticated endpoint owns the storage identity and the receipt.
     // Repeating this PUT can finish either step after a lost response.
-    let response = super::send_with_enterprise_transport_fallback(
-        http,
-        http.put(url)
-            .header("X-License-Key", &cfg.license_key)
-            .header("X-Device-Id", &cfg.device_id)
-            .header("X-Log-Requested-At", requested_at)
-            .header("X-Platform", &pending.os)
-            .header(
-                "X-OS-Version",
-                pending
-                    .os_version
-                    .replace(|c: char| !c.is_ascii_graphic() && c != ' ', ""),
-            )
-            .header("X-App-Version", &pending.app_version)
-            .header("Content-Type", "text/plain")
-            .body(pending.body),
-        None,
-        "deliver support log bundle",
-    )
-    .await?;
+    let response = http
+        .put(url)
+        .header("X-License-Key", &cfg.license_key)
+        .header("X-Device-Id", &cfg.device_id)
+        .header("X-Log-Requested-At", requested_at)
+        .header("X-Platform", &pending.os)
+        .header(
+            "X-OS-Version",
+            pending
+                .os_version
+                .replace(|c: char| !c.is_ascii_graphic() && c != ' ', ""),
+        )
+        .header("X-App-Version", &pending.app_version)
+        .header("Content-Type", "text/plain")
+        .body(pending.body)
+        .send()
+        .await
+        .map_err(|error| format!("deliver support log bundle: {}", error.without_url()))?;
     if !response.status().is_success() {
         return Err(format!(
             "support log delivery returned HTTP {}",
