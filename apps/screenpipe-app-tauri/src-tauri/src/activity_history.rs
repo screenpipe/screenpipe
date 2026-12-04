@@ -279,6 +279,43 @@ fn degraded_generation_event_properties(
     properties
 }
 
+pub const USER_FACING_AGENT_BUSY_ERROR: &str =
+    "The AI agent is currently busy processing another request. Please try again in a moment.";
+
+pub(crate) fn is_agent_busy_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("already processing") || lower.contains("activity_agent_busy:")
+}
+
+pub(crate) fn is_generation_skipped(source: &str, error_message: &str) -> bool {
+    error_message.starts_with("activity_no_data:")
+        || (source == "automatic" && is_agent_busy_error(error_message))
+}
+
+pub(crate) fn generation_error_event_name(source: &str, error_message: &str) -> &'static str {
+    if is_generation_skipped(source, error_message) {
+        "activity_generation_run_skipped"
+    } else {
+        "activity_generation_run_failed"
+    }
+}
+
+pub(crate) fn generation_error_outcome(source: &str, error_message: &str) -> &'static str {
+    if is_generation_skipped(source, error_message) {
+        "skipped"
+    } else {
+        "failed"
+    }
+}
+
+pub(crate) fn user_facing_generation_error(source: &str, error_message: &str) -> String {
+    if source == "manual" && is_agent_busy_error(error_message) {
+        USER_FACING_AGENT_BUSY_ERROR.to_string()
+    } else {
+        error_message.to_string()
+    }
+}
+
 fn repair_run_failure(error: &str) -> String {
     format!("activity_quality_failed:repair_run_failed:{error}")
 }
@@ -1212,11 +1249,19 @@ async fn run_background_pi_with_config_after_start(
         }
     };
 
-    if let Err(error) =
-        pi::pi_prompt_inner(app, state.inner(), &session_id, prompt, None, None).await
-    {
-        stop_background_pi(state.inner(), &session_id).await;
-        return Err(agent_failure(is_agent, error));
+    let mut prompt_attempts = 0usize;
+    loop {
+        match pi::pi_prompt_inner(app, state.inner(), &session_id, prompt.clone(), None, None).await {
+            Ok(_) => break,
+            Err(error) if is_agent_busy_error(&error) && prompt_attempts < 3 => {
+                prompt_attempts += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(300 * prompt_attempts as u64)).await;
+            }
+            Err(error) => {
+                stop_background_pi(state.inner(), &session_id).await;
+                return Err(agent_failure(is_agent, error));
+            }
+        }
     }
 
     let wait_for_result = async {
@@ -1234,15 +1279,26 @@ async fn run_background_pi_with_config_after_start(
                 ActivityRunEvent::Complete(text) => return Ok(text),
                 ActivityRunEvent::RetryEmptyCompletion => {
                     empty_completion_retries += 1;
-                    pi::pi_prompt_inner(
-                        app,
-                        state.inner(),
-                        &session_id,
-                        EMPTY_COMPLETION_PROMPT.to_string(),
-                        None,
-                        None,
-                    )
-                    .await?;
+                    let mut retry_attempts = 0usize;
+                    loop {
+                        match pi::pi_prompt_inner(
+                            app,
+                            state.inner(),
+                            &session_id,
+                            EMPTY_COMPLETION_PROMPT.to_string(),
+                            None,
+                            None,
+                        )
+                        .await
+                        {
+                            Ok(_) => break,
+                            Err(error) if is_agent_busy_error(&error) && retry_attempts < 3 => {
+                                retry_attempts += 1;
+                                tokio::time::sleep(std::time::Duration::from_millis(300 * retry_attempts as u64)).await;
+                            }
+                            Err(error) => return Err(agent_failure(is_agent, error)),
+                        }
+                    }
                 }
                 ActivityRunEvent::Fail(error) => {
                     return Err(agent_failure(is_agent, error))
@@ -1486,9 +1542,11 @@ async fn generate(
                 }
             }
             if let Some(error_message) = degraded_error {
-                if let Some(context) = allowance_context.as_deref() {
-                    if let Err(error) = pause_after_quota_error(app, &error_message, context) {
-                        warn!(%error, "could not persist activity allowance pause after partial recovery");
+                if !is_agent_busy_error(&error_message) {
+                    if let Some(context) = allowance_context.as_deref() {
+                        if let Err(error) = pause_after_quota_error(app, &error_message, context) {
+                            warn!(%error, "could not persist activity allowance pause after partial recovery");
+                        }
                     }
                 }
                 track_generation_event(
@@ -1534,28 +1592,27 @@ async fn generate(
             Ok(history)
         }
         Err(error_message) => {
-            if let Some(context) = allowance_context.as_deref() {
-                if let Err(error) = pause_after_quota_error(app, &error_message, context) {
-                    warn!(%error, "could not persist activity allowance pause");
+            let is_busy = is_agent_busy_error(&error_message);
+            if !is_busy {
+                if let Some(context) = allowance_context.as_deref() {
+                    if let Err(error) = pause_after_quota_error(app, &error_message, context) {
+                        warn!(%error, "could not persist activity allowance pause");
+                    }
                 }
             }
-            let skipped = error_message.starts_with("activity_no_data:");
+            let skipped = is_generation_skipped(source, &error_message);
             let mut properties =
                 generation_event_properties(&run_id, source, start, end, started_at.elapsed());
             if let Some(object) = properties.as_object_mut() {
                 object.insert(
                     "outcome".into(),
-                    json!(if skipped { "skipped" } else { "failed" }),
+                    json!(generation_error_outcome(source, &error_message)),
                 );
                 object.insert("error_message".into(), json!(error_message));
             }
             track_generation_event(
                 app,
-                if skipped {
-                    "activity_generation_run_skipped"
-                } else {
-                    "activity_generation_run_failed"
-                },
+                generation_error_event_name(source, &error_message),
                 properties,
             );
 
@@ -1575,7 +1632,7 @@ async fn generate(
                     error_message,
                 );
             }
-            Err(error_message)
+            Err(user_facing_generation_error(source, &error_message))
         }
     }
 }
@@ -1690,6 +1747,12 @@ async fn generate_inner(
                         coverage_complete: false,
                         degraded_error: Some(error_message),
                     }
+                } else if is_agent_busy_error(&error) {
+                    warn!(
+                        %error,
+                        "activity history: repair run encountered busy agent; preserving stored history and coverage"
+                    );
+                    return Err(format!("activity_agent_busy:{error}"));
                 } else {
                     warn!(
                         %error,
@@ -2046,7 +2109,11 @@ pub fn start(app: AppHandle) {
                 )
                 .await
                 {
-                    warn!(%error, "activity history: scheduled generation failed");
+                    if error.starts_with("activity_no_data:") || is_agent_busy_error(&error) {
+                        info!(%error, "activity history: scheduled generation skipped");
+                    } else {
+                        warn!(%error, "activity history: scheduled generation failed");
+                    }
                 }
             }
             let _ = set_next_run(
@@ -2889,5 +2956,63 @@ mod tests {
         assert_eq!(properties["coverage_complete"], false);
         assert_eq!(properties["partial_activity_count"], 2);
         assert_eq!(properties["activity_count"], 5);
+    }
+
+    #[test]
+    fn automatic_generation_busy_agent_is_skipped_not_failed() {
+        let busy_errors = [
+            "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
+            "activity_quality_failed:repair_run_failed:Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
+            "activity_agent_busy:turn_in_progress",
+        ];
+
+        for error in busy_errors {
+            assert!(
+                is_agent_busy_error(error),
+                "error should be identified as agent busy: {error}"
+            );
+            assert_eq!(
+                generation_error_event_name("automatic", error),
+                "activity_generation_run_skipped",
+                "automatic generation should emit skipped event when agent is busy: {error}"
+            );
+            assert_eq!(
+                generation_error_outcome("automatic", error),
+                "skipped",
+                "automatic generation outcome should be skipped when agent is busy: {error}"
+            );
+        }
+
+        let non_busy = "rate_limit_exceeded";
+        assert!(!is_agent_busy_error(non_busy));
+        assert_eq!(
+            generation_error_event_name("automatic", non_busy),
+            "activity_generation_run_failed"
+        );
+        assert_eq!(generation_error_outcome("automatic", non_busy), "failed");
+    }
+
+    #[test]
+    fn manual_generation_busy_agent_returns_user_friendly_error() {
+        let raw_busy = "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.";
+        assert_eq!(
+            generation_error_event_name("manual", raw_busy),
+            "activity_generation_run_failed",
+            "manual generation failure should remain an error event for telemetry"
+        );
+        assert_eq!(
+            generation_error_outcome("manual", raw_busy),
+            "failed"
+        );
+        let user_message = user_facing_generation_error("manual", raw_busy);
+        assert_eq!(user_message, USER_FACING_AGENT_BUSY_ERROR);
+        assert!(!user_message.contains("streamingBehavior"));
+
+        // Non-busy errors pass through unchanged
+        let generic_error = "API key invalid";
+        assert_eq!(
+            user_facing_generation_error("manual", generic_error),
+            generic_error
+        );
     }
 }
