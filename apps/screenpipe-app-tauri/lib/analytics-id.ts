@@ -38,6 +38,8 @@ export function cacheAnalyticsId(id: string | undefined | null): void {
 	}
 }
 
+import type { PostHogConfig } from "posthog-js";
+
 // Same pattern for the analytics opt-out preference: cache it in localStorage
 // so providers.tsx can read it SYNCHRONOUSLY on boot and sync PostHog
 // opt-in/out right after init — before the async settings IPC resolves.
@@ -61,4 +63,36 @@ export function cacheAnalyticsEnabled(enabled: boolean): void {
 	} catch {
 		// Best-effort — must never break app boot.
 	}
+}
+
+/**
+ * Baseline PostHog configuration for the desktop app webview.
+ *
+ * Screenpipe displays personal recorded screen and audio context
+ * (chat titles, window names, OCR text, transcribed conversations).
+ * Disable DOM autocapture and session recording so only explicitly
+ * instrumented product events are emitted to analytics.
+ */
+export function getPostHogDesktopConfig(cachedAnalyticsId?: string): Partial<PostHogConfig> {
+	return {
+		api_host: "https://us.i.posthog.com",
+		person_profiles: "identified_only",
+		capture_pageview: false,
+		capture_pageleave: false,
+		autocapture: false,
+		rageclick: false,
+		capture_dead_clicks: false,
+		capture_exceptions: false,
+		capture_heatmaps: false,
+		enable_heatmaps: false,
+		capture_performance: false,
+		disable_session_recording: true,
+		enable_recording_console_log: false,
+		mask_all_text: true,
+		mask_all_element_attributes: true,
+		disable_external_dependency_loading: true,
+		...(cachedAnalyticsId
+			? { bootstrap: { distinctID: cachedAnalyticsId, isIdentifiedID: false } }
+			: {}),
+	};
 }
