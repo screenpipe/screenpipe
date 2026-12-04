@@ -135,10 +135,14 @@ pub async fn fetch_remote_device_config_for_device(
             req = req.header("X-Screenpipe-Device-Label", trimmed);
         }
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|error| format!("network: {}", error.without_url()))?;
+    let resp = crate::outbound_http::send_no_redirect(
+        &client,
+        req,
+        "fetch account device configuration",
+        std::time::Duration::from_secs(15),
+    )
+    .await
+    .map_err(|e| format!("network: {e}"))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("status {status}"));
