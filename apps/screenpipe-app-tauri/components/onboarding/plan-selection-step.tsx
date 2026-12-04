@@ -24,6 +24,20 @@ const HOSTED_CHECKOUT_URL = screenpipeWebUrl(
 );
 const CHECKOUT_POLL_INTERVAL_MS = 3_000;
 const CHECKOUT_MAX_POLL_ATTEMPTS = 10;
+const PLAN_ACTIVATED_CAPTURED_KEY = "screenpipe_onboarding_plan_activated";
+
+function markPlanActivatedCaptured(accountKey: string): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    if (window.sessionStorage.getItem(PLAN_ACTIVATED_CAPTURED_KEY) === accountKey) {
+      return false;
+    }
+    window.sessionStorage.setItem(PLAN_ACTIVATED_CAPTURED_KEY, accountKey);
+    return true;
+  } catch {
+    return true;
+  }
+}
 
 function checkoutStatus() {
   if (typeof window === "undefined") return null;
@@ -183,14 +197,19 @@ export default function PlanSelectionStep({
       return;
     }
     advancedRef.current = true;
-    posthog.capture("onboarding_card_checkout_completed");
-    posthog.capture("onboarding_plan_activated", {
-      plan: user?.subscription_plan || "unknown",
-      confirmation:
-        user?.has_payment_method === true
-          ? "payment_method"
-          : "existing_entitlement",
-    });
+    // Server-side stripe-webhook is authoritative for `onboarding_card_checkout_completed`;
+    // emitting the same event name from the desktop webview double-counted anonymous vs
+    // Clerk distinct_ids and fired on existing-entitlement accounts or remount loops.
+    const accountKey = user?.id || user?.token || "anon";
+    if (markPlanActivatedCaptured(accountKey)) {
+      posthog.capture("onboarding_plan_activated", {
+        plan: user?.subscription_plan || "unknown",
+        confirmation:
+          user?.has_payment_method === true
+            ? "payment_method"
+            : "existing_entitlement",
+      });
+    }
     void handleNextSlide();
   }, [
     checkoutResolved,
@@ -199,7 +218,9 @@ export default function PlanSelectionStep({
     returnStatus,
     user?.entitlement_source,
     user?.has_payment_method,
+    user?.id,
     user?.subscription_plan,
+    user?.token,
   ]);
 
   const retryConfirmation = useCallback(() => {
