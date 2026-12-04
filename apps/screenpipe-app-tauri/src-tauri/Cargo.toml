@@ -148,6 +148,7 @@ async-trait = "0.1"
 
 # Cloud sync utilities
 hostname = "0.4"
+redb = { version = "=4.1.0", optional = true }
 
 # Screenpipe core (for sync)
 screenpipe-core = { path = "../../../crates/screenpipe-core", features = ["cloud-sync", "secrets", "acp"] }
@@ -318,7 +319,15 @@ official-build = []
 
 # The standard app includes managed capabilities; account/config selects them
 # at runtime. Keep the legacy package feature for existing MDM installations.
-enterprise-support = ["dep:thiserror", "dep:screenpipe-sync", "dep:aws-lc-rs", "dep:rsa", "dep:zeroize", "screenpipe-core/enterprise-build"]
+enterprise-support = [
+  "dep:thiserror",
+  "dep:screenpipe-sync",
+  "dep:aws-lc-rs",
+  "dep:rsa",
+  "dep:zeroize",
+  "dep:redb",
+  "screenpipe-core/enterprise-build",
+]
 enterprise-build = [
     "enterprise-support",
     "screenpipe-config/enterprise-build",
