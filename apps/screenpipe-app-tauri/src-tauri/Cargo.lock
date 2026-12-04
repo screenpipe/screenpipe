@@ -11411,7 +11411,7 @@ dependencies = [
 
 [[package]]
 name = "screenpipe-app"
-version = "2.7.204"
+version = "2.7.205"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
