@@ -27,6 +27,12 @@ pub struct FrameRow {
     pub app_name: Option<String>,
     pub window_name: Option<String>,
     pub browser_url: Option<String>,
+    /// Capture display label, distinct from the uploading machine label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_name: Option<String>,
+    /// Capture-time window focus, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<bool>,
     /// Merged accessibility + OCR text (from `frames.full_text`). Already
     /// PII-sanitized on the device if PII removal is enabled.
     pub text: Option<String>,
@@ -581,6 +587,8 @@ mod tests {
 
     fn frame(id: i64, text: &str) -> FrameRow {
         FrameRow {
+            monitor_name: None,
+            focused: None,
             accessibility_tree: None,
             frame_id: id,
             timestamp: "2026-07-22T10:00:00Z".to_string(),
@@ -589,6 +597,32 @@ mod tests {
             browser_url: None,
             text: Some(text.to_string()),
         }
+    }
+
+    #[test]
+    fn frame_display_and_false_focus_round_trip() {
+        let legacy = frame(1, "legacy");
+        let mut current = frame(2, "current");
+        current.monitor_name = Some("monitor_2".into());
+        current.focused = Some(false);
+        let body = build_jsonl(
+            "dev-a",
+            "Synthetic PC",
+            &[legacy, current],
+            &[],
+            &[],
+            &[],
+            &[],
+        );
+        let parsed = parse_jsonl(&body);
+        assert_eq!(parsed.skipped_lines, 0);
+        let old = serde_json::to_value(&parsed.records[0]).unwrap();
+        let new = serde_json::to_value(&parsed.records[1]).unwrap();
+        assert!(old.get("monitor_name").is_none());
+        assert!(old.get("focused").is_none());
+        assert_eq!(new["device_label"], "Synthetic PC");
+        assert_eq!(new["monitor_name"], "monitor_2");
+        assert_eq!(new["focused"], false);
     }
 
     #[test]

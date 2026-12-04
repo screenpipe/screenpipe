@@ -4167,6 +4167,8 @@ pub(crate) mod tests {
 
     fn frame(id: i64, ts: &str, app: &str, text: &str) -> FrameRow {
         FrameRow {
+            monitor_name: None,
+            focused: None,
             accessibility_tree: None,
             frame_id: id,
             timestamp: ts.to_string(),
@@ -6367,6 +6369,8 @@ pub(crate) mod tests {
                         "read frame AX payloads: frame storage: read revision changed; retry the complete query".into()));
                 }
                 Ok(vec![FrameRow {
+                    monitor_name: None,
+                    focused: None,
                     frame_id: 1,
                     timestamp: "2026-08-04T00:01:00Z".into(),
                     app_name: None,

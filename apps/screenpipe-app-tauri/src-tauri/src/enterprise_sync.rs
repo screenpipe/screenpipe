@@ -135,6 +135,8 @@ mod imp {
         app_name: String,
         window_name: String,
         browser_url: Option<String>,
+        device_name: Option<String>,
+        focused: Option<bool>,
     }
 
     #[derive(Debug, Deserialize)]
@@ -808,6 +810,8 @@ mod imp {
             for item in body.data {
                 if let LocalSearchItem::OCR(o) = item {
                     out.push(FrameRow {
+                        monitor_name: o.device_name.filter(|s| !s.trim().is_empty()),
+                        focused: o.focused,
                         accessibility_tree: None,
                         frame_id: o.frame_id,
                         timestamp: o.timestamp.to_rfc3339(),
@@ -1015,9 +1019,8 @@ mod imp {
             // `ui_events` table — clicks, keystrokes, focus changes,
             // clipboard. (The DB enum is `Input`, not `UI` — `UiContent`
             // is a separate deprecated content type for AX text snapshots.)
-            // Only sync events that have an element_name (real AX-resolved
-            // targets) — keystroke noise without element context isn't
-            // useful for SOP synthesis and bloats the corpus.
+            // Keep scrolls even without an AX element or text; other events
+            // still require element or text context.
             let mut url = format!(
                 "{}/search?content_type=input&limit={}&offset={}&order=ascending&input_context_only=true",
                 self.api_url_base, limit, boundary_offset
@@ -1040,8 +1043,8 @@ mod imp {
             let mut out = Vec::with_capacity(body.data.len());
             for item in body.data {
                 if let LocalSearchItem::Input(i) = item {
-                    // Skip events without element context — they're noise.
-                    if i.element_name.as_deref().unwrap_or("").is_empty()
+                    if i.event_type != "scroll"
+                        && i.element_name.as_deref().unwrap_or("").is_empty()
                         && i.text_content.as_deref().unwrap_or("").is_empty()
                     {
                         continue;
@@ -3551,6 +3554,8 @@ mod imp {
                 }
                 let export = StorageExport::begin_storage(db.clone()).await.unwrap();
                 let mut frames = vec![FrameRow {
+                    monitor_name: None,
+                    focused: None,
                     frame_id: 1,
                     timestamp: "2026-10-16".into(),
                     text: Some("safe".into()),
@@ -4277,6 +4282,8 @@ mod imp {
                     let rows = payloads
                         .into_iter()
                         .map(|(id, payload)| FrameRow {
+                            monitor_name: None,
+                            focused: None,
                             accessibility_tree: None,
                             frame_id: id,
                             timestamp: "2026-10-09T00:00:00Z".into(),

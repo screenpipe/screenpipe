@@ -133,8 +133,8 @@ pub(crate) struct SearchQuery {
     /// consumers use ascending order so a bounded page cannot skip backlog.
     #[serde(default)]
     order: Order,
-    /// For input-event searches, exclude rows without resolved element or text
-    /// context before pagination is applied.
+    /// For input-event searches, keep scrolls and events with resolved element
+    /// or text context before pagination is applied.
     #[serde(default)]
     input_context_only: bool,
     #[serde(

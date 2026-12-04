@@ -1014,6 +1014,8 @@ mod tests {
             device,
             label,
             &[FrameRow {
+                monitor_name: None,
+                focused: None,
                 accessibility_tree: None,
                 frame_id: 1,
                 timestamp: "2026-07-22T10:00:00Z".to_string(),
@@ -1169,6 +1171,8 @@ mod tests {
         let tree = serde_json::json!([{"role":"Button","text":"","depth":1,
             "properties":{"automation_id":"search","unknown":{"x":true}}}]);
         let mut frame = FrameRow {
+            monitor_name: None,
+            focused: None,
             frame_id: 1,
             timestamp: "2026-10-15T00:00:00Z".into(),
             app_name: None,
@@ -1453,6 +1457,8 @@ mod tests {
             "dev-a",
             "alice-mbp",
             &[FrameRow {
+                monitor_name: None,
+                focused: None,
                 accessibility_tree: None,
                 frame_id: 7,
                 timestamp: "2026-07-22T10:00:00Z".to_string(),
@@ -1521,6 +1527,8 @@ mod tests {
             "dev-a",
             "alice-mbp",
             &[FrameRow {
+                monitor_name: None,
+                focused: None,
                 accessibility_tree: None,
                 frame_id: 1,
                 timestamp: "2026-07-22T10:00:00Z".to_string(),
@@ -1574,6 +1582,8 @@ mod tests {
                 "dev-a",
                 "alice-mbp",
                 &[FrameRow {
+                    monitor_name: None,
+                    focused: None,
                     accessibility_tree: None,
                     frame_id: 2,
                     timestamp: "2026-07-22T10:01:00Z".to_string(),
@@ -1684,6 +1694,8 @@ mod tests {
             "dev-a",
             "alice-mbp",
             &[FrameRow {
+                monitor_name: None,
+                focused: None,
                 accessibility_tree: None,
                 frame_id: 7,
                 timestamp: "2026-07-22T10:00:00Z".to_string(),
