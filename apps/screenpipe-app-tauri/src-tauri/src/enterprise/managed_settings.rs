@@ -526,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn update_policy_persists_without_a_webview_and_preserves_manual_mdm_and_employee_choice() {
+    fn update_policy_persists_without_a_webview_and_treats_mdm_as_manual_and_preserves_employee_choice() {
         let root = tempfile::tempdir().unwrap();
         let app = tauri::test::mock_builder()
             .plugin(tauri_plugin_store::Builder::default().build())
@@ -572,7 +572,7 @@ mod tests {
             )
             .unwrap();
             let saved = store.get("settings").unwrap();
-            assert_eq!(saved["enterpriseAppUpdatePolicy"]["mode"], mode);
+            assert_eq!(saved["enterpriseAppUpdatePolicy"]["mode"], "manual");
             assert_eq!(saved["autoUpdate"], false);
         }
         persist_update_policy_store(
@@ -583,12 +583,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store.get("settings").unwrap()["autoUpdate"], false);
-        // Removing the policy matches the frontend's conservative defaults.
-        persist_update_policy_store(store.as_ref(), &Value::Null, root.path(), save).unwrap();
-        assert_eq!(
-            store.get("settings").unwrap()["enterpriseAppUpdatePolicy"],
-            json!({"mode":"screenpipe","default_auto_update":false,"allow_employee_override":true,"channel":"enterprise"})
-        );
+        // Read back the persisted store as a fresh process would. A historical
+        // automatic preference cannot make Auto-detect or an unset policy opt in.
+        for raw in [json!({"mode":"auto_detect"}), Value::Null] {
+            persist_update_policy_store(store.as_ref(), &raw, root.path(), save).unwrap();
+            let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                saved["settings"]["enterpriseAppUpdatePolicy"],
+                json!({"mode":"manual","default_auto_update":false,"allow_employee_override":true,"channel":"enterprise"})
+            );
+        }
     }
 
     #[tokio::test]
@@ -673,7 +677,7 @@ mod tests {
         let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             saved["settings"]["enterpriseAppUpdatePolicy"]["mode"],
-            "mdm"
+            "manual"
         );
         assert_eq!(saved["settings"]["aiPresets"], json!([]));
         assert_eq!(

@@ -7,7 +7,7 @@
 
 import appUpdatePolicyContract from "./app-update-policy-contract.json";
 
-export type EnterpriseAppUpdateMode = "auto_detect" | "screenpipe" | "mdm" | "manual";
+export type EnterpriseAppUpdateMode = "screenpipe" | "manual";
 
 export interface EnterpriseAppUpdatePolicy {
   mode: EnterpriseAppUpdateMode;
@@ -23,10 +23,7 @@ export interface EnterpriseInstallMetadata {
   detected_by: string[];
 }
 
-// New orgs default to consumer-like behavior: silent background download +
-// banner-driven restart. Existing orgs are pinned to "manual" via the
-// `default_existing_enterprise_orgs_to_manual_updates` migration so they
-// don't suddenly start self-updating when this gate ships.
+// Only an explicit Screenpipe policy authorizes the updater. Legacy MDM, Auto-detect and unset modes resolve to Manual.
 export const DEFAULT_ENTERPRISE_APP_UPDATE_POLICY =
   appUpdatePolicyContract.default as EnterpriseAppUpdatePolicy;
 
@@ -60,12 +57,7 @@ export function describeEnterpriseUpdateMode(policy: EnterpriseAppUpdatePolicy):
   switch (policy.mode) {
     case "screenpipe":
       return "screenpipe automatic updates";
-    case "mdm":
-      return "managed by Intune/MDM";
     case "manual":
       return "manual updates only";
-    case "auto_detect":
-    default:
-      return "auto-detect update manager";
   }
 }

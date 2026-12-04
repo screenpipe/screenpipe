@@ -31,8 +31,18 @@ automatic updates.
 Existing managed installations keep their legacy bundle identifiers,
 deployment packages, and updater URL. The stable manifest advertises the same
 release to the legacy updater once signed Enterprise-compatible artifacts exist.
-Workspace update policy still applies. Check sign-in, enrollment, local history,
-platform permissions, updater policy, and a fresh successful upload in Workspace
+Workspace update policy applies to both installer identities and to ordinary
+and persistent installs. Only **Screenpipe automatic** enables the app updater.
+Existing **Manual only** choices stay in effect. Legacy MDM, Auto-detect,
+missing, and unrecognized values are read as **Manual only**
+without a database migration. For hidden devices that should self-update, set
+**Automatic install default** on. The employee override applies to visible
+devices. Select direct or MDM distribution independently of update policy. When
+an existing workspace stays in Manual mode, deliver new versions through
+its established deployment method.
+
+Check sign-in, enrollment, local history, platform permissions, updater policy,
+and a fresh successful upload in Workspace
 → Devices on a test device before rolling out to a fleet. Enterprise-only
 recovery inputs still apply to historical revisions.
 

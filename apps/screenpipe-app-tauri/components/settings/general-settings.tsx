@@ -381,8 +381,12 @@ export default function GeneralSettings() {
                 </div>
                 <Switch
                   id="enterprise-auto-update-toggle"
-                  checked={settings?.autoUpdate ?? enterpriseAppUpdatePolicy.default_auto_update}
-                  disabled={!enterpriseAppUpdatePolicy.allow_employee_override}
+                  checked={enterpriseAppUpdatePolicy.mode === "screenpipe" &&
+                    (enterpriseAppUpdatePolicy.allow_employee_override
+                      ? (settings?.autoUpdate ?? enterpriseAppUpdatePolicy.default_auto_update)
+                      : enterpriseAppUpdatePolicy.default_auto_update)}
+                  disabled={enterpriseAppUpdatePolicy.mode !== "screenpipe" ||
+                    !enterpriseAppUpdatePolicy.allow_employee_override}
                   onCheckedChange={(checked) =>
                     handleSettingsChange({ autoUpdate: checked })
                   }

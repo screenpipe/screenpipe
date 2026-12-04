@@ -162,7 +162,16 @@ pub fn staged_version() -> Option<String> {
 /// both `force_app_relaunch` and `RunEvent::Exit`. Runs synchronously on
 /// the exit path; a failure only means the app comes back on the current
 /// version and the checker re-stages later.
-pub fn install_staged_if_any<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
+pub fn install_staged_if_any(app: &tauri::AppHandle) -> bool {
+    if !crate::updates::staged_app_update_allowed(app) {
+        if let Some(version) = staged_version() {
+            crate::update_diagnostics::record(
+                "staged_install_deferred",
+                &format!("target={version} cause=workspace_update_policy"),
+            );
+        }
+        return false;
+    }
     if crate::manual_handoff::pending() && !crate::updates::update_restart_started() {
         crate::update_diagnostics::record("manual_handoff_skipped_staged_install", "outcome=selected_build_preserved");
         return false;

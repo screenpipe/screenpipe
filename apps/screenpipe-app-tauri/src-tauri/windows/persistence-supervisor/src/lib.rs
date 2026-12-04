@@ -155,14 +155,6 @@ pub fn update_recovery_action(service_running: bool) -> UpdateRecoveryAction {
     }
 }
 
-pub fn persistent_update_policy_allows(mode: Option<&str>, managed: bool) -> bool {
-    match mode {
-        Some("manual") | Some("mdm") => false,
-        Some("auto_detect") => !managed,
-        _ => true,
-    }
-}
-
 pub fn transition(state: PersistenceState, event: LifecycleEvent) -> PersistenceState {
     match event {
         LifecycleEvent::InstallSucceeded => PersistenceState::Installed,
@@ -349,16 +341,6 @@ mod tests {
             update_recovery_action(true),
             UpdateRecoveryAction::KeepInstalledService
         );
-    }
-
-    #[test]
-    fn privileged_update_gate_preserves_enterprise_update_policy() {
-        assert!(persistent_update_policy_allows(Some("screenpipe"), true));
-        assert!(persistent_update_policy_allows(Some("auto_detect"), false));
-        assert!(!persistent_update_policy_allows(Some("auto_detect"), true));
-        assert!(!persistent_update_policy_allows(Some("manual"), false));
-        assert!(!persistent_update_policy_allows(Some("mdm"), false));
-        assert!(persistent_update_policy_allows(None, false));
     }
 
     #[test]

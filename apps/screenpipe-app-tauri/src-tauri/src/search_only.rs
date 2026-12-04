@@ -391,7 +391,9 @@ pub fn request_enter(app: AppHandle) {
                     ),
                 );
                 #[cfg(target_os = "macos")]
-                if crate::staged_update::staged_version().is_some() {
+                if crate::staged_update::staged_version().is_some()
+                    && crate::updates::staged_app_update_allowed(&app)
+                {
                     if let Err(error) = crate::updates::restart_for_update(app.clone(), None).await
                     {
                         diagnostic(

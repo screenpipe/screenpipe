@@ -432,17 +432,8 @@ if ($config.ingest_url) {
 }
 $policy = Invoke-RestMethod -Method Get -Uri $policyUrl -Headers $headers -TimeoutSec 15
 $mode = $policy.appUpdatePolicy.mode
-if (-not $mode) { $mode = $policy.lockedSettings.app_update_policy.mode }
-$mode = ([string]$mode).ToLowerInvariant()
-$managed = $false
-$configuredManager = ([string]$config.update_manager).ToLowerInvariant()
-if (-not $configuredManager -and $userConfig) { $configuredManager = ([string]$userConfig.update_manager).ToLowerInvariant() }
-if ($configuredManager -in @('mdm', 'intune', 'jamf', 'workspace_one')) { $managed = $true }
-$registry = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\screenpipe' -ErrorAction SilentlyContinue
-if (([string]$registry.UpdateManager).ToLowerInvariant() -in @('mdm', 'intune', 'jamf', 'workspace_one')) { $managed = $true }
-if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\IntuneManagementExtension') { $managed = $true }
-if (Test-Path -LiteralPath 'C:\Program Files (x86)\Microsoft Intune Management Extension\Microsoft.Management.Services.IntuneWindowsAgent.exe') { $managed = $true }
-if ($mode -eq 'manual' -or $mode -eq 'mdm' -or ($mode -eq 'auto_detect' -and $managed)) { exit 24 }
+if ($null -eq $policy.appUpdatePolicy) { $mode = $policy.lockedSettings.app_update_policy.mode }
+if ($mode -isnot [string] -or $mode -cne 'screenpipe') { exit 24 }
 $current = (Get-Item -LiteralPath $env:SCREENPIPE_PERSISTENCE_APP).VersionInfo.ProductVersion
 if (-not $current) { exit 21 }
 $current = ([string]$current).Split('+')[0]

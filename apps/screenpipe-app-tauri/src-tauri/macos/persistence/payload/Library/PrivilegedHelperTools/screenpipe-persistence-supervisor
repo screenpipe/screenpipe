@@ -235,30 +235,13 @@ update_policy_allows_screenpipe() {
   config="$(policy_config "$uid")"
   "$CURL" --config "$headers" --silent --show-error --fail --max-time 15 \
     --output "$response" "$(policy_url "$config")" || return 1
-  mode="$(/usr/bin/plutil -extract appUpdatePolicy.mode raw -o - "$response" 2>/dev/null || true)"
-  if [ -z "$mode" ]; then
-    mode="$(/usr/bin/plutil -extract lockedSettings.app_update_policy.mode raw -o - "$response" 2>/dev/null || true)"
-  fi
-  mode="$(/usr/bin/printf '%s' "$mode" | /usr/bin/tr '[:upper:]' '[:lower:]')"
-  case "$mode" in
-    manual|mdm) return 1 ;;
-    auto_detect)
-      update_manager=""
-      if [ -n "$config" ]; then
-        update_manager="$(/usr/bin/plutil -extract update_manager raw -o - "$config" 2>/dev/null || true)"
-        update_manager="$(/usr/bin/printf '%s' "$update_manager" | /usr/bin/tr '[:upper:]' '[:lower:]')"
-      fi
-      case "$update_manager" in
-        mdm|intune|jamf|workspace_one) return 1 ;;
-      esac
-      for managed_preferences in \
-        "/Library/Preferences/pe.screenpipe.enterprise.plist" \
-        "/Library/Managed Preferences/pe.screenpipe.enterprise.plist"; do
-        [ ! -e "$managed_preferences" ] || return 1
-      done
-      ;;
+  policy_field=appUpdatePolicy
+  policy_type="$(/usr/bin/plutil -type "$policy_field" "$response" 2>/dev/null || true)"
+  case "$policy_type" in
+    ""|"(any)") policy_field=lockedSettings.app_update_policy ;;
   esac
-  return 0
+  mode="$(/usr/bin/plutil -extract "$policy_field.mode" raw -expect string -o - "$response" 2>/dev/null || true)"
+  [ "$mode" = "screenpipe" ]
 }
 
 package_identity() {
