@@ -5,12 +5,22 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkflowTasksPrompt } from "./workflow-tasks-prompt";
 
-const f = vi.hoisted(() => ({ settings: {} as any, loaded: true, update: vi.fn() }));
+const f = vi.hoisted(() => ({
+  settings: {} as any,
+  loaded: true,
+  update: vi.fn(),
+  consentStatus: { accountId: "fixture-user", allowed: false, revision: 0, epoch: null, noticeVersion: null, grantedAt: null } as any,
+}));
 vi.mock("@/lib/hooks/use-settings", () => ({ useSettings: () => ({ settings: f.settings, isSettingsLoaded: f.loaded, updateSettings: f.update }) }));
+vi.mock("@/lib/workflows/training-consent", async (orig) => {
+  const actual = await orig<typeof import("@/lib/workflows/training-consent")>();
+  return { ...actual, trainingConsentRequest: vi.fn(async () => f.consentStatus) };
+});
 vi.mock("./workflow-sharing-controls", () => ({ WorkflowSharingControls: ({ onDone }: { onDone: () => void }) => <button onClick={onDone}>Skip sharing</button> }));
 beforeEach(() => {
   f.loaded = true;
   f.settings = { user: { id: "fixture-user" }, workflowSharingPromptSeen: { "fixture-user": "2026-11-25" } };
+  f.consentStatus = { accountId: "fixture-user", allowed: false, revision: 0, epoch: null, noticeVersion: null, grantedAt: null };
   f.update.mockReset().mockImplementation(async patch => { f.settings = { ...f.settings, ...patch }; });
 });
 afterEach(() => vi.useRealTimers());
@@ -170,6 +180,22 @@ describe("workflow schedule control", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(tasks.enable).not.toHaveBeenCalled();
     expect(f.update).not.toHaveBeenCalled();
+  });
+  it("re-prompts once after upgrade when the account previously consented on a retired notice", async () => {
+    f.settings.workflowSharingPromptSeen = { "fixture-user": "2026-09-23" };
+    f.consentStatus = {
+      accountId: "fixture-user",
+      allowed: true,
+      revision: 1,
+      epoch: "10000000-0000-4000-8000-000000000001",
+      noticeVersion: "2026-09-23",
+      grantedAt: "2026-09-23T00:00:00Z",
+    };
+    const tasks = service([true, true, true, true]);
+    render(<WorkflowTasksPrompt active tasks={tasks} />);
+    expect(await screen.findByRole("dialog", { name: "Help improve Screenpipe" })).toBeVisible();
+    fireEvent.click(screen.getByText("Skip sharing"));
+    await waitFor(() => expect(f.settings.workflowSharingPromptSeen["fixture-user"]).toBe("2026-11-25"));
   });
   it("offers sharing before the recorder or automatic-update access is ready", async () => {
     f.settings.workflowSharingPromptSeen = {};

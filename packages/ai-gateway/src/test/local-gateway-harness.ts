@@ -167,6 +167,7 @@ export class LocalGatewayHarness {
 	private readonly tempDirectory: string;
 	private readonly runtime: Miniflare;
 	private database: D1Database | null = null;
+	private trainingBucket: R2Bucket | null = null;
 	private disposed = false;
 	private _baseUrl = '';
 	readonly outboundRequests: LocalGatewayOutboundRequest[] = [];
@@ -216,6 +217,8 @@ export class LocalGatewayHarness {
 				},
 				d1Databases: { DB: `screenpipe-ai-gateway-e2e-${crypto.randomUUID()}` },
 				d1Persist: join(tempDirectory, 'd1'),
+				r2Buckets: { TRAINING_CAPTURE_BUCKET: `screenpipe-training-e2e-${crypto.randomUUID()}` },
+				r2Persist: join(tempDirectory, 'r2'),
 				durableObjects: { RATE_LIMITER: 'RateLimiter' },
 				durableObjectsPersist: join(tempDirectory, 'durable-objects'),
 				outboundService: async (request) => {
@@ -325,6 +328,7 @@ export class LocalGatewayHarness {
 
 	private async initialize(): Promise<void> {
 		this.database = await this.runtime.getD1Database('DB');
+		this.trainingBucket = await this.runtime.getR2Bucket('TRAINING_CAPTURE_BUCKET') as unknown as R2Bucket;
 		for (const migrationName of migrationNames()) {
 			const sql = readFileSync(join(MIGRATIONS_DIR, migrationName), 'utf8');
 			for (const statement of migrationStatements(sql)) {
@@ -348,6 +352,11 @@ export class LocalGatewayHarness {
 	databaseForTest(): D1Database {
 		if (!this.database) throw new Error('local AI gateway database is not ready');
 		return this.database;
+	}
+
+	trainingCaptureBucketForTest(): R2Bucket {
+		if (!this.trainingBucket) throw new Error('local AI gateway training R2 bucket is not ready');
+		return this.trainingBucket;
 	}
 
 	get unexpectedOutboundRequests(): LocalGatewayOutboundRequest[] {

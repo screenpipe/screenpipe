@@ -5,7 +5,7 @@
 import { WorkflowSharingControls } from "./workflow-sharing-controls";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { useSettings } from "@/lib/hooks/use-settings";
-import { TRAINING_NOTICE_VERSION } from "@/lib/workflows/training-consent";
+import { TRAINING_NOTICE_VERSION, trainingConsentRequest } from "@/lib/workflows/training-consent";
 import { Clock3, Loader2, RefreshCw } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import styles from "./workflow-tasks-prompt.module.css";
@@ -57,12 +57,31 @@ export function WorkflowTasksPrompt({ active, tasks = desktopTasks, backendReady
     const account = value.user?.id;
     setOpen(false);
     setStep("tasks");
-    // A previous dismissal suppresses the prompt only. The server still
-    // requires a current notice for training consent.
-    if (active && isSettingsLoaded && account && !value.workflowSharingPromptSeen?.[account]) {
+    if (!active || !isSettingsLoaded || !account) return;
+    const seen = value.workflowSharingPromptSeen?.[account];
+    // Never prompted before: show the current notice once.
+    if (!seen) {
       setStep("sharing");
       setOpen(true);
+      return;
     }
+    if (seen === TRAINING_NOTICE_VERSION) return;
+    // Previously saw an older retired notice (e.g. 2026-09-23): only re-prompt
+    // users who previously consented so they can confirm the updated notice;
+    // users who declined stay suppressed without mutating settings.
+    const controller = new AbortController();
+    let cancelled = false;
+    void trainingConsentRequest("GET", undefined, undefined, controller.signal).then((status) => {
+      if (cancelled || current.current.user?.id !== account) return;
+      if (status.allowed === true && status.noticeVersion !== TRAINING_NOTICE_VERSION) {
+        setStep("sharing");
+        setOpen(true);
+      }
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [active, isSettingsLoaded, settings.user?.id]);
   useEffect(() => { onSetupChange?.(setup?.enabled); }, [setup, onSetupChange]);
   // The build/update action uses this same explicit opt-in dialog. Merely

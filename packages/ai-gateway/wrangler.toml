@@ -180,11 +180,11 @@ database_id = "f410ff74-4c3f-4786-a1ca-c8365f6c0ddf"
 # [[queues.consumers]]
 # queue = "my-queue"
 
-# Bind an R2 Bucket. Use R2 to store arbitrarily large blobs of data, such as files.
-# Docs: https://developers.cloudflare.com/workers/wrangler/configuration/#r2-buckets
-# [[r2_buckets]]
-# binding = "MY_BUCKET"
-# bucket_name = "my-bucket"
+# Private R2 bucket storing server-verified consented hosted-chat training data
+# (notice 2026-11-25, allowed=true only; 0 bytes written on unconsented traffic).
+[[r2_buckets]]
+binding = "TRAINING_CAPTURE_BUCKET"
+bucket_name = "screenpipe-consented-training"
 
 # Bind another Worker service. Use this binding to call another Worker without network overhead.
 # Docs: https://developers.cloudflare.com/workers/wrangler/configuration/#service-bindings
