@@ -237,12 +237,13 @@ impl AnalyticsManager {
             return;
         }
 
-        match crate::outbound_http::send(
-            &self.client,
-            self.client.get("https://screenpipe.com/api/attribution").timeout(Duration::from_secs(5)),
-            "fetch attribution",
-            Duration::from_secs(5),
-        ).await {
+        match self
+            .client
+            .get("https://screenpipe.com/api/attribution")
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+        {
             Ok(resp) => {
                 if let Ok(body) = resp.json::<serde_json::Value>().await {
                     if body.get("found").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -321,12 +322,7 @@ impl AnalyticsManager {
             "event": "$identify",
             "properties": serde_json::Value::Object(props),
         });
-        let _ = crate::outbound_http::send(
-            &self.client,
-            self.client.post(&url).json(&payload),
-            "send analytics identity",
-            EVENT_REQUEST_TIMEOUT,
-        ).await;
+        let _ = self.client.post(&url).json(&payload).send().await;
     }
 
     /// Keep best-effort telemetry off the recording-health loop. The request
@@ -480,12 +476,13 @@ impl AnalyticsManager {
             TelemetryContext::from_env().insert_posthog_properties(payload_props);
         }
 
-        let response = crate::outbound_http::send(
-            &self.client,
-            self.client.post(posthog_url).timeout(EVENT_REQUEST_TIMEOUT).json(&payload),
-            "send analytics event",
-            EVENT_REQUEST_TIMEOUT,
-        ).await?;
+        let response = self
+            .client
+            .post(posthog_url)
+            .timeout(EVENT_REQUEST_TIMEOUT)
+            .json(&payload)
+            .send()
+            .await?;
 
         let status = response.status();
         if !status.is_success() {

@@ -325,10 +325,7 @@ async fn fetch_desired_mode_from_server(
 ) -> Result<ServerModeHint, EnterpriseSyncError> {
     let endpoint = sibling_enterprise_endpoint(ingest_url, "storage-binding/mode");
     let client = super::enterprise_http_client_with_timeout(MODE_RESOLVE_TIMEOUT);
-    let request = client
-        .get(&endpoint)
-        .timeout(MODE_RESOLVE_TIMEOUT)
-        .header("x-license-key", license_key);
+    let request = client.get(&endpoint).header("x-license-key", license_key);
     let resp = super::send_enterprise_upload_request(
         &client,
         request,

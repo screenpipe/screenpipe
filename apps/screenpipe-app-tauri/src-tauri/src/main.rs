@@ -107,7 +107,6 @@ mod workflow_video_cli;
 mod meeting_live_notes;
 mod meeting_stall_notifications;
 mod oauth;
-mod outbound_http;
 mod overlay_health;
 mod owned_browser;
 mod owned_browser_transport;
