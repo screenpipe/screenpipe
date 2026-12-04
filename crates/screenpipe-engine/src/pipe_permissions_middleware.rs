@@ -51,15 +51,48 @@ impl PipeTokenRegistry for DashMapTokenRegistry {
     }
 }
 
-/// Extract a pipe token from the Authorization header.
-fn extract_pipe_token(req: &Request<Body>) -> Option<String> {
-    let auth = req.headers().get("authorization")?.to_str().ok()?;
-    let token = auth.strip_prefix("Bearer ")?;
-    if token.starts_with("sp_pipe_") {
-        Some(token.to_string())
-    } else {
-        None
-    }
+/// Extract an API token from headers and URI via (in priority order):
+/// 1. Authorization: Bearer <token>
+/// 2. screenpipe_auth=<token> cookie
+/// 3. ?token=<token> query parameter
+pub(crate) fn extract_api_token_from_parts(
+    headers: &axum::http::HeaderMap,
+    uri: &axum::http::Uri,
+) -> Option<String> {
+    let header_token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|s| s.to_string());
+
+    let cookie_token = headers
+        .get_all(axum::http::header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|cookies| {
+            cookies
+                .split(';')
+                .map(|c| c.trim())
+                .find_map(|c| c.strip_prefix("screenpipe_auth="))
+                .map(|val| val.trim_matches('"').to_string())
+        });
+
+    let query_token = uri.query().and_then(|q| {
+        url::form_urlencoded::parse(q.as_bytes())
+            .find(|(k, _)| k == "token")
+            .map(|(_, v)| v.into_owned())
+    });
+
+    header_token.or(cookie_token).or(query_token)
+}
+
+pub(crate) fn extract_api_token(req: &Request<Body>) -> Option<String> {
+    extract_api_token_from_parts(req.headers(), req.uri())
+}
+
+/// Extract a pipe token from the request (header, cookie, or query parameter).
+pub(crate) fn extract_pipe_token(req: &Request<Body>) -> Option<String> {
+    extract_api_token(req).filter(|t| t.starts_with("sp_pipe_"))
 }
 
 /// Middleware that validates pipe tokens and enforces endpoint permissions.
@@ -446,5 +479,74 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn extract_pipe_token_from_header_cookie_and_query() {
+        let req_header = Request::builder()
+            .header("authorization", "Bearer sp_pipe_h1")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(extract_pipe_token(&req_header), Some("sp_pipe_h1".into()));
+
+        let req_cookie = Request::builder()
+            .header("cookie", "other=1; screenpipe_auth=sp_pipe_c1; another=2")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(extract_pipe_token(&req_cookie), Some("sp_pipe_c1".into()));
+
+        // Quoted cookie value per RFC 6265
+        let req_quoted_cookie = Request::builder()
+            .header("cookie", "screenpipe_auth=\"sp_pipe_quoted\"")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            extract_pipe_token(&req_quoted_cookie),
+            Some("sp_pipe_quoted".into())
+        );
+
+        // Multiple cookie headers
+        let req_multi_cookie = Request::builder()
+            .header("cookie", "first=1")
+            .header("cookie", "screenpipe_auth=sp_pipe_multi")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            extract_pipe_token(&req_multi_cookie),
+            Some("sp_pipe_multi".into())
+        );
+
+        let req_query = Request::builder()
+            .uri("/search?q=test&token=sp_pipe_q1&limit=10")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(extract_pipe_token(&req_query), Some("sp_pipe_q1".into()));
+
+        // URL-decoded query token
+        let req_encoded_query = Request::builder()
+            .uri("/search?token=sp_pipe_hello%2Bworld")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            extract_pipe_token(&req_encoded_query),
+            Some("sp_pipe_hello+world".into())
+        );
+
+        let req_owner = Request::builder()
+            .header("authorization", "Bearer owner_token_123")
+            .header("cookie", "screenpipe_auth=owner_token_123")
+            .uri("/search?token=owner_token_123")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(extract_pipe_token(&req_owner), None);
+
+        // Precedence: header > cookie > query
+        let req_all = Request::builder()
+            .header("authorization", "Bearer sp_pipe_header")
+            .header("cookie", "screenpipe_auth=sp_pipe_cookie")
+            .uri("/search?token=sp_pipe_query")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(extract_pipe_token(&req_all), Some("sp_pipe_header".into()));
     }
 }

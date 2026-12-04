@@ -354,15 +354,19 @@ pub(crate) async fn commit(
     let _guard = super::workflow_catalog::WRITER.lock().await;
     let previous = read(&source).await?;
     validate(&previous, &body).map_err(|e| error(StatusCode::CONFLICT, &e))?;
-    if let Some(token) = headers
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer sp_pipe_"))
-    {
-        if !state
-            .pipe_permissions
-            .contains_key(&format!("sp_pipe_{token}"))
-        {
+    let token = perms
+        .0
+        .as_ref()
+        .and_then(|p| p.pipe_token.clone())
+        .or_else(|| {
+            headers
+                .get("authorization")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|s| s.strip_prefix("Bearer sp_pipe_"))
+                .map(|s| format!("sp_pipe_{s}"))
+        });
+    if let Some(token) = token {
+        if !state.pipe_permissions.contains_key(&token) {
             return Err(error(StatusCode::CONFLICT, "Task stopped before saving."));
         }
     }

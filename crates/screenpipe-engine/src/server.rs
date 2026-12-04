@@ -365,7 +365,8 @@ fn is_api_auth_exempt_path(path: &str) -> bool {
         || path == "/connections/browser/pair/start"
         || path == "/connections/browser/pair/status"
         || path == "/notify"
-        || path.starts_with("/pipes/store")
+        || path == "/pipes/store"
+        || path.starts_with("/pipes/store/")
 }
 
 fn is_api_auth_token_authorized(
@@ -1696,34 +1697,8 @@ impl SCServer {
                             //    an active short-lived pipe token)
                             // 2. screenpipe_auth=<token> cookie (img src, WebSocket)
                             // 3. ?token=<token> query param (fallback)
-                            let header_token = req
-                                .headers()
-                                .get(axum::http::header::AUTHORIZATION)
-                                .and_then(|v| v.to_str().ok())
-                                .and_then(|v| v.strip_prefix("Bearer "))
-                                .map(|s| s.to_string());
-
-                            let cookie_token = req
-                                .headers()
-                                .get(axum::http::header::COOKIE)
-                                .and_then(|v| v.to_str().ok())
-                                .and_then(|cookies| {
-                                    cookies.split(';')
-                                        .map(|c| c.trim())
-                                        .find_map(|c| c.strip_prefix("screenpipe_auth="))
-                                        .map(|s| s.to_string())
-                                });
-
-                            let query_token = req
-                                .uri()
-                                .query()
-                                .and_then(|q| {
-                                    q.split('&')
-                                        .find_map(|pair| pair.strip_prefix("token="))
-                                        .map(|s| s.to_string())
-                                });
-
-                            let token = header_token.or(cookie_token).or(query_token);
+                            let token =
+                                crate::pipe_permissions_middleware::extract_api_token(&req);
                             let authorized = is_api_auth_token_authorized(
                                 auth_key.as_deref(),
                                 &pipe_permissions,
@@ -2047,7 +2022,14 @@ mod tests {
 
     #[test]
     fn pipe_stream_is_not_api_auth_exempt() {
-        assert!(!is_api_auth_exempt_path("/pipes/daily-summary/stream"));
+        for path in [
+            "/pipes/daily-summary/stream",
+            "/pipes/store-assistant",
+            "/pipes/store-assistant/run",
+            "/pipes/store_addon",
+        ] {
+            assert!(!is_api_auth_exempt_path(path));
+        }
     }
 
     #[test]
