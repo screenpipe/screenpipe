@@ -209,6 +209,8 @@ describe("buildHttpServer", () => {
     vi.stubEnv("SCREENPIPE_API_URL", `http://127.0.0.1:${apiPort}`);
     vi.stubEnv("SCREENPIPE_LOCAL_API_KEY", localKey);
     vi.stubEnv("SCREENPIPE_API_KEY", apiKey);
+    vi.stubEnv("CI", "");
+    vi.stubEnv("GITHUB_ACTIONS", "");
     const server = buildHttpServer({
       mcpPort: 0,
       screenpipePort: apiPort,
