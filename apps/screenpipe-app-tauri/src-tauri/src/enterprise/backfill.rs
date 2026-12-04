@@ -1829,6 +1829,25 @@ mod tests {
         .is_err());
         assert_eq!(local.reads.load(Ordering::SeqCst), 1);
     }
+
+    #[tokio::test]
+    async fn backfill_requests_401_triggers_ingest_auth_rejected() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/enterprise/backfill-requests"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let dir = tempfile::TempDir::new().unwrap();
+        let cfg = cfg(&dir, &server);
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let local = Local {
+            reads: AtomicUsize::new(0),
+            fail_ui: false,
+        };
+        let result = fulfill_requests(&cfg, &local, &enterprise_http_client(), &shutdown_rx).await;
+        assert!(matches!(result, Err(EnterpriseSyncError::IngestAuthRejected)));
+    }
 }
 
 /// Return whether acknowledged checkpoint progress leaves ready recovery work.
@@ -1862,6 +1881,10 @@ pub(super) async fn fulfill_requests(
         // request endpoint and normal sync must keep working.
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             break;
+        }
+        let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(EnterpriseSyncError::IngestAuthRejected);
         }
         let pending: Pending = response
             .error_for_status()
