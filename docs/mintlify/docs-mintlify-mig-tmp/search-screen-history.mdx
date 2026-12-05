@@ -92,6 +92,12 @@ The easiest way to search is the built-in search in the Screenpipe desktop app:
 3. Scroll through your day visually
 4. Select content to chat with AI about it
 
+### Find with AI
+
+In the search window, type a question or a detail you remember. Then press `⌘↵` on macOS or `Ctrl+↵` on Windows and Linux, or click **Find with AI**. Screenpipe Auto searches your screen and audio captures for you and returns up to six matching moments. It keeps the app, domain, date, and screen-only filters you selected.
+
+Find with AI runs on the Screenpipe cloud model, so text excerpts from matching captures are sent to Screenpipe cloud. It counts toward your daily AI limit. When the AI search fails or the limit is reached, the window shows related keyword matches instead. Click **Keyword search** to go back to regular search.
+
 ### Chat mentions — filter what AI sees
 
 In the chat input box, type `@` to add mentions that filter what content the AI analyzes:
@@ -176,7 +182,7 @@ To find your machine's local IP:
 
 ## Privacy
 
-- All search happens locally on your device
+- Keyword search and the search API run locally on your device. [Find with AI](#find-with-ai) sends matching capture excerpts to Screenpipe cloud.
 - No data leaves your machine unless you choose a cloud AI, cloud transcription, connected app, team sync, or remote workflow
 - Control what's recorded with `--ignored-windows` and `--included-windows`
 - See [privacy data flow](/privacy-data-flow) for the full model
