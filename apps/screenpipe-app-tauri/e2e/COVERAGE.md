@@ -11,8 +11,8 @@ and layer declared in the manifest, weighted by confidence and criticality.
 - Manifest: `e2e/coverage-map.json`
 - Specs directory: `e2e/specs`
 - Mapped specs: 139
-- Declared test blocks: 394
-- Weighted coverage points: 317.6
+- Declared test blocks: 393
+- Weighted coverage points: 316.6
 
 Confidence weights: strong=1.0, partial=0.7, conditional=0.4, smoke=0.3.
 Criticality weights: high=1.0, medium=0.7, low=0.4.
@@ -23,9 +23,9 @@ can execute more runtime cases than this number shows.
 
 | Platform | Specs | Declared tests | Weighted points | Layers | Features | Critical score |
 | --- | --- | --- | --- | --- | --- | --- |
-| windows | 106 | 335 | 280.0 | 15 | 119 | 85% |
-| macos | 134 | 355 | 287.0 | 17 | 126 | 88% |
-| linux | 92 | 288 | 246.2 | 14 | 114 | 80% |
+| windows | 106 | 334 | 279.0 | 15 | 119 | 85% |
+| macos | 134 | 354 | 286.0 | 17 | 126 | 88% |
+| linux | 92 | 287 | 245.2 | 14 | 114 | 80% |
 
 ## Runtime Results
 
@@ -45,13 +45,13 @@ pass/fail/skip counts.
 | entitlement | - | 1 specs / 1 tests / 1.0 pts | - |
 | local-api | 28 specs / 116 tests / 96.5 pts | 39 specs / 114 tests / 96.4 pts | 23 specs / 84 tests / 74.7 pts |
 | notifications | 3 specs / 25 tests / 16.3 pts | 2 specs / 4 tests / 2.4 pts | 1 specs / 3 tests / 2.1 pts |
-| onboarding | 8 specs / 38 tests / 33.8 pts | 10 specs / 42 tests / 37.2 pts | 8 specs / 38 tests / 33.8 pts |
+| onboarding | 8 specs / 37 tests / 32.8 pts | 10 specs / 41 tests / 36.2 pts | 8 specs / 37 tests / 32.8 pts |
 | os-integration | 8 specs / 37 tests / 31.9 pts | 17 specs / 36 tests / 23.8 pts | 3 specs / 20 tests / 15.8 pts |
 | performance | 3 specs / 45 tests / 45.0 pts | 5 specs / 36 tests / 31.8 pts | 2 specs / 30 tests / 30.0 pts |
 | pipes | 3 specs / 13 tests / 13.0 pts | 5 specs / 19 tests / 19.0 pts | 3 specs / 13 tests / 13.0 pts |
-| real-ui-e2e | 77 specs / 225 tests / 190.7 pts | 93 specs / 239 tests / 202.9 pts | 69 specs / 196 tests / 173.6 pts |
+| real-ui-e2e | 77 specs / 224 tests / 189.7 pts | 93 specs / 238 tests / 201.9 pts | 69 specs / 195 tests / 172.6 pts |
 | settings | 16 specs / 43 tests / 39.4 pts | 17 specs / 36 tests / 31.7 pts | 14 specs / 33 tests / 30.0 pts |
-| storage-privacy | 11 specs / 47 tests / 38.3 pts | 11 specs / 32 tests / 31.1 pts | 8 specs / 25 tests / 24.1 pts |
+| storage-privacy | 11 specs / 46 tests / 37.3 pts | 11 specs / 31 tests / 30.1 pts | 8 specs / 24 tests / 23.1 pts |
 | tauri-command | 26 specs / 73 tests / 59.4 pts | 37 specs / 92 tests / 75.0 pts | 24 specs / 70 tests / 57.5 pts |
 | window-lifecycle | 22 specs / 71 tests / 59.5 pts | 23 specs / 55 tests / 40.9 pts | 16 specs / 44 tests / 34.4 pts |
 
@@ -195,7 +195,7 @@ pass/fail/skip counts.
 | meeting-workspace-tabs.spec.ts | windows, macos, linux | real-ui-e2e, local-api | meeting-notes | high | strong | real-user-flow | 1 | Seeds a live meeting with notes and summary, proves the saved summary is the preferred outcome view, switches persistent tabs, resizes to 640x560, checks footer separation and horizontal overflow, captures a review screenshot, then stops from the transcript and verifies the Summary tab opens. |
 | meetings-only-audio-lifecycle.spec.ts | windows, macos | audio-device, local-api, real-ui-e2e | meetings-only-audio-lifecycle, audio-device-health | high | conditional | real-user-flow | 1 | Opt-in real-audio lifecycle lane: configured devices stay closed outside meetings and open only across a manual meeting edge. |
 | notification-viewer-link.spec.ts | windows, macos, linux | notifications, local-api, window-lifecycle | notifications, viewer-deeplink | high | partial | mixed | 3 | Notification local file links rewrite into in-app viewer links. |
-| onboarding-background-ai-tools.spec.ts | windows, macos, linux | onboarding, real-ui-e2e, storage-privacy | onboarding, settings-ai | high | strong | real-user-flow | 2 | Isolated agent-home CI lane verifies private native config writes, the resolved local API credential, a real authenticated MCP tool call, skills setup, and migration from the removed connection slide through engine startup to optional recommended setup and completion. |
+| onboarding-background-ai-tools.spec.ts | windows, macos, linux | onboarding, real-ui-e2e, storage-privacy | onboarding, settings-ai | high | strong | real-user-flow | 1 | Isolated agent-home CI lane verifies that consumer onboarding does not write MCP configs or install skills when optional AI connections are skipped, including recovery from the old connection step. |
 | onboarding-first-run.spec.ts | windows, macos, linux | onboarding, real-ui-e2e, tauri-command | onboarding, first-run-learning, settings-persistence | high | strong | real-user-flow | 9 | Fresh-install setup walk: signed-out users restoring a post-login step return to login; after account creation, the acquisition slide is reachable in the shipped order and counted by the progress bar, offers no free-text field, one tap persists through to store.bin via the real settings command, skip records nothing, and existing lifetime owners stay out of mandatory checkout. |
 | onboarding-redirect.spec.ts | windows, macos, linux | onboarding, real-ui-e2e, window-lifecycle | onboarding, app-launch | high | conditional | real-user-flow | 5 | Opt-in no-onboarding seed verifies onboarding redirect. |
 | onboarding-trust-affordances.spec.ts | windows, macos, linux | onboarding, real-ui-e2e, tauri-command | onboarding, settings-privacy-api-auth, storage-retention | high | strong | real-user-flow | 4 | Pre-grant reassurance in setup: the login slide carries the storage-locality line and the pause affordance on one line (the only slide every platform sees, since permissions auto-advances on non-mac); the mac permissions slide keeps that promise collapsed to a single line below the permission wheel and on expand renders the data dir the running app actually resolved rather than a reconstructed ~/.screenpipe, with an open action pointed at that path; collapsed and expanded states are both asserted to fit inside the fixed-size onboarding window; and the screenshot choice slide states the capture bounds (incognito skipped, per-app exclusions) where screenshot capture is chosen independently of sidebar visibility. The mac assertions share one visit because the slide auto-advances 600ms after all grants land. |

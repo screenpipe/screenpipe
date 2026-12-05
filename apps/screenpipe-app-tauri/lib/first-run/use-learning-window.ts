@@ -35,7 +35,10 @@ import {
   type TrialActivationState,
 } from "@/lib/first-run/trial-activation";
 
+import { suggestAssistant, type AssistantChoice } from "./assistant-choice";
+
 export type LearningWindowView = FirstRunLearningState & {
+  assistantSuggestion?: AssistantChoice | null;
   remainingMs: number;
   activationState: TrialActivationState;
   markSummaryOpened: () => void;
@@ -57,6 +60,7 @@ export function useLearningWindow(
   _options: LearningWindowOptions = {},
 ): LearningWindowView {
   const [state, setState] = useState<FirstRunLearningState>(readLearningWindow);
+  const [assistantSuggestion, setAssistantSuggestion] = useState<AssistantChoice | null>(null);
   const [capturedApps, setCapturedApps] = useState<FirstRunCapturedApp[]>([]);
   const [previewStartedAt, setPreviewStartedAt] = useState<string | null>(null);
   const [remainingMs, setRemainingMs] = useState(() =>
@@ -85,6 +89,7 @@ export function useLearningWindow(
           resetLearningWindow();
           setState(readLearningWindow());
           setCapturedApps([]);
+          setAssistantSuggestion(null);
           setRemainingMs(0);
         }
         return;
@@ -163,6 +168,7 @@ export function useLearningWindow(
       if (controller.signal.aborted) return;
       if (activity) {
         setCapturedApps(capturedAppsFrom(activity, Date.now()));
+        setAssistantSuggestion(suggestAssistant(activity));
         delay = LEARNING_POLL_INTERVAL_MS;
       } else {
         delay = Math.min(delay * 2, LEARNING_WINDOW_CEILING_MS);
@@ -182,6 +188,7 @@ export function useLearningWindow(
     const unlisten = listen(LEARNING_WINDOW_RESET_EVENT, () => {
       resetLearningWindow();
       setCapturedApps([]);
+      setAssistantSuggestion(null);
       setState(readLearningWindow());
     });
     return () => { void unlisten.then((off) => off()).catch(() => {}); };
@@ -191,6 +198,18 @@ export function useLearningWindow(
     const unlisten = listen(LEARNING_SUMMARY_OPENED_EVENT, () => setState(readLearningWindow()));
     return () => { void unlisten.then((off) => off()).catch(() => {}); };
   }, []);
+
+  useEffect(() => {
+    if (state.phase !== "ready" || !state.startedAt) return;
+    const controller = new AbortController();
+    void fetchRecentActivity(state.startedAt, { signal: controller.signal, withWindows: true }).then((activity) => {
+      if (!controller.signal.aborted && activity) {
+        const suggestion = suggestAssistant(activity);
+        if (suggestion) setAssistantSuggestion(suggestion);
+      }
+    });
+    return () => controller.abort();
+  }, [state.phase, state.startedAt]);
 
   const markSummaryOpened = useCallback(() => setState(markLearningSummaryOpened()), []);
   const markSummaryRendered = useCallback(async () => {
@@ -228,6 +247,7 @@ export function useLearningWindow(
   return {
     ...state,
     capturedApps,
+    assistantSuggestion,
     remainingMs,
     activationState,
     markSummaryOpened,

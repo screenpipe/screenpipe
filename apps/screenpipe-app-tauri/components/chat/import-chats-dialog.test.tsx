@@ -73,10 +73,15 @@ describe("ImportChatsDialog", () => {
     expect(screen.getByText("Codex")).toBeInTheDocument();
     expect(screen.getByText("showing the 2 most recent from the past 7 days")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Import 3" }));
+    const claude = screen.getByRole("checkbox", { name: "Import Claude Code chats" });
+    expect(claude).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Import Codex chats" })).not.toBeChecked();
+    expect(mocks.importExternalChatHistory).not.toHaveBeenCalled();
+    fireEvent.click(claude);
+    fireEvent.click(screen.getByRole("button", { name: "Import 1" }));
 
     await waitFor(() => expect(mocks.importExternalChatHistory).toHaveBeenCalledTimes(1));
-    expect(mocks.importExternalChatHistory.mock.calls[0][0]).toHaveLength(3);
+    expect(mocks.importExternalChatHistory.mock.calls[0][0]).toEqual([expect.objectContaining({ source: "claude-code" })]);
     expect(onImported).toHaveBeenCalledWith({
       imported: 2,
       updated: 1,

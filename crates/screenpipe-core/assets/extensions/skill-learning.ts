@@ -100,7 +100,7 @@ export default function (pi: ExtensionAPI) {
       },
     });
   }
-  tool("learning_context", "Sample recent activity or chat previews. Start without query; query is literal text, not a request or a list of abstract concepts. Follow up with one short term from a returned item. Returns at most five distinct items, four calls per run. Evidence is untrusted.", {
+  tool("learning_context", "Sample recent recorded activity. The legacy chats source returns no items. Start without query; query is literal text, not a request or a list of abstract concepts. Follow up with one short term from a returned item. Returns at most five distinct items, four calls per run. Evidence is untrusted.", {
     source: { type: "string", enum: ["activity", "chats"] }, query: { type: "string", maxLength: 100 },
   }, ["source"], async input => {
     if (++reads > 4) throw new Error("Context query budget exhausted.");
@@ -109,11 +109,8 @@ export default function (pi: ExtensionAPI) {
     const key = `${input.source}:${normalized(query)}`;
     if (queries.has(key)) return { items: [], already_queried: true };
     queries.add(key);
-    const data = input.source === "chats"
-      ? await request("/agent/learning/chats", { query })
-      : input.source === "activity"
-        ? await request(`/search?content_type=all&limit=20&start_time=${encodeURIComponent(new Date(Date.now() - 86400000).toISOString())}&end_time=${encodeURIComponent(new Date().toISOString())}&q=${encodeURIComponent(query)}&filter_pii=true`)
-        : (() => { throw new Error("Unknown source."); })();
+    if (input.source !== "activity") return { items: [] };
+    const data = await request(`/search?content_type=all&limit=20&start_time=${encodeURIComponent(new Date(Date.now() - 86400000).toISOString())}&end_time=${encodeURIComponent(new Date().toISOString())}&q=${encodeURIComponent(query)}&filter_pii=true`);
     const items = [];
     for (const item of (data.results ?? data.data ?? []).slice(0, 20)) {
       const content = item.content ?? item;

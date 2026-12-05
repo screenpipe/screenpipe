@@ -142,10 +142,6 @@ import {
 } from "@/lib/pipe-execution-status";
 import { parsePipeSessionId } from "@/lib/events/types";
 import type { ChatConversation } from "@/lib/hooks/use-settings";
-import {
-  startExternalChatSync,
-  type ExternalChatSyncController,
-} from "@/lib/chat/external-chat-sync";
 import type {
   ExternalChatSource,
   ExternalChatTurnState,
@@ -703,46 +699,14 @@ export function ChatSidebar({
     };
   }, [actions]);
 
-  // Local Codex and Claude histories are part of the chat index, not a
-  // separate import workflow. Watch their native transcripts while the app is
-  // open; a bounded focus reconciliation recovers any events the OS dropped.
+  // Hydrate Screenpipe's saved chats, including any existing local copies.
+  // External transcript discovery belongs to the explicit Import Chats flow.
   useEffect(() => {
     let cancelled = false;
-    let controller: ExternalChatSyncController | null = null;
-    const hydrate = async () => {
-      // Each item crosses the Tauri filesystem boundary. Keep this bounded:
-      // large imported histories can contain tens of thousands of chat files.
-      const metas = await listConversations(CHAT_SIDEBAR_HYDRATION_OPTIONS);
+    void listConversations(CHAT_SIDEBAR_HYDRATION_OPTIONS).then((metas) => {
       if (!cancelled) actions.hydrateFromDisk(metas.map(sessionRecordFromMeta));
-    };
-    const start = async () => {
-      try {
-        const nextController = await startExternalChatSync();
-        if (cancelled) {
-          nextController.stop();
-          return;
-        }
-        controller = nextController;
-        await hydrate();
-      } catch (error) {
-        console.warn("[chat-sidebar] external chat sync failed", error);
-      }
-    };
-    void start();
-    const onFocus = () => {
-      if (!controller) return;
-      void controller.syncNow()
-        .then((reconciled) => reconciled ? hydrate() : undefined)
-        .catch((error) => {
-          console.warn("[chat-sidebar] external chat reconciliation failed", error);
-        });
-    };
-    window.addEventListener("focus", onFocus);
-    return () => {
-      cancelled = true;
-      controller?.stop();
-      window.removeEventListener("focus", onFocus);
-    };
+    }).catch((error) => console.warn("[chat-sidebar] saved chat hydration failed", error));
+    return () => { cancelled = true; };
   }, [actions]);
 
   const { pinned, recents, pipes, archived } = useVisibleChatSections();

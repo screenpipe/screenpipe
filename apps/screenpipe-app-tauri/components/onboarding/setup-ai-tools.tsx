@@ -40,6 +40,7 @@ export type SetupAiToolsPreviewState = {
 const MAX_VISIBLE_TOOLS = 3;
 
 const DISPLAY_PRIORITY: ConnectAllToolId[] = [
+  "grokbot",
   "claude",
   "claude-code",
   "cursor",
@@ -73,7 +74,6 @@ function shortToolLabel(id: ConnectAllToolId): string {
 
 function orderTools(ids: ConnectAllToolId[]): ConnectAllToolId[] {
   return [...ids]
-    .filter((id) => id !== "grokbot")
     .sort((a, b) => {
       const ia = DISPLAY_PRIORITY.indexOf(a);
       const ib = DISPLAY_PRIORITY.indexOf(b);
@@ -276,8 +276,12 @@ export function SetupAiTools({
   }
 
   return (
-    <div className="mt-2" data-testid="onboarding-ai-tools">
-      <div className="flex gap-2">
+    <div className="mt-3 border-t border-border pt-3" data-testid="onboarding-ai-tools">
+      <p className="text-xs font-medium">{ui("Share Screenpipe with an AI app")}</p>
+      <p className="mb-2 mt-1 text-[11px] leading-relaxed text-muted-foreground">
+        {ui("Optional. Connect an app to let it search your Screenpipe recordings.")}
+      </p>
+      <div className="flex flex-wrap gap-2">
         {tools.map((tool) => {
           const isBusy = busyId === tool.id;
           const target = tool.connected ? handoffTargetById(tool.id) : null;

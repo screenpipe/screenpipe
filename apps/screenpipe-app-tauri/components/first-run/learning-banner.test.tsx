@@ -53,7 +53,7 @@ vi.mock("@/lib/utils/tauri", () => ({
 }));
 
 vi.mock("@/lib/hooks/use-settings", () => ({
-  useSettings: () => ({
+  useOptionalSettings: () => ({
     isSettingsLoaded: true,
     settings: {
       searchShortcut: "Control+Super+K",
@@ -486,7 +486,7 @@ describe("connected agents footer while learning, writing, and on trial screen",
     expect(screen.getByTestId("first-run-countdown")).toHaveTextContent("0:45");
     const footer = screen.getByTestId("first-run-connected-agents-footer");
     expect(footer).toHaveTextContent("While you wait:");
-    expect(footer).toHaveTextContent("We connected Claude and ChatGPT for you.");
+    expect(footer).toHaveTextContent("Claude and ChatGPT can search Screenpipe on this device.");
 
     const asks = screen.getAllByTestId("first-run-ask-agent");
     expect(asks.map((el) => el.getAttribute("data-agent"))).toEqual([
@@ -506,7 +506,7 @@ describe("connected agents footer while learning, writing, and on trial screen",
 
     expect(screen.getByText("Writing your summary")).toBeInTheDocument();
     expect(screen.getByTestId("first-run-connected-agents-footer")).toHaveTextContent(
-      "We connected Claude, Cursor, and ChatGPT for you.",
+      "Claude, Cursor, and ChatGPT can search Screenpipe on this device.",
     );
   });
 
@@ -534,7 +534,7 @@ describe("connected agents footer while learning, writing, and on trial screen",
       "View summary (ready in ~0:45)",
     );
     expect(screen.getByTestId("first-run-connected-agents-footer")).toHaveTextContent(
-      "In the meantime: We connected Claude and ChatGPT for you.",
+      "In the meantime: Claude and ChatGPT can search Screenpipe on this device.",
     );
     fireEvent.click(screen.getAllByTestId("first-run-ask-agent")[0]);
     expect(mocks.handoff.askAgent).toHaveBeenCalledWith(

@@ -58,9 +58,9 @@ describe("learning tool integration", () => {
     expect(await h.hooks.get("tool_call")({ toolName: "learning_context" })).toBeUndefined();
   });
   test("requires activity corroboration, preserves query warnings, and caps reads", async () => {
-    const h = await harness(); const a = await h.call("learning_context", { source: "chats" }); expect(a.warnings).toHaveLength(1);
+    const h = await harness(); const a = await h.call("learning_context", { source: "chats" }); expect(a.items).toEqual([]);
     await h.call("learning_context", { source: "activity" }); await h.call("learning_context", { source: "activity", query: "meeting" }); await h.call("learning_context", { source: "activity", query: "calendar" });
-    expect((await h.call("learning_context", { source: "activity" })).isError).toBe(true); expect(h.calls).toHaveLength(4);
+    expect((await h.call("learning_context", { source: "activity" })).isError).toBe(true); expect(h.calls).toHaveLength(3);
   });
   test("saves through the shared API, verifies read-back, writes review report, and stops at one change", async () => {
     const h = await harness(); await h.call("learning_inventory"); const evidence = await h.refs();
@@ -175,7 +175,7 @@ describe("learning run failure and update boundaries", () => {
   test("stops further reads and writes after an upstream failure", async () => {
     const h = await harness(); await h.call("learning_inventory"); const evidence = await h.refs();
     globalThis.fetch = (async () => Response.json({ error: "unavailable" }, { status: 503 })) as any;
-    expect((await h.call("learning_context", { source: "chats" })).isError).toBe(true);
+    expect((await h.call("learning_context", { source: "activity", query: "decision" })).isError).toBe(true);
     let extraCalls = 0; globalThis.fetch = (async () => { extraCalls++; return Response.json({}); }) as any;
     expect((await h.call("learning_context", { source: "activity", query: "meeting" })).isError).toBe(true);
     expect((await h.call("learning_save", { ...proposal, evidence })).isError).toBe(true); expect(extraCalls).toBe(0);

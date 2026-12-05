@@ -38,16 +38,16 @@ it.each(["stdio", "http"])("discovers and calls read-only chat search through %s
     const listed = await client.listTools();
     expect(listed.tools.find(tool => tool.name === "search-chats")?.annotations?.readOnlyHint).toBe(true);
     expect(listed.tools.some(tool => /send.to.chat/.test(tool.name))).toBe(false);
-    const result = await client.callTool({ name: "search-chats", arguments: { query: "decision", sources: ["claude"], limit: 3 } });
+    const result = await client.callTool({ name: "search-chats", arguments: { query: "decision", sources: ["screenpipe"], limit: 3 } });
     expect(result.isError).not.toBe(true);
     expect(JSON.stringify(result)).toContain("older chats not scanned");
     const search = requests.find(req => req.url === "/chats/search")!;
     expect(search.auth).toBe("Bearer fixture-key");
-    expect(JSON.parse(search.body)).toEqual({ query: "decision", sources: ["claude"], limit: 3 });
+    expect(JSON.parse(search.body)).toEqual({ query: "decision", sources: ["screenpipe"], limit: 3 });
     const recent = await client.callTool({ name: "search-chats" });
     expect(recent.isError).not.toBe(true);
     const latest = requests.filter(req => req.url === "/chats/search").at(-1)!;
-    expect(JSON.parse(latest.body)).toEqual({ query: "", sources: [], limit: 10 });
+    expect(JSON.parse(latest.body)).toEqual({ query: "", sources: ["screenpipe"], limit: 10 });
     status = 404;
     // Both transport error envelopes must signal failure, never an empty history.
     try {

@@ -17,7 +17,7 @@ import type { ActivitySnapshot } from "@/lib/first-run/learning-window";
  */
 export async function fetchRecentActivity(
   sinceISO: string,
-  options: { signal?: AbortSignal; withDetail?: boolean } = {},
+  options: { signal?: AbortSignal; withDetail?: boolean; withWindows?: boolean } = {},
 ): Promise<ActivitySnapshot | null> {
   // Two tiers on purpose. The poll runs every few seconds and only needs app
   // names, so everything optional is off. The summary runs once and wants the
@@ -26,7 +26,7 @@ export async function fetchRecentActivity(
   const params = new URLSearchParams({
     start_time: sinceISO,
     end_time: new Date().toISOString(),
-    include_windows: options.withDetail ? "true" : "false",
+    include_windows: options.withDetail || options.withWindows ? "true" : "false",
     include_key_texts: "false",
     include_recording: "false",
     include_memories: "false",

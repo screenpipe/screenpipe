@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { ImportChatsDialog } from "@/components/chat/import-chats-dialog";
 import { SetupConnections } from "./setup-connections";
 import { SetupAiTools, type SetupAiToolsPreviewState } from "./setup-ai-tools";
 import { setupRequest as request, SetupRequestError, setupFailureProperties } from "@/lib/onboarding-setup-request";
@@ -21,7 +22,7 @@ import { localizeDefinitions } from "@/lib/i18n/definitions";
 const DEFAULTS = [
   { slug: "digital-clone", label: msg("Remember my work", {}), description: "", bundled: false },
   { slug: "speaker-reconciliation", label: msg("Recognize meeting speakers", {}), description: "", bundled: true },
-  { slug: "skill-learning", label: msg("Improve my skills", {}), description: msg("Learns from work and AI chat previews.", {}), bundled: true },
+  { slug: "skill-learning", label: msg("Improve my skills", {}), description: msg("Learns from recorded activity.", {}), bundled: true },
   { slug: "daily-email-summary", label: msg("Email my daily recap", {}), description: msg("Sent each evening.", {}), bundled: false },
 ];
 
@@ -91,6 +92,7 @@ export default function FinalSetupStep({ userToken, handleNextSlide, aiToolsPrev
   const [connectionBusy, setConnectionBusy] = useState(false);
   const checkingGmail = selected["daily-email-summary"] && gmailConnected === null;
   const needsModel = localizeDefinitions(DEFAULTS, uiMessages).some(task => selected[task.slug] && (task.slug !== "daily-email-summary" || gmailConnected));
+  const [importOpen, setImportOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState("");
   const [error, setError] = useState("");
@@ -173,6 +175,14 @@ export default function FinalSetupStep({ userToken, handleNextSlide, aiToolsPrev
       </div>
       <SetupConnections userToken={userToken} disabled={busy} onGmailChange={setGmailConnected} onBusyChange={setConnectionBusy} />
       <SetupAiTools disabled={busy} onBusyChange={setConnectionBusy} previewState={aiToolsPreviewState} />
+      <div className="mt-3 flex items-center justify-between gap-3 border-t border-border pt-3">
+        <div>
+          <p className="text-xs font-medium">{ui("Bring in past chats")}</p>
+          <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">{ui("Optional. Choose which Claude Code or Codex chats to copy into Screenpipe.")}</p>
+        </div>
+        <Button type="button" variant="outline" size="sm" className="shrink-0 normal-case" disabled={busy || connectionBusy} onClick={() => setImportOpen(true)}>{ui("Import chats")}</Button>
+      </div>
+      <ImportChatsDialog open={importOpen} onOpenChange={setImportOpen} onImported={() => {}} />
       {needsModel && !preset && <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">{ui("No compatible AI model available.")}</p>}
       {error && <div role="alert" className="mt-4 text-xs leading-relaxed text-destructive">{error}</div>}
       {busy && <p role="status" className="mt-4 text-xs text-muted-foreground">{phase}</p>}

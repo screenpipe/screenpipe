@@ -48,17 +48,14 @@ export function ImportChatsDialog({
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+    setScan(null);
+    setSelected(new Set());
     setLoading(true);
     setScanError(null);
     void scanExternalChatHistory()
       .then((result) => {
         if (cancelled) return;
         setScan(result);
-        setSelected(new Set(
-          result.sources
-            .filter((source) => source.candidates.length > 0)
-            .map((source) => source.source),
-        ));
       })
       .catch((error) => {
         if (cancelled) return;
@@ -125,7 +122,7 @@ export function ImportChatsDialog({
         <DialogHeader>
           <DialogTitle className="normal-case">Import chats</DialogTitle>
           <DialogDescription>
-            Copy local conversations from the past {EXTERNAL_CHAT_LOOKBACK_DAYS} days into screenpipe. Source files stay unchanged and nothing is uploaded.
+            Choose which conversations to copy from the past {EXTERNAL_CHAT_LOOKBACK_DAYS} days. Screenpipe saves local copies and leaves the originals in place.
           </DialogDescription>
         </DialogHeader>
 
