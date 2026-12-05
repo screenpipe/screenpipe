@@ -4507,9 +4507,7 @@ impl PipeManager {
                     Some(&pipe_system_prompt),
                     mcp_allowlist_arg(&mcp_server_allowlist),
                     // Owner tag: must match the frontend's pipeSessionId()
-                    // format (`pipe:<name>:<execId>`) so the owned-browser
-                    // sidebar shows navigations when the user is watching this
-                    // pipe.
+                    // format (`pipe:<name>:<execId>`) for source links.
                     Some(session_owner.as_str()),
                     run_executor_config.as_ref(),
                 ),
@@ -5192,9 +5190,7 @@ impl PipeManager {
                     Some(&pipe_system_prompt),
                     mcp_allowlist_arg(&mcp_server_allowlist),
                     // Owner tag: must match the frontend's pipeSessionId()
-                    // format (`pipe:<name>:<execId>`) so the owned-browser
-                    // sidebar shows navigations when the user is watching this
-                    // pipe.
+                    // format (`pipe:<name>:<execId>`) for source links.
                     Some(session_owner.as_str()),
                     run_executor_config.as_ref(),
                 ),

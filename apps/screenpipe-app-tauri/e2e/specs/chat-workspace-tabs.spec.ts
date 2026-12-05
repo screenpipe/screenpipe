@@ -4,6 +4,7 @@
 
 /** Native proof for the ephemeral chat working set and live split pane. */
 
+import { authHeaders, getLocalApiConfig } from "../helpers/api-utils.js";
 import { saveScreenshot } from "../helpers/screenshot-utils.js";
 import { openHomeWindow, t, waitForAppReady } from "../helpers/test-utils.js";
 
@@ -160,13 +161,21 @@ describe("Chat workspace tabs and split", function () {
     expect(await panel.$("button*=Files and outputs").isDisplayed()).toBe(true);
     expect(await panel.$('button[aria-label="New browser tab"]').isExisting()).toBe(false);
 
-    await emitTauri("owned-browser:navigate", {
-      owner: CHAT_B,
-      url: "https://example.com",
-      navigationId: "workspace-background-browser",
+    const { port, key } = await getLocalApiConfig();
+    const response = await fetch(
+      `http://127.0.0.1:${port}/connections/browsers/owned-default/status`,
+      { headers: authHeaders(key) },
+    );
+    expect(response.status).toBe(404);
+
+    const list = await fetch(
+      `http://127.0.0.1:${port}/connections/browsers`,
+      { headers: authHeaders(key) },
+    );
+    expect(list.ok).toBe(true);
+    expect(await list.json()).toMatchObject({
+      data: [{ id: "user-browser" }],
     });
-    expect(await $('[data-testid="owned-browser-toolbar"]').isExisting()).toBe(false);
-    expect(await panel.$("button*=Files and outputs").isDisplayed()).toBe(true);
     await saveScreenshot("chat-file-panel");
     await panel.$('[aria-label="Close right sidebar"]').click();
   });

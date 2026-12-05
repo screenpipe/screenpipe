@@ -553,11 +553,6 @@ export type Settings = SettingsStore & {
 	 */
 	listenOnLan?: boolean;
 	encryptStore?: boolean;
-	/** Global blanket permission: allow screenpipe to copy browser cookies
-	 *  into the owned browser so the agent can browse sites the user is
-	 *  logged into. Revocable from the owned-browser cookie menu.
-	 *  Undefined = not decided yet, false = disabled, true = enabled. */
-	browserCookieAccessGranted?: boolean;
 	/** Windows-only: when true, closing the Home window hides it to the system
 	 * tray (and removes it from the taskbar) instead of minimizing. The Rust
 	 * close handler in src-tauri/src/main.rs reads this directly. Default off. */
@@ -1617,14 +1612,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 				// fallback so every window talks to the server that actually started.
 				await refreshApiConfig();
 
-				// Hydrate Rust's owned-browser runtime cache from persisted settings.
-				// This prevents the cookie-access prompt from reappearing after restart.
-				await commands
-					.setBrowserCookieAccessState(
-						loadedSettings.browserCookieAccessGranted === true,
-						loadedSettings.browserCookieAccessGranted === false,
-					)
-					.catch(() => {});
 			} catch (error) {
 				console.error("Failed to load settings:", error);
 				setLoadingError(error instanceof Error ? error.message : "Unknown error");

@@ -60,10 +60,6 @@ import {
   loadConversationFile,
   saveConversationFile,
 } from "@/lib/chat-storage";
-import {
-  getCachedBrowserStateEntry,
-  resolveNewestBrowserState,
-} from "@/lib/browser-state-cache";
 import type { ChatConversation } from "@/lib/hooks/use-settings";
 import {
   extractInjectedUserText,
@@ -1083,10 +1079,6 @@ async function persistBackgroundSession(
         acpSessionIdOverride ??
         useAcpSessionConfig.getState().sessions[sid]?.sessionId ??
         existing?.acpSessionId;
-      const browserState = resolveNewestBrowserState(
-        existing?.browserState,
-        getCachedBrowserStateEntry(sid),
-      );
 
       const firstUserMsg = messages.find(
         (m: any) => m.role === "user" && !isInjectedTitleSourcePrompt(m.content)
@@ -1209,14 +1201,14 @@ async function persistBackgroundSession(
         ...(session.pipeContext ? { pipeContext: session.pipeContext } : existing?.pipeContext ? { pipeContext: existing.pipeContext } : {}),
         ...(existing?.sidebarGroup ? { sidebarGroup: existing.sidebarGroup } : {}),
         ...(session.branchedFrom ? { branchedFrom: session.branchedFrom } : existing?.branchedFrom ? { branchedFrom: existing.branchedFrom } : {}),
-        ...(browserState ? { browserState } : {}),
+        browserState: existing?.browserState,
         // Keep the live ACP session id (if any) so a reopen can resume it.
         ...(acpSessionId ? { acpSessionId } : existing?.acpSessionId ? { acpSessionId: existing.acpSessionId } : {}),
         // Carry the base revision we loaded above so the save's compare-and-
         // swap can tell "nobody else wrote" from "we lost a race". Without it
         // this writer always reads as rev 0, always takes the conflict path,
         // and disk-wins-scalars would silently drop the fields this save
-        // legitimately intends to change (browserState in particular).
+        // legitimately intends to change.
         ...(existing?.rev !== undefined ? { rev: existing.rev } : {}),
       };
 

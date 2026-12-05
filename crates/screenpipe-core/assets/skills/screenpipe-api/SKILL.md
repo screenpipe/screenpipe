@@ -482,22 +482,6 @@ curl -H "Authorization: Bearer $SCREENPIPE_LOCAL_API_KEY" \
 # also: /connections/google-calendar/events , /connections/ics-calendar/events
 ```
 
-**Background browser (`owned-default`)** — runs offscreen in its own browsing session. Use an explicitly paired browser for sites that need your browser login. Snapshots omit password fields. Try snapshot first and use eval when needed.
-```bash
-# Navigate → {"ok":true,"url":"<final>"}
-curl -X POST -H "Authorization: Bearer $SCREENPIPE_LOCAL_API_KEY" -H "Content-Type: application/json" \
-  -d '{"url":"https://en.wikipedia.org/wiki/Giraffe"}' \
-  "${SCREENPIPE_LOCAL_API_URL:-http://localhost:3030}/connections/browsers/owned-default/navigate"
-
-# Snapshot (no JS) → {title, url, tree:"[h1] ...\n  [a] ... → /href", truncated}. Best for "what's on the page?".
-curl -H "Authorization: Bearer $SCREENPIPE_LOCAL_API_KEY" \
-  "${SCREENPIPE_LOCAL_API_URL:-http://localhost:3030}/connections/browsers/owned-default/snapshot"
-
-# Eval (escape hatch) — arbitrary JS return value, for clicks / values the snapshot tree omits.
-curl -X POST -H "Authorization: Bearer $SCREENPIPE_LOCAL_API_KEY" -H "Content-Type: application/json" \
-  -d '{"code":"return [...document.querySelectorAll(\".title>a\")].slice(0,5).map(a=>a.innerText)"}' \
-  "${SCREENPIPE_LOCAL_API_URL:-http://localhost:3030}/connections/browsers/owned-default/eval"
-```
 
 ---
 

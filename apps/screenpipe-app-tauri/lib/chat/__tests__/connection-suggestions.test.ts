@@ -120,7 +120,6 @@ describe("connection suggestions", () => {
 
   it("prioritizes setup suggestions by activity, fallback rank, and connection state", () => {
     const connections: ConnectionListItem[] = [
-      { id: "owned-default", name: "Owned Default", connected: false },
       { id: "github", name: "GitHub", connected: true },
       { id: "notion", name: "Notion", connected: false },
       { id: "google-docs", name: "Google Docs", connected: false },

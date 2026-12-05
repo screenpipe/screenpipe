@@ -38,8 +38,6 @@ tauri = { version = "=2.11.2", features = [
   "tray-icon",
   "image-png",
   "image-ico",
-  # The offscreen agent browser's child webview requires
-  # WindowBuilder::add_child, which is currently behind the unstable feature.
   "unstable",
 ] }
 tauri-utils = { version = "=2.9.3", features = [] }

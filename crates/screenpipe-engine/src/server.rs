@@ -26,7 +26,11 @@ use crate::{
         activity_summary::get_activity_summary,
         artifacts::{
             delete_artifact_handler, list_artifacts_handler, register_artifact_handler,
-            spawn_artifact_search_backfill,
+            let user_browser = screenpipe_connect::connections::browser::UserBrowser::default_instance(
+            app_state.browser_bridge.clone(),
+        );
+        app_state.browser_registry.register(user_browser).await;
+        spawn_artifact_search_backfill,
         },
         audio::{
             api_list_audio_devices, audio_device_status, start_audio, start_audio_device,
@@ -224,14 +228,8 @@ pub struct AppState {
     pub manual_meeting: Arc<tokio::sync::RwLock<Option<i64>>>,
     /// Browser extension bridge — relays JS eval requests to the connected extension
     pub browser_bridge: Arc<crate::routes::browser::BrowserBridge>,
-    /// Registry of every browser the agent can drive — user's real browser via
-    /// the extension, the app-managed owned webview, future remote-CDP backends.
-    /// `GET /connections/browsers` lists what's here.
+    /// Registry of browsers available through `GET /connections/browsers`.
     pub browser_registry: Arc<screenpipe_connect::connections::browser::BrowserRegistry>,
-    /// The owned-browser instance (Tauri-managed webview) registered into
-    /// `browser_registry`. Held separately so the desktop shell can attach a
-    /// transport handle after the engine has started.
-    pub owned_browser: Arc<screenpipe_connect::connections::browser::OwnedBrowser>,
     /// When true, non-localhost requests require Authorization: Bearer <api_key>
     pub api_auth: bool,
     /// The API key to validate against (from SCREENPIPE_API_KEY or auth.json)
@@ -287,11 +285,6 @@ pub struct SCServer {
     pub mcp_session_access: Option<screenpipe_core::pipes::mcp_access::McpSessionAccessRegistry>,
     /// Shared manual meeting lock — pass in from binary so persister and server share the same state.
     pub manual_meeting: Option<Arc<tokio::sync::RwLock<Option<i64>>>>,
-    /// Owned browser instance — set by the desktop shell so it can attach an
-    /// OwnedWebviewHandle once the Tauri WebviewWindow is created. If unset,
-    /// the engine creates a default unattached instance and owned-browser
-    /// requests return 503 until a handle is wired up.
-    pub owned_browser: Option<Arc<screenpipe_connect::connections::browser::OwnedBrowser>>,
     /// Require auth for remote API access
     pub api_auth: bool,
     /// API key for remote auth validation
@@ -416,7 +409,6 @@ impl SCServer {
             pipe_permissions: Arc::new(DashMap::new()),
             mcp_session_access: None,
             manual_meeting: None,
-            owned_browser: None,
             api_auth: false,
             api_auth_key: None,
             cloud_token: Arc::new(ArcSwap::new(Arc::new(None))),
@@ -921,13 +913,6 @@ impl SCServer {
                 .unwrap_or_else(|| Arc::new(tokio::sync::RwLock::new(None))),
             browser_bridge: crate::routes::browser::BrowserBridge::new(),
             browser_registry: screenpipe_connect::connections::browser::BrowserRegistry::new(),
-            // Reuse the desktop-shell-supplied owned browser if present so its
-            // already-attached OwnedWebviewHandle survives. Otherwise fall back
-            // to a default unattached instance — useful for CLI / tests /
-            // headless deployments.
-            owned_browser: self.owned_browser.clone().unwrap_or_else(
-                screenpipe_connect::connections::browser::OwnedBrowser::default_instance,
-            ),
             api_auth: self.api_auth,
             api_auth_key: self.api_auth_key.clone(),
             cloud_token: self.cloud_token.clone(),
@@ -936,19 +921,10 @@ impl SCServer {
             vision_manager: self.vision_manager.clone(),
         });
 
-        // Populate the registry so /connections/browsers shows both kinds
-        // immediately. The user-browser is wired to the existing bridge;
-        // the owned-browser is a stub until the desktop shell attaches its
-        // OwnedWebviewHandle.
-        {
-            use screenpipe_connect::connections::browser::UserBrowser;
-            let user = UserBrowser::default_instance(app_state.browser_bridge.clone());
-            app_state.browser_registry.register(user).await;
-            app_state
-                .browser_registry
-                .register(app_state.owned_browser.clone())
-                .await;
-        }
+        let user_browser = screenpipe_connect::connections::browser::UserBrowser::default_instance(
+            app_state.browser_bridge.clone(),
+        );
+        app_state.browser_registry.register(user_browser).await;
         spawn_artifact_search_backfill(self.db.clone());
 
         // Restrict CORS to localhost origins (Tauri webview + local development).

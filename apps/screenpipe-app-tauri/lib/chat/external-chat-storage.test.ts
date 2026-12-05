@@ -20,7 +20,6 @@ vi.mock("@/lib/utils/tauri", () => ({
     getEnv: async () => "",
   },
 }));
-vi.mock("@/lib/browser-state-cache", () => ({ deleteCachedBrowserState: vi.fn() }));
 vi.mock("@tauri-apps/plugin-fs", () => ({
   exists: async (path: string) => fixture.files.has(path)
     || [...fixture.files.keys()].some((file) => file.startsWith(`${path}/`)),
