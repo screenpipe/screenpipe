@@ -57,7 +57,7 @@ After installing the desktop app:
 - Run as administrator on first launch
 - If Windows Defender blocks it, click "More info" → "Run anyway"
 - Ensure .NET runtime is installed (Screenpipe installer usually handles this)
-- If the embedded browser or timeline is blank, install or repair Microsoft Edge WebView2 Runtime and restart Screenpipe
+- If the timeline is blank, install or repair Microsoft Edge WebView2 Runtime and restart Screenpipe
 
 **Linux:**
 - Install dependencies: `sudo apt install tesseract-ocr libxcb1`
@@ -355,7 +355,7 @@ Keep the live database on a stable local disk. Slow or unreliable network drives
 3. If you only need one display: in the UI, disable or hide unused monitors in the settings → recording section
 4. Monitor your actual usage: `curl http://localhost:3030/vision/list` shows active monitors. Each additional monitor increases baseline memory by 50-200 MB depending on resolution
 
-### Timeline or owned browser is blank on Windows
+### Timeline is blank on Windows
 
 1. Install or repair Microsoft Edge WebView2 Runtime.
 2. Close Screenpipe completely and reopen it.
