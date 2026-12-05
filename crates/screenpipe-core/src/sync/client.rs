@@ -1,3 +1,6 @@
+// screenpipe — AI that knows everything you've seen, said, or heard
+// https://screenpipe.com
+
 //! Sync API client for cloud sync operations.
 //!
 //! This module provides the HTTP client for communicating with the
@@ -1050,7 +1053,9 @@ fn map_transport_error(e: TransportError) -> SyncError {
         }
         TransportError::Crypto(msg) => SyncError::Server(format!("crypto: {msg}")),
         TransportError::Io(e) => SyncError::Network(format!("io: {e}")),
-        TransportError::Network(msg) => SyncError::Network(msg),
+        TransportError::ControlPlaneConnection(msg) | TransportError::Network(msg) => {
+            SyncError::Network(msg)
+        }
         TransportError::Serde(msg) => SyncError::Server(format!("serde: {msg}")),
         // Destination pinning guards the enterprise ticketed-upload path;
         // this crate's callers PUT to URLs they resolved themselves and

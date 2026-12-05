@@ -60,13 +60,7 @@ impl From<SyncError> for EnterpriseSyncError {
             SyncError::InvalidArgument(s) => Self::Ingest(s),
             SyncError::Crypto(s) => Self::Ingest(format!("crypto: {s}")),
             SyncError::Io(e) => Self::Io(e),
-            // Maps to `Ingest` (not `Network`) to preserve the pre-refactor
-            // behavior of `request_upload_ticket` and `complete_upload`,
-            // which lumped reqwest send errors and non-classified control-
-            // plane responses into the catch-all `Ingest` variant. The
-            // existing `EnterpriseSyncError::Network` variant is owned by
-            // `fetch_desired_mode_from_server` and not produced by the
-            // upload data plane.
+            SyncError::ControlPlaneConnection(s) => Self::Connection(s),
             SyncError::Network(s) => Self::Ingest(s),
             SyncError::Serde(s) => Self::Ingest(format!("serde: {s}")),
             SyncError::DestinationNotPinned(host) => Self::DestinationNotPinned(host),
@@ -143,8 +137,9 @@ impl EnterpriseUploadMode {
     /// but remains enforced on upload tickets when configured. Only an explicit
     /// MDM upload-mode override requires an independently deployed pin.
     ///
-    /// Returns `Ok(None)` on a transient control-plane failure so the caller
-    /// can preserve its last known mode. Authentication rejection remains a
+    /// Returns `Ok(None)` for transient HTTP and response failures. The caller
+    /// decides whether to preserve a known mode after a connection failure.
+    /// Authentication rejection remains a
     /// distinct error: the sync state machine can then exchange the signed-in
     /// employee session for the current device credential instead of staying
     /// blocked forever on a stale saved key.
@@ -205,6 +200,11 @@ impl EnterpriseUploadMode {
                 Ok(Some(Self::HostedIngest))
             }
             Err(error @ EnterpriseSyncError::IngestAuthRejected) => Err(error),
+            Err(error @ EnterpriseSyncError::Connection(_))
+                if matches!(purpose, ModeResolution::Upload) =>
+            {
+                Err(error)
+            }
             Err(e) => {
                 tracing::warn!(
                     error = %e,
@@ -333,8 +333,7 @@ async fn fetch_desired_mode_from_server(
         "/api/enterprise/storage-binding/mode",
         "resolve Enterprise upload mode",
     )
-    .await
-    .map_err(EnterpriseSyncError::Network)?;
+    .await?;
     if matches!(
         resp.status(),
         reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
