@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bot, Check, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { CursorLogo } from "@/components/settings/tool-logos";
+import { CursorLogo, GrokLogo } from "@/components/settings/tool-logos";
 import {
   CONNECT_ALL_TOOL_NAMES,
   connectAiTool,
@@ -37,9 +37,10 @@ export type SetupAiToolsPreviewState = {
   handoffHint?: string | null;
 };
 
-const MAX_VISIBLE_TOOLS = 3;
+const INITIAL_VISIBLE_TOOLS = 3;
 
 const DISPLAY_PRIORITY: ConnectAllToolId[] = [
+  "grokbot",
   "claude",
   "claude-code",
   "cursor",
@@ -72,14 +73,11 @@ function shortToolLabel(id: ConnectAllToolId): string {
 }
 
 function orderTools(ids: ConnectAllToolId[]): ConnectAllToolId[] {
-  return [...ids]
-    .filter((id) => id !== "grokbot")
-    .sort((a, b) => {
-      const ia = DISPLAY_PRIORITY.indexOf(a);
-      const ib = DISPLAY_PRIORITY.indexOf(b);
-      return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
-    })
-    .slice(0, MAX_VISIBLE_TOOLS);
+  return [...ids].sort((a, b) => {
+    const ia = DISPLAY_PRIORITY.indexOf(a);
+    const ib = DISPLAY_PRIORITY.indexOf(b);
+    return (ia === -1 ? DISPLAY_PRIORITY.length : ia) - (ib === -1 ? DISPLAY_PRIORITY.length : ib);
+  });
 }
 
 function ToolBrandIcon({ id }: { id: ConnectAllToolId }) {
@@ -90,6 +88,8 @@ function ToolBrandIcon({ id }: { id: ConnectAllToolId }) {
       return <img src="/images/claude-ai.svg" alt="" className={cls} />;
     case "codex":
       return <img src="/images/codex.svg" alt="" className={`${cls} rounded`} />;
+    case "grokbot":
+      return <GrokLogo className={cls} />;
     case "cursor":
       return <CursorLogo className={cls} />;
     case "gemini":
@@ -105,6 +105,14 @@ function ToolBrandIcon({ id }: { id: ConnectAllToolId }) {
     default:
       return <Bot aria-hidden="true" className={cls} />;
   }
+}
+
+const toolButtonClass =
+  "min-h-8 h-auto min-w-0 flex-[1_1_9rem] gap-1.5 whitespace-normal break-words py-1 text-[10px] normal-case";
+
+function chooseOnboardingTools(tools: OnboardingAiToolItem[]): OnboardingAiToolItem[] {
+  if (!tools.some(tool => tool.id === "claude")) return tools;
+  return tools.filter(tool => tool.id !== "claude-code");
 }
 
 let onboardingAiToolsShownTracked = false;
@@ -126,7 +134,7 @@ export function SetupAiTools({
 }) {
   const ui = useGT();
   const [tools, setTools] = useState<OnboardingAiToolItem[]>(
-    previewState?.tools ?? [],
+    () => chooseOnboardingTools(previewState?.tools ?? []),
   );
   const [busyId, setBusyId] = useState<ConnectAllToolId | null>(
     previewState?.busyId ?? null,
@@ -141,7 +149,7 @@ export function SetupAiTools({
 
   useEffect(() => {
     if (previewState) {
-      setTools(previewState.tools);
+      setTools(chooseOnboardingTools(previewState.tools));
       setBusyId(previewState.busyId ?? null);
       setError(previewState.error ?? "");
       setHandoffHint(previewState.handoffHint ?? null);
@@ -161,12 +169,14 @@ export function SetupAiTools({
           }),
         );
         if (cancelled) return;
-        setTools(checked);
+        const onboardingTools = chooseOnboardingTools(checked);
+        setTools(onboardingTools);
         if (!onboardingAiToolsShownTracked) {
           onboardingAiToolsShownTracked = true;
+          const shown = onboardingTools.slice(0, INITIAL_VISIBLE_TOOLS);
           captureSetupEvent("onboarding_ai_tools_shown", {
-            detected_tools: checked.map((t) => t.id),
-            connected_tools: checked.filter((t) => t.connected).map((t) => t.id),
+            detected_tools: shown.map((t) => t.id),
+            connected_tools: shown.filter((t) => t.connected).map((t) => t.id),
           });
         }
       } catch {
@@ -181,7 +191,12 @@ export function SetupAiTools({
 
   if (tools.length === 0) return null;
 
-  async function handleConnect(tool: OnboardingAiToolItem) {
+  async function handleConnect(
+    tool: OnboardingAiToolItem,
+    target: AgentHandoffTarget | null,
+  ) {
+    if (running.current || testingHandoffId !== null || disabled) return;
+    setHandoffHint(null);
     if (previewState) {
       setTools((prev) =>
         prev.map((item) =>
@@ -189,9 +204,9 @@ export function SetupAiTools({
         ),
       );
       setError("");
+      if (target) await handleTestHandoff(target);
       return;
     }
-    if (running.current || disabled) return;
     running.current = true;
     setBusyId(tool.id);
     onBusyChange?.(true);
@@ -201,7 +216,23 @@ export function SetupAiTools({
       source: "onboarding_final_setup",
     });
     try {
-      await connectAiTool(tool.id);
+      // Report a failed config write separately from a failed launch.
+      try {
+        await connectAiTool(tool.id);
+      } catch (failure) {
+        const friendly = friendlyToolError(failure);
+        setError(
+          friendly.message ||
+            ui("{value1} wasn't connected. Try again or connect later in Settings.", {
+              value1: tool.label,
+            }),
+        );
+        captureSetupEvent("onboarding_ai_tool_connect_failed", {
+          tool: tool.id,
+          source: "onboarding_final_setup",
+        });
+        return;
+      }
       setTools((prev) =>
         prev.map((item) =>
           item.id === tool.id ? { ...item, connected: true } : item,
@@ -211,18 +242,7 @@ export function SetupAiTools({
         tool: tool.id,
         source: "onboarding_final_setup",
       });
-    } catch (failure) {
-      const friendly = friendlyToolError(failure);
-      setError(
-        friendly.message ||
-          ui("{value1} wasn't connected. Try again or connect later in Settings.", {
-            value1: tool.label,
-          }),
-      );
-      captureSetupEvent("onboarding_ai_tool_connect_failed", {
-        tool: tool.id,
-        source: "onboarding_final_setup",
-      });
+      if (target) await handleTestHandoff(target);
     } finally {
       running.current = false;
       setBusyId(null);
@@ -275,71 +295,90 @@ export function SetupAiTools({
     }
   }
 
-  return (
-    <div className="mt-2" data-testid="onboarding-ai-tools">
-      <div className="flex gap-2">
-        {tools.map((tool) => {
-          const isBusy = busyId === tool.id;
-          const target = tool.connected ? handoffTargetById(tool.id) : null;
+  function renderTool(tool: OnboardingAiToolItem) {
+    const isBusy = busyId === tool.id;
+    const target = handoffTargetById(tool.id);
 
-          if (tool.connected) {
-            return (
-              <Button
-                key={tool.id}
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-8 flex-1 gap-1.5 border-border bg-muted/40 text-[10px] normal-case text-foreground"
-                disabled={disabled || !target || testingHandoffId !== null}
-                title={
-                  target
-                    ? ui("Connected · click to ask {value1}", {
-                        value1: tool.label,
-                      })
-                    : ui("{value1} connected", { value1: tool.label })
-                }
-                onClick={() => target && void handleTestHandoff(target)}
-                data-testid={`ai-tool-connected-${tool.id}`}
-              >
-                <ToolBrandIcon id={tool.id} />
-                <span className="truncate">{tool.label}</span>
-                <Check
-                  aria-hidden="true"
-                  className="h-3 w-3 shrink-0 text-emerald-500"
-                />
-              </Button>
-            );
+    if (tool.connected) {
+      return (
+        <Button
+          key={tool.id}
+          type="button"
+          variant="outline"
+          size="sm"
+          className={`${toolButtonClass} border-border bg-muted/40 text-foreground`}
+          disabled={disabled || !target || busyId !== null || testingHandoffId !== null}
+          title={
+            target
+              ? ui("Connected · click to ask {value1}", {
+                  value1: tool.label,
+                })
+              : ui("{value1} connected", { value1: tool.label })
           }
+          onClick={() => target && void handleTestHandoff(target)}
+          data-testid={`ai-tool-connected-${tool.id}`}
+        >
+          <ToolBrandIcon id={tool.id} />
+          <span className="min-w-0">{tool.label}</span>
+          <Check
+            aria-hidden="true"
+            className="h-3 w-3 shrink-0 text-emerald-500"
+          />
+        </Button>
+      );
+    }
 
-          return (
-            <Button
-              key={tool.id}
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 flex-1 gap-1.5 text-[10px] normal-case"
-              disabled={disabled || busyId !== null}
-              aria-busy={isBusy}
-              onClick={() => void handleConnect(tool)}
-              data-testid={`ai-tool-connect-${tool.id}`}
-            >
-              {isBusy ? (
-                <Loader2
-                  aria-hidden="true"
-                  className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none"
-                />
-              ) : (
-                <ToolBrandIcon id={tool.id} />
-              )}
-              <span className="truncate">
-                {isBusy
-                  ? ui("Connecting")
-                  : ui("Connect {value1}", { value1: tool.label })}
-              </span>
-            </Button>
-          );
-        })}
+    return (
+      <Button
+        key={tool.id}
+        type="button"
+        variant="outline"
+        size="sm"
+        className={toolButtonClass}
+        disabled={disabled || busyId !== null || testingHandoffId !== null}
+        aria-busy={isBusy}
+        onClick={() => void handleConnect(tool, target)}
+        data-testid={`ai-tool-connect-${tool.id}`}
+      >
+        {isBusy ? (
+          <Loader2
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+          />
+        ) : (
+          <ToolBrandIcon id={tool.id} />
+        )}
+        <span className="min-w-0">
+          {isBusy
+            ? ui("Connecting")
+            : target
+              ? ui("Connect & open {value1}", { value1: tool.label })
+              : ui("Connect {value1}", { value1: tool.label })}
+        </span>
+      </Button>
+    );
+  }
+
+  return (
+    <div className="mt-3 border-t border-border pt-3" data-testid="onboarding-ai-tools">
+      <p className="text-xs font-medium">{ui("Share Screenpipe with an AI app")}</p>
+      <p className="mb-2 mt-1 text-[11px] leading-relaxed text-muted-foreground">
+        {ui("Optional. Connect an app on this computer to search your Screenpipe recordings.")}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {tools.slice(0, INITIAL_VISIBLE_TOOLS).map(renderTool)}
       </div>
+
+      {tools.length > INITIAL_VISIBLE_TOOLS && (
+        <details className="mt-2">
+          <summary className="w-fit cursor-pointer rounded-sm text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-1">
+            {ui("More detected apps")}
+          </summary>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {tools.slice(INITIAL_VISIBLE_TOOLS).map(renderTool)}
+          </div>
+        </details>
+      )}
 
       {handoffHint && (
         <p

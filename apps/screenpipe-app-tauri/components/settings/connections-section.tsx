@@ -81,7 +81,7 @@ import {
 import { AiToolsCard } from "./ai-tools-card";
 import { GrokBotPanel } from "./grokbot-panel";
 import { isGrokBotDetected, isGrokBotConnected } from "@/lib/grokbot-connection";
-import { CursorLogo } from "./tool-logos";
+import { CursorLogo, GrokLogo } from "./tool-logos";
 
 // ---------------------------------------------------------------------------
 // Utility functions (unchanged)
@@ -489,16 +489,6 @@ function ClaudeLogo({ className }: { className?: string }) {
   );
 }
 
-
-function GrokLogo({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg" className={className}>
-      <rect width="512" height="512" rx="115" fill="#000"/>
-      <path fill="#fff" d="M318 150h54L216 362h-54z"/>
-      <path fill="#fff" d="M300 244h52v118h-52z"/>
-    </svg>
-  );
-}
 
 // Brand marks too dark to read on a dark surface sit on a light plate in dark
 // mode instead of being recoloured.

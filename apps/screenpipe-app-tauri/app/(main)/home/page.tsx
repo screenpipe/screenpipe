@@ -126,6 +126,8 @@ import {
   inAppShortcutLabel,
   matchesInAppShortcut,
 } from "@/lib/shortcuts";
+import { CloudAssistantTip } from "@/components/first-run/cloud-assistant-tip";
+import { cloudAssistantAccount } from "@/lib/first-run/cloud-assistant-account";
 import { useFirstRunLearningWindow } from "@/components/first-run/learning-window-provider";
 import {
   TrialActivationSummaryExperience,
@@ -1271,6 +1273,18 @@ function HomeContent() {
     />
   );
 
+  const cloudTipUser = settings.user as AppUser | undefined;
+  const cloudTipAccount = cloudTipUser?.id || cloudTipUser?.clerk_id;
+  const cloudTipAccountOptions = cloudAssistantAccount(cloudTipUser);
+  const cloudTipAfter = firstRunLearning.summaryOpenedAt ?? firstRunLearning.startedAt;
+  const cloudAssistantTip = activeSection === "home" && !workflowsActive && isSettingsLoaded &&
+    !trialActivationLocked && !memoryNoticeState && isManagedDeploymentResolved && !isManagedDeployment &&
+    !enterpriseAccount && !settings.dataSyncEnabled && cloudTipAccount &&
+    cloudTipAccountOptions && firstRunLearning.phase === "done" && cloudTipAfter ? (
+      <CloudAssistantTip key={cloudTipAccount} accountId={cloudTipAccount}
+        eligibleAfter={cloudTipAfter} {...cloudTipAccountOptions} />
+    ) : null;
+
   const persistSidebarLayout = (next: ReturnType<typeof normalizeSidebarNavLayout>) => {
     void updateSettings({ sidebarNavLayout: next });
   };
@@ -1758,7 +1772,7 @@ function HomeContent() {
                   chatShortcutsEnabled={!workflowsActive && activeSection === "home"}
                   sidebarCollapsed={sidebarCollapsed}
                   firstRunLearningEnabled={!workflowsActive && activeSection === "home"}
-                  statusNotice={activeSection === "home" ? memoryStatusNotice : undefined}
+                  statusNotice={activeSection === "home" ? <>{memoryStatusNotice}{cloudAssistantTip}</> : undefined}
                 />
               </div>
             )}

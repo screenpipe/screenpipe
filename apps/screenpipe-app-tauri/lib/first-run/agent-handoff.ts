@@ -5,12 +5,7 @@
 /**
  * Hand the first-run moment to the agent the user already trusts.
  *
- * Setup connects every detected AI tool over MCP in a native background task
- * (`skills.rs::connect_detected_ai_tools_in_background`), so by the time the
- * first-run summary resolves, Claude, Cursor, or Codex can already query this
- * machine.
- * That is the product thesis, and it is also the stickiest thing we measure:
- * MCP users repeat across days at 48% against a 7-9% D7 baseline.
+ * The user can connect a detected AI tool during setup or in Settings.
  *
  * So the summary should not be the end of the road. It should be the moment we
  * point at an agent and let it answer from real captured context.
