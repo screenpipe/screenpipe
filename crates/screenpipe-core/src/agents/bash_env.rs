@@ -43,7 +43,7 @@ pub const WRAPPER_SCRIPT: &str = r#"# screenpipe — auto-injected by pi-agent b
 # Transparently adds Authorization: Bearer to curl calls that target the
 # local screenpipe API/app server, tags them with x-screenpipe-session
 # (the chat/pipe that owns this agent, from SCREENPIPE_SESSION_ID) so
-# owned-browser and notification source links route to the right chat, and — when
+# notification source links route to the right chat, and — when
 # SCREENPIPE_FILTER_PII=1 — rewrites any /search URL to include filter_pii=1
 # so responses are PII-redacted before Pi sees them. Other curl calls pass
 # through unchanged — the token never leaks to third-party hosts.
@@ -70,11 +70,6 @@ curl() {
   local key sid has_local=0 add_filter=0 arg
   local -a out=() hdrs=()
   key="$(_sp_auth_key)"
-  # Chat/session this agent runs under. The owned-browser is a singleton shared
-  # by every chat and background pipe, so we tag local API calls with the owner
-  # (x-screenpipe-session); the navigate handler rides it to the frontend so a
-  # background pipe's page doesn't pop into whatever chat is on screen. Empty
-  # for spawn paths that don't set it — then the call is simply untagged.
   sid="${SCREENPIPE_SESSION_ID:-}"
   if [ "${SCREENPIPE_FILTER_PII:-}" = "1" ]; then
     add_filter=1
@@ -263,14 +258,13 @@ mod tests {
         );
         assert!(
             WRAPPER_SCRIPT.contains("x-screenpipe-session"),
-            "wrapper must send the owner header so navigations route to the right chat"
+            "wrapper must send the owner header for session attribution"
         );
     }
 
     /// End-to-end: the shim adds `x-screenpipe-session: <id>` to local API
     /// calls when `SCREENPIPE_SESSION_ID` is set, and never leaks it to
-    /// third-party hosts. This is the production path that lets a background
-    /// pipe's owned-browser navigation be ignored by an unrelated chat.
+    /// third-party hosts.
     #[test]
     #[cfg(unix)]
     fn shim_tags_session_header_for_local_only() {
@@ -301,7 +295,7 @@ mod tests {
             .env("SCREENPIPE_LOCAL_API_KEY", "sp-test")
             .env("SCREENPIPE_SESSION_ID", "conv-abc-123")
             .arg("-c")
-            .arg("curl -X POST http://localhost:3030/connections/browsers/owned-default/navigate")
+            .arg("curl -X POST http://localhost:3030/connections")
             .status()
             .unwrap();
         assert!(status.success());

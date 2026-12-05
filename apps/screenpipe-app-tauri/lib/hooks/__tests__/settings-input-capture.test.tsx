@@ -39,7 +39,6 @@ vi.mock("@/lib/utils/tauri", () => ({
     getCloudToken: async () => null,
     setCloudToken: async () => {},
     reencryptStore: async () => {},
-    setBrowserCookieAccessState: async () => {},
   },
 }));
 

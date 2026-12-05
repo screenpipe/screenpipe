@@ -242,7 +242,7 @@ export function classifyCurl(cmd: string): CurlPresentation | null {
     return { label: `Got speaker #${id}` };
   }
 
-  if (path === "/connections/browsers/owned-default/navigate") {
+  if (/^\/connections\/browsers\/[^/]+\/navigate$/.test(path)) {
     const body = curlBodyJson(cmd);
     if (body && typeof body.url === "string") {
       const target = webTargetFromUrlString(body.url, "navigate");
@@ -250,7 +250,7 @@ export function classifyCurl(cmd: string): CurlPresentation | null {
     }
     return { label: "Navigated agent browser" };
   }
-  if (path === "/connections/browsers/owned-default/eval") {
+  if (/^\/connections\/browsers\/[^/]+\/eval$/.test(path)) {
     const body = curlBodyJson(cmd);
     if (body && typeof body.url === "string") {
       const target = webTargetFromUrlString(body.url, "eval");

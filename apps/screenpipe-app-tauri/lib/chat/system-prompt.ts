@@ -224,7 +224,6 @@ export function buildAppAwarenessContext({
   maxApps?: number;
 }): string {
   const normalizedConnections = connections
-    .filter((connection) => connection.id !== "owned-default")
     .map((connection) => ({
       ...connection,
       matchTokenSequences: [

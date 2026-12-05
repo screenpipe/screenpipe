@@ -38,8 +38,6 @@ tauri = { version = "=2.11.2", features = [
   "tray-icon",
   "image-png",
   "image-ico",
-  # Embedded child webview (the agent-controlled browser sidebar) requires
-  # WindowBuilder::add_child, which is currently behind the unstable feature.
   "unstable",
 ] }
 tauri-utils = { version = "=2.9.3", features = [] }

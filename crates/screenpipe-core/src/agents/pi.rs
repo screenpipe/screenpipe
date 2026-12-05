@@ -2125,12 +2125,8 @@ impl PiExecutor {
             cmd.env("SCREENPIPE_MCP_SERVER_ALLOWLIST", ids.join(","));
         }
 
-        // Tag this run's local API calls with the owning chat/session so the
-        // owned-browser sidebar can route navigations to the right chat (the
-        // bash shim reads SCREENPIPE_SESSION_ID and adds x-screenpipe-session;
-        // the navigate handler forwards it to the frontend). For pipes this is
-        // `pipe:<name>`, which never matches an open chat's conversationId, so a
-        // background pipe's browser stays out of whatever chat is on screen.
+        // Tag local API calls with the originating session. The bash shim
+        // reads SCREENPIPE_SESSION_ID and adds x-screenpipe-session.
         if let Some(owner) = session_owner {
             cmd.env("SCREENPIPE_SESSION_ID", owner);
             // Expose the bare pipe name for extensions (e.g. register-artifact)

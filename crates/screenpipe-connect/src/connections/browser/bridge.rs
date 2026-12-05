@@ -55,11 +55,6 @@ struct WsCookieRequest<'a> {
 pub enum EvalError {
     #[error("browser not connected")]
     NotConnected,
-    // Shared by every `Browser` backend (Chrome extension *and* the embedded
-    // owned webview), so the wording must not name a specific transport — an
-    // owned-browser failure used to print "failed to send to extension", which
-    // wrongly implicated the user's Chrome extension. `{0}` carries the
-    // backend-specific detail.
     #[error("failed to send command to browser: {0}")]
     SendFailed(String),
     #[error("browser disconnected before responding")]

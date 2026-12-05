@@ -339,9 +339,6 @@ impl ServerCore {
         chat_destination: Option<
             screenpipe_core::agents::chat_destination::ChatDestinationDispatch,
         >,
-        owned_browser: Option<
-            std::sync::Arc<screenpipe_connect::connections::browser::OwnedBrowser>,
-        >,
         // App-scoped cloud-token handle. Outlives Server (which is recreated
         // on every recording restart) so a token pushed via `set_cloud_token`
         // survives capture toggles and is automatically picked up by the next
@@ -713,7 +710,6 @@ impl ServerCore {
                 }
             }
         }
-        server.owned_browser = owned_browser;
 
         // Handles to the background schedulers created below, kept on Self so
         // `shutdown()` can stop them (they hold DB / secret-pool references).
