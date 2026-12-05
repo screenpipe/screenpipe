@@ -402,9 +402,13 @@ describe("agent handoff on the ready summary", () => {
     expect(screen.getByTestId("first-run-open-summary")).toBeInTheDocument();
   });
 
-  it("keeps cloud Connect actions out of the first summary", () => {
+  it("keeps the provider picker out of the first summary", () => {
     render(<FirstRunLearningBanner />);
     expect(screen.getByRole("button", { name: "Open the summary" })).toBeVisible();
+    expect(screen.queryByText("Use with your AI")).not.toBeInTheDocument();
+    for (const name of ["Grok Bot", "Muse", "Instinct"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
     expect(screen.queryByRole("button", { name: "Connect ChatGPT Dots" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect Claude Duet" })).toBeNull();
   });

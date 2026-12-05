@@ -23,7 +23,6 @@ import { useFirstRunLearningWindow } from "@/components/first-run/learning-windo
 import type { AgentHandoffTarget } from "@/lib/first-run/agent-handoff";
 import { useGT } from "gt-react";
 
-import { UseWithAssistant } from "./use-with-assistant";
 
 
 function FirstRunConnectedAgentsFooter({
@@ -162,8 +161,6 @@ export function FirstRunReadyPanel({
         hint={handoffHint}
         onPickAgent={onPickAgent}
       />
-
-      <UseWithAssistant providers={["grokbot", "muse", "instinct"]} />
 
       <div className="flex items-center justify-between gap-4 border-t border-border px-4 py-3">
         <p className="text-[10px] leading-relaxed text-muted-foreground">
