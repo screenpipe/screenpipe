@@ -3550,10 +3550,7 @@ async fn browser_run_eval(
     };
 
     let timeout = std::time::Duration::from_secs(body.timeout_secs.unwrap_or(30).min(120));
-    match browser
-        .eval(&body.code, body.url.as_deref(), timeout)
-        .await
-    {
+    match browser.eval(&body.code, body.url.as_deref(), timeout).await {
         Ok(r) => {
             let status = if r.ok {
                 StatusCode::OK
