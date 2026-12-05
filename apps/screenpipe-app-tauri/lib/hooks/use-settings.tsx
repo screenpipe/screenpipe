@@ -266,18 +266,11 @@ export interface ChatConversation {
 	 *  Absent on files written before CAS landed — treated as 0, which makes
 	 *  legacy writers merge rather than clobber. */
 	rev?: number;
-	/** Last URL the agent navigated the embedded browser sidebar to.
-	 *  Drives the right-side `<BrowserSidebar />` panel: when the user
-	 *  re-opens this conversation the panel restores to this URL.
-	 *  Cleared (set to undefined) when the user closes the sidebar. */
+	/** Legacy browser panel state retained for saved-conversation compatibility. */
 	browserState?: {
 		url: string;
 		updatedAt: number;
-		/** User-chosen panel width in CSS pixels. Defaults to 480 if unset.
-		 *  Persisted so re-opening the chat restores the same layout. */
 		width?: number;
-		/** User has hidden the panel (still has a saved URL — a small
-		 *  "re-open" button is shown in the chat header). */
 		collapsed?: boolean;
 	};
 	/** Title source priority: user > ai > fallback. Used to prevent

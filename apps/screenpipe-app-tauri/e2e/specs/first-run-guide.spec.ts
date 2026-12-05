@@ -163,7 +163,7 @@ describe("First-run guide (#5407)", function () {
     // z-index lift below the sibling scrim → visible but dead.
     await browser.execute(() => {
       const host = document.querySelector(
-        "[data-browser-panel-host]",
+        "[data-chat-panel-host]",
       ) as HTMLElement | null;
       if (host) host.style.transform = "translateZ(0)";
     });
@@ -181,7 +181,7 @@ describe("First-run guide (#5407)", function () {
     } finally {
       await browser.execute(() => {
         const host = document.querySelector(
-          "[data-browser-panel-host]",
+          "[data-chat-panel-host]",
         ) as HTMLElement | null;
         if (host) host.style.transform = "";
       });

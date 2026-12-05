@@ -1313,14 +1313,12 @@
         "chat",
         "chat-tabs",
         "chat-split-pane",
-        "owned-browser",
-        "browser-session-consent",
         "right-panel-tabs"
       ],
       "criticality": "high",
       "confidence": "strong",
       "ux": "real-user-flow",
-      "notes": "Native pointer clicks reach tabs, close, and new-chat controls above the window drag region; unused mount placeholders do not create extra untitled tabs. Multiple real chats remain in a non-destructive working set, a second live transcript stays visible, and promoting it swaps primary composer ownership. Back-to-back owned-browser navigation and consent events keep the login prompt visible without a false loading animation, retain the current address, and render both browser chrome rows at 36px."
+      "notes": "Native pointer clicks reach tabs, close, and new-chat controls above the window drag region; unused mount placeholders do not create extra untitled tabs. Multiple real chats remain in a non-destructive working set, a second live transcript stays visible, and promoting it swaps primary composer ownership. The right sidebar offers files and outputs, and background browser navigation never opens visible browser controls."
     },
     {
       "spec": "owned-browser-tabs.spec.ts",
@@ -3119,25 +3117,6 @@
       "confidence": "strong",
       "ux": "synthetic",
       "notes": "Logout must not be resurrected by an in-flight loadUser. Logs in via a synthetic deep-link (?api_key=) with a mocked /api/user fetch, makes the fetch slow, fires it, then clicks logout while it is pending and asserts the slow response cannot re-write the user (the 'logout needs two clicks' bug). Covers the auth-generation guard in use-settings.tsx."
-    },
-    {
-      "spec": "zz-owned-browser-background-nav.spec.ts",
-      "platforms": [
-        "windows",
-        "macos"
-      ],
-      "layers": [
-        "os-integration",
-        "window-lifecycle"
-      ],
-      "features": [
-        "owned-browser",
-        "window-lifecycle"
-      ],
-      "criticality": "low",
-      "confidence": "smoke",
-      "ux": "command",
-      "notes": "Owned browser background navigation visibility."
     },
     {
       "spec": "zzz-browser-state-chat-switch.spec.ts",

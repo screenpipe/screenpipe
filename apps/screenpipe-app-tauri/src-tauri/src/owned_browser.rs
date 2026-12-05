@@ -808,16 +808,11 @@ impl TauriOwnedHandle {
             // is `None` for the plain `eval` entry point (snapshot, code-only
             // eval), which is fine — those don't pass a url, so this branch and
             // its navigate event don't fire.
-            prepare_navigation(&self.app, &self.state, parsed, owner, true).await;
+            prepare_navigation(&self.app, &self.state, parsed, owner, false).await;
         }
 
-        // If no child webview is attached — e.g. a background/scheduled pipe
-        // whose browser sidebar panel was never opened — create a hidden,
-        // offscreen one on demand instead of failing. The navigate/eval logic
-        // below already runs against a hidden webview, so this never paints over
-        // whatever the user is currently looking at. When the sidebar later
-        // mounts, `ensure_child_bounds` adopts this same child and positions it
-        // into the panel — a seamless handoff.
+        // The desktop has no visible browser panel. Attach an offscreen
+        // webview on demand for agent and scheduled browser operations.
         let active = match self.state.active().await {
             Some(child) => child,
             None => ensure_background_child(&self.app, &self.state).await?,
@@ -830,9 +825,7 @@ impl TauriOwnedHandle {
         // (WKWebView evals while hidden) and only shows on Windows, where a
         // hidden WebView2 controller no-ops the script. `shown_for_eval` records
         // whether we revealed it, so we only hide afterwards on the platform
-        // that actually showed it. URL navigations still defer showing until
-        // after the optional session-access prompt so the sidebar can explain
-        // the request before any native webview covers it.
+        // that actually showed it.
         let was_visible = self.state.is_visible().await;
         let mut shown_for_eval = false;
         if !was_visible && target_url.is_none() {
@@ -845,7 +838,6 @@ impl TauriOwnedHandle {
         // hidden/offscreen, leaving the request waiting forever for a title
         // marker that would never be written.
         if let Some(parsed) = target_url {
-            inject_cookies_for_url(&self.app, &parsed).await?;
             if !was_visible {
                 shown_for_eval = show_native_for_background_eval(&active, &self.state).await;
             }
@@ -1055,37 +1047,13 @@ impl OwnedWebviewHandle for TauriOwnedHandle {
         self.state.active().await.is_some() || !self.app.webview_windows().is_empty()
     }
 
-    /// Native fire-and-forget navigate. Bypasses the eval round-trip so
-    /// the HTTP caller doesn't sit in a 30s polling loop waiting for a
-    /// `document.title` marker that real-world pages clobber with their
-    /// own titles. The frontend sidebar listens for `NAVIGATE_EVENT` and
-    /// reveals/positions the webview itself.
+    /// Navigate the offscreen browser used by agents and scheduled tasks.
     async fn navigate(&self, url: &str, owner: Option<&str>) -> Result<(), String> {
         let parsed: url::Url = normalize_url(url)?;
 
-        // Push the user's real-browser cookies for this host into
-        // WKHTTPCookieStore before issuing the navigate, so the request
-        // ships logged-in. This is the agent's primary path
-        // (POST /connections/browsers/owned-default/eval — see the
-        // OwnedBrowser trait impl in screenpipe-connect); without this
-        // hook the agent always lands on the logged-out version of the
-        // site even though the Tauri-command-driven sidebar restore
-        // path was injecting correctly.
-        prepare_navigation(&self.app, &self.state, &parsed, owner, true).await;
-        inject_cookies_for_url(&self.app, &parsed).await?;
-
-        // Attach a hidden offscreen child on demand if none exists, so a
-        // background/scheduled pipe can navigate without the sidebar ever being
-        // opened. Do NOT force the native webview visible here. Whether the
-        // panel is on screen is a frontend concern — the chat layer that hosts
-        // `<BrowserSidebar />` is `display:none` whenever the user is on Meeting
-        // notes / Timeline / Settings / etc. The sidebar reveals and positions
-        // the webview via `owned_browser_set_bounds` only when its host is
-        // actually visible, and hides it otherwise (the `offsetParent === null`
-        // guard in browser-sidebar.tsx). A background agent/pipe navigate that
-        // called `show()` here would pop the native browser over whatever the
-        // user is looking at. The navigate still loads while hidden, so the page
-        // is ready when the sidebar next reveals it.
+        // The desktop no longer presents a browser-session consent prompt.
+        // Keep this browser isolated from the user's external browser sessions.
+        prepare_navigation(&self.app, &self.state, &parsed, owner, false).await;
         match ensure_background_child(&self.app, &self.state).await {
             Ok(active) => {
                 active
@@ -1094,7 +1062,7 @@ impl OwnedWebviewHandle for TauriOwnedHandle {
                 self.state.clear_pending_url().await;
             }
             // No window to host a webview yet (cold start). Keep the pending URL
-            // queued so the sidebar consumes it once it mounts, as before.
+            // queued until a webview is available.
             Err(e) => {
                 debug!("owned-browser navigate queued (no webview yet): {e}");
             }
@@ -1941,25 +1909,8 @@ pub(crate) async fn detach_for_harness() -> Result<(), String> {
     Ok(())
 }
 
-/// Cross-platform cookie pre-navigate hook. Resolves the URL's host,
-/// reads cookies from every supported real browser via
-/// `owned_browser_cookies::cookies_for_host`, and dispatches them to
-/// the platform's webview cookie-store API. Called from every path
-/// that issues `webview.navigate(...)` against the owned browser:
-/// - the `owned_browser_navigate` Tauri command (frontend sidebar
-///   restoring per-conversation state),
-/// - `TauriOwnedHandle::navigate` (agent's fire-and-forget native
-///   navigate via the connect HTTP API),
-/// - `TauriOwnedHandle::eval` when a target URL is supplied (agent's
-///   eval-with-navigate path).
-/// Cookie read/injection failures still fail open, but unresolved user consent
-/// fails closed. If we know the user has a real-browser session and cannot get
-/// a yes/no answer, silently loading the logged-out page makes agents think the
-/// browser is broken or authenticated when it is neither.
-async fn inject_cookies_for_url(app: &AppHandle, url: &url::Url) -> Result<(), String> {
-    inject_cookies_for_url_for_state(app, url, &browser_state()).await
-}
-
+/// Cookie pre-navigate hook for legacy desktop browser commands. The
+/// headless agent transport uses its own page session without this hook.
 async fn inject_cookies_for_url_for_state(
     app: &AppHandle,
     url: &url::Url,

@@ -6,7 +6,6 @@ import {
   ArrowLeft,
   ArrowRight,
   FileText,
-  Globe2,
   Plug,
   PanelRightClose,
 } from "lucide-react";
@@ -18,7 +17,6 @@ export function ChatPanelHome({
   onViewChange,
   outputs,
   paths,
-  onOpenBrowser,
   onOpenFile,
   onClose,
 }: {
@@ -26,7 +24,6 @@ export function ChatPanelHome({
   onViewChange: (view: "home" | "files") => void;
   outputs: SourceCitation[];
   paths: string[];
-  onOpenBrowser: () => void;
   onOpenFile: (path: string) => void;
   onClose: () => void;
 }) {
@@ -49,12 +46,6 @@ export function ChatPanelHome({
     ]).values(),
   ];
   const destinations = [
-    {
-      label: ui("Browser"),
-      detail: ui("Open a website beside your conversation."),
-      Icon: Globe2,
-      run: onOpenBrowser,
-    },
     {
       label: ui("Files and outputs"),
       detail: files.length
@@ -108,7 +99,7 @@ export function ChatPanelHome({
             </h2>
             <p className="mt-2 text-sm leading-6 text-muted-foreground">
               {ui(
-                "Browse a page, revisit a result, or connect an app while you chat.",
+                "Revisit a result or connect an app while you chat.",
               )}
             </p>
             <div className="mt-6 space-y-2">

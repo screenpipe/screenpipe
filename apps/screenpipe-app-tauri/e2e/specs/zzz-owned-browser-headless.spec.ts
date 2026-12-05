@@ -24,10 +24,9 @@
  *
  * Headless background ops attach the child to a dedicated OFF-SCREEN host
  * window (not `home`), so they do not disturb `home`'s WebDriver handle. The
- * LAST test, however, reveals the browser via the sidebar (`owned_browser_set_bounds`
- * with `parent: "home"`), which reparents the child onto `home` and — per the
- * harness note in `zz-owned-browser-background-nav` — tears down `home`'s
- * WebDriver handle via `Window::add_child`. This spec must therefore RUN LAST
+ * LAST test uses `owned_browser_set_bounds` with `parent: "home"` to reveal the
+ * browser. Reparenting the child onto `home` tears down its WebDriver handle via
+ * `Window::add_child`. This spec must therefore RUN LAST
  * (its filename sorts after `zzz-browser-state-chat-switch`). To stay robust
  * regardless, every Tauri command is issued from a separate `search` window,
  * every browser command goes over the local HTTP API (context-independent), and
