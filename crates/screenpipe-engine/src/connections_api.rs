@@ -3341,10 +3341,8 @@ async fn browser_run_navigate(
 
     // Owner of this navigation — the chat/session id the calling agent or pipe
     // runs under. Injected by the agent's curl shim (see
-    // `screenpipe-core::agents::bash_env`) as `x-screenpipe-session`. It rides
-    // the navigate event to the frontend so the embedded owned-browser sidebar
-    // can ignore navigations that belong to a chat other than the one on
-    // screen (the singleton browser is otherwise shared by every chat + pipe).
+    // `screenpipe-core::agents::bash_env`) as `x-screenpipe-session` and
+    // forwarded to the browser adapter for navigation events.
     let owner = headers
         .get("x-screenpipe-session")
         .and_then(|v| v.to_str().ok())

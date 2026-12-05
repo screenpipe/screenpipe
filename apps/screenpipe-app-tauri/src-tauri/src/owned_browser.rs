@@ -661,8 +661,8 @@ struct TauriOwnedHandle {
 /// When the child is parented to the off-screen background host, `show()` is
 /// safe on every platform: it makes WebKit/WebView2 service JavaScript while
 /// still painting far outside any real display. We keep `state.visible = false`
-/// in that case because the user-facing browser panel is still closed.
-/// Otherwise, macOS keeps hidden sidebar children hidden; Windows/WebView2
+/// because the offscreen host does not appear on any display.
+/// For an on-screen parent, macOS keeps hidden children hidden. Windows/WebView2
 /// still needs a temporary reveal to execute script against an on-screen parent.
 #[allow(unused_variables)]
 async fn show_native_for_background_eval(active: &Webview<Wry>, state: &OwnedBrowserState) -> bool {
@@ -1824,10 +1824,7 @@ pub async fn owned_browser_clear_browsing_data(app: AppHandle) -> Result<(), Str
     let _ = app;
     let state = browser_state();
     let Some(active) = state.active().await else {
-        return Err(
-            "owned browser has no active webview to clear (open the browser panel first)"
-                .to_string(),
-        );
+        return Err("owned browser has no active webview to clear".to_string());
     };
     active
         .clear_all_browsing_data()

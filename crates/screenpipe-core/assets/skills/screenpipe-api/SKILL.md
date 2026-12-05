@@ -482,7 +482,7 @@ curl -H "Authorization: Bearer $SCREENPIPE_LOCAL_API_KEY" \
 # also: /connections/google-calendar/events , /connections/ics-calendar/events
 ```
 
-**Browser control (`owned-default`)** — an embedded browser, shown in the chat. Cookies persist (isolated profile); password fields are stripped from snapshots. Try snapshot first; reach for eval only when needed.
+**Background browser (`owned-default`)** — runs offscreen in its own browsing session. Use an explicitly paired browser for sites that need your browser login. Snapshots omit password fields. Try snapshot first and use eval when needed.
 ```bash
 # Navigate → {"ok":true,"url":"<final>"}
 curl -X POST -H "Authorization: Bearer $SCREENPIPE_LOCAL_API_KEY" -H "Content-Type: application/json" \

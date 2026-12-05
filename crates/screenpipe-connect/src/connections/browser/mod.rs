@@ -76,11 +76,8 @@ pub trait Browser: Send + Sync {
     /// Like [`eval`](Self::eval) but tags any navigation the eval triggers
     /// (the owned webview treats a non-`None` `url` as a navigate-and-eval)
     /// with the chat/session that issued it. Same purpose and `owner` formats
-    /// as [`navigate_with_owner`](Self::navigate_with_owner): the tag flows to
-    /// the embedded owned-browser sidebar so a background pipe's
-    /// navigate-then-scrape call doesn't pop its page into an unrelated chat.
-    /// Default impl ignores `owner` and behaves exactly like `eval`; only the
-    /// owned browser, whose webview is user-visible, overrides it.
+    /// as [`navigate_with_owner`](Self::navigate_with_owner).
+    /// The default implementation ignores `owner` and behaves like `eval`.
     async fn eval_with_owner(
         &self,
         code: &str,
@@ -117,14 +114,10 @@ pub trait Browser: Send + Sync {
     }
 
     /// Like [`navigate`](Self::navigate) but tags the navigation with the
-    /// chat/session that issued it. `owner` flows to the frontend navigate
-    /// event so the embedded owned-browser sidebar — a singleton shared by
-    /// every chat and background pipe — can ignore navigations that belong to a
-    /// conversation other than the one on screen. Default impl ignores `owner`
-    /// and behaves exactly like `navigate`; only the owned browser, whose
-    /// webview is user-visible, overrides it. `owner` formats: a chat session
-    /// id (equals the frontend `conversationId`) or `pipe:<name>` for a
-    /// background pipe; `None` means "the chat on screen" and is always honored.
+    /// chat/session that issued it. The owned browser includes this tag in
+    /// navigation events. The default implementation behaves like `navigate`.
+    /// Pass a chat session ID, `pipe:<name>` for a background pipe, or `None`
+    /// to omit the tag.
     async fn navigate_with_owner(&self, url: &str, _owner: Option<&str>) -> Result<(), EvalError> {
         self.navigate(url).await
     }

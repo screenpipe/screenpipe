@@ -38,7 +38,7 @@ tauri = { version = "=2.11.2", features = [
   "tray-icon",
   "image-png",
   "image-ico",
-  # Embedded child webview (the agent-controlled browser sidebar) requires
+  # The offscreen agent browser's child webview requires
   # WindowBuilder::add_child, which is currently behind the unstable feature.
   "unstable",
 ] }
