@@ -824,11 +824,7 @@ export function StandaloneChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Live read-only sessions keep their messages in the chat store, not in this
-  // component's local agent buffer. Pipe watches are written by their event
-  // writer; imported Codex/Claude chats are written by the JSONL watcher. Read
-  // both directly so a provider append cannot wait on a second local-state
-  // adoption path before it appears in the open chat.
+  // Pipe watches and saved external chats display messages from the chat store.
   const storeBackedMessages = useChatStore((state) => {
     if (!conversationId) return undefined;
     const session = state.sessions[conversationId];
