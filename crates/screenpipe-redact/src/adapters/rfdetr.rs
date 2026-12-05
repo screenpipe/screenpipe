@@ -77,7 +77,7 @@ use crate::RedactError;
 use crate::SpanLabel;
 
 const RFDETR_NAME: &str = "rfdetr";
-pub(crate) const RFDETR_VERSION: u32 = 122; // matches rfdetr_v122a.onnx (W16A32 dl36, 768px, V5 closed-form dual-cutoff Pareto bridge)
+pub(crate) const RFDETR_VERSION: u32 = 130; // matches rfdetr_v130a.onnx (W16A32 dl36, 768px, V5 surgical class-11 secret bridge)
 
 #[cfg(feature = "onnx-cpu")]
 const NUM_CLASSES: usize = 12;
@@ -192,14 +192,14 @@ impl Default for RfdetrConfig {
 }
 
 impl RfdetrConfig {
-    /// `~/.screenpipe/models/rfdetr_v122a.onnx`. Created lazily by
+    /// `~/.screenpipe/models/rfdetr_v130a.onnx`. Created lazily by
     /// [`Self::ensure_model_present`] on first run.
     pub fn default_model_path() -> PathBuf {
         dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".screenpipe")
             .join("models")
-            .join("rfdetr_v122a.onnx")
+            .join("rfdetr_v130a.onnx")
     }
 
     /// `~/.screenpipe/models/pii_role_fusion_v4.onnx` — canonical local cache
@@ -212,22 +212,22 @@ impl RfdetrConfig {
             .join("pii_role_fusion_v4.onnx")
     }
 
-    /// Immutable public download URL for the canonical `rfdetr_v122a.onnx`
+    /// Immutable public download URL for the canonical `rfdetr_v130a.onnx`
     /// (`35.16 MiB` HTTP gzip), pinned to an exact `models-static` commit so a
     /// model bump goes through a deliberate code change (URL + expected SHA-256
     /// + [`RFDETR_VERSION`] all bumped together).
     pub const HF_DOWNLOAD_URL: &'static str =
-        "https://raw.githubusercontent.com/screenpipe/privacy-filter/fa60392b187158e3e81226085d3967001e66b1a9/rfdetr_v122a.onnx";
+        "https://raw.githubusercontent.com/screenpipe/privacy-filter/53c62ba346922287d481369772a8b05d25e7b5f3/rfdetr_v130a.onnx";
 
-    /// Expected SHA-256 of the canonical `rfdetr_v122a.onnx`. Verified
+    /// Expected SHA-256 of the canonical `rfdetr_v130a.onnx`. Verified
     /// after every download before atomic rename into place.
     pub const EXPECTED_SHA256: &'static str =
-        "4a77b22f80d238516ad028533af22a0dfcb91e6c14a7f329c9834866c791d56f";
+        "32cb076c10bd1371d058cbb88717ba5afc60abb1baf7a862281a3d28f2d80f80";
 
     /// Pinned public download URL + SHA-256 for `pii_role_fusion_v4.onnx`
     /// (`1.68 MiB` HTTP gzip; combined `36.84 MiB < 40 MB`).
     pub const ROLE_HF_DOWNLOAD_URL: Option<&'static str> = Some(
-        "https://raw.githubusercontent.com/screenpipe/privacy-filter/fa60392b187158e3e81226085d3967001e66b1a9/pii_role_fusion_v4.onnx",
+        "https://raw.githubusercontent.com/screenpipe/privacy-filter/53c62ba346922287d481369772a8b05d25e7b5f3/pii_role_fusion_v4.onnx",
     );
     pub const ROLE_EXPECTED_SHA256: Option<&'static str> =
         Some("5dec3c65565b1229b40be401fb7246f962a8099694e0cefcf13f04555ca14789");
@@ -1375,18 +1375,18 @@ mod tests {
 
     #[test]
     fn shipped_model_constants_are_coherent() {
-        assert_eq!(RFDETR_VERSION, 122, "model bump must move the version");
+        assert_eq!(RFDETR_VERSION, 130, "model bump must move the version");
         assert!(
-            RfdetrConfig::default_model_path().ends_with(Path::new("rfdetr_v122a.onnx")),
+            RfdetrConfig::default_model_path().ends_with(Path::new("rfdetr_v130a.onnx")),
             "default filename must track RFDETR_VERSION"
         );
         assert!(
-            RfdetrConfig::HF_DOWNLOAD_URL.ends_with("/rfdetr_v122a.onnx"),
+            RfdetrConfig::HF_DOWNLOAD_URL.ends_with("/rfdetr_v130a.onnx"),
             "download URL must track RFDETR_VERSION"
         );
         assert_eq!(
             RfdetrConfig::EXPECTED_SHA256,
-            "4a77b22f80d238516ad028533af22a0dfcb91e6c14a7f329c9834866c791d56f"
+            "32cb076c10bd1371d058cbb88717ba5afc60abb1baf7a862281a3d28f2d80f80"
         );
         assert_eq!(
             RfdetrConfig::ROLE_EXPECTED_SHA256,
@@ -1399,7 +1399,7 @@ mod tests {
         let p = RfdetrConfig::default_model_path();
         let expected_suffix = Path::new(".screenpipe")
             .join("models")
-            .join("rfdetr_v122a.onnx");
+            .join("rfdetr_v130a.onnx");
         assert!(
             p.ends_with(&expected_suffix),
             "default path {} should end with {}",
@@ -1468,7 +1468,7 @@ mod tests {
         // (Real download path is exercised by integration tests off
         // the unit-test harness.)
         let d = tempdir().unwrap();
-        let p = d.path().join("models").join("rfdetr_v122a.onnx");
+        let p = d.path().join("models").join("rfdetr_v130a.onnx");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, b"not the real model").unwrap();
         let cfg = RfdetrConfig {

@@ -1497,7 +1497,7 @@ impl ServerCore {
                 .with_database_error_hook(redact_database_error_hook.clone())
                 .spawn_with_shutdown(redact_shutdown.clone());
             } else {
-                // Local mode: V5 rfdetr_v122a + pii_role_fusion_v4 ONNX.
+                // Local mode: V5 rfdetr_v130a + pii_role_fusion_v4 ONNX.
                 // First-run downloads ~36.8 MiB HTTP gzip from the pinned
                 // public mirror and verifies SHA-256 before atomic rename
                 // into ~/.screenpipe/models/. The concrete model name +
