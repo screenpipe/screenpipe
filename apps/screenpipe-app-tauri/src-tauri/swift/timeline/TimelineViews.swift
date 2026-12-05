@@ -574,8 +574,8 @@ struct TimelineControlBar: View {
             }
         }
         .buttonStyle(TimelineControlStyle())
-        .accessibilityLabel(uiText("daily summary"))
-        .help(uiText("Generate a summary for this day"))
+        .accessibilityLabel(uiText("day recap"))
+        .help(uiText("Open Day Recap for this day"))
     }
 
     private var searchAction: some View {

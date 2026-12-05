@@ -40,7 +40,7 @@ vi.mock("@/components/chat/standalone/hooks/use-chat-prefill-events", () => ({
   useChatPrefillEvents: () => ({ claimPrefillHandling: vi.fn() }),
 }));
 
-import { useChatConversationRoutingEvents } from "./use-chat-window-events";
+import { useChatConversationRoutingEvents, useChatPrefillListener } from "./use-chat-window-events";
 import { useChatStore } from "@/lib/stores/chat-store";
 
 const savedConversation = {
@@ -172,4 +172,52 @@ describe("current conversation routing", () => {
       id: savedConversation.id,
     });
   });
+});
+
+
+it("opens a new conversation before applying an editable prefill", async () => {
+  const calls: string[] = [];
+  const startNew = vi.fn(async () => { calls.push("new"); });
+  const setInput = vi.fn(() => { calls.push("input"); });
+  const sendMessage = vi.fn();
+  renderHook(() => useChatPrefillListener({
+    startNewConversationRef: { current: startNew },
+    setIsPreparingPrefill: vi.fn(),
+    setPrefillContext: vi.fn(),
+    setPrefillFrameId: vi.fn(),
+    setPrefillSource: vi.fn(),
+    setPastedImages: vi.fn(),
+    setInput,
+    inputRef: { current: null },
+    piStreamingTextRef: { current: "" },
+    piMessageIdRef: { current: null },
+    piContentBlocksRef: { current: [] },
+    optimisticSteerRef: { current: null },
+    piLastErrorRef: { current: null },
+    piSessionIdRef: { current: "existing-chat" },
+    piSessionSyncedRef: { current: true },
+    autoSendBypassRef: { current: false },
+    sendMessageRef: { current: sendMessage },
+    setIsLoading: vi.fn(),
+    setIsStreaming: vi.fn(),
+    setMessages: vi.fn(),
+    setConversationId: vi.fn(),
+    openFilePreview: vi.fn(),
+  }));
+
+  await act(async () => {
+    await mocks.listeners.get("chat-prefill")?.({
+      payload: {
+        targetWindow: "home",
+        newConversation: true,
+        context: "",
+        prompt: "Recap July 25",
+      },
+    });
+  });
+
+  expect(startNew).toHaveBeenCalledWith(expect.any(String));
+  expect(calls).toEqual(["new", "input"]);
+  expect(setInput).toHaveBeenCalledWith("Recap July 25");
+  expect(sendMessage).not.toHaveBeenCalled();
 });

@@ -110,9 +110,6 @@ vi.mock("@/lib/chat-utils", () => ({
 vi.mock("@/lib/notifications/app-server", () => ({
   getAppServerBaseUrl: mocks.getAppServerBaseUrl,
 }));
-vi.mock("@/lib/daily-summary-pi", () => ({
-  runDailySummaryWithPi: mocks.runDailySummaryWithPi,
-}));
 vi.mock("@/lib/activity-history-persistence", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/activity-history-persistence")>();

@@ -1040,6 +1040,7 @@ export function StandaloneChat({
 
   usePipeGenerationCompletion({ isLoading });
   useChatPrefillListener({
+    startNewConversationRef,
     setIsPreparingPrefill,
     setPrefillContext,
     setPrefillFrameId,

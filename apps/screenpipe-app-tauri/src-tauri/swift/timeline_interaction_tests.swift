@@ -331,7 +331,7 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     expect(actionable.count == buttons.count,
            "every button must expose a press action, \(buttons.count - actionable.count) did not")
 
-    if let dailySummary = buttons.first(where: { $0.label == "daily summary" }) {
+    if let dailySummary = buttons.first(where: { $0.label == "day recap" }) {
         _ = TimelineActionBridge.shared.drainEmitted()
         press(dailySummary)
         let actions = TimelineActionBridge.shared.drainEmitted()

@@ -133,6 +133,8 @@ export interface ChatPrefillData {
   /** Base64 image data URLs to attach to the next chat turn. */
   images?: string[];
   autoSend?: boolean;
+  /** Put an editable prefill in a fresh chat, preserving the active draft. */
+  newConversation?: boolean;
   source?: string;
   /** Open the Home window chat instead of the Chat overlay. */
   useHomeChat?: boolean;
@@ -313,7 +315,8 @@ export async function showChatWithPrefill(data: ChatPrefillData): Promise<void> 
 
   if (data.useHomeChat) {
     // Reveal Home chat, including when the Workflows workspace is active.
-    await commands.showWindow({ Home: { page: "home" } });
+    const result = await commands.showWindow({ Home: { page: "home" } });
+    if (result.status === "error") throw new Error(result.error);
   } else {
     // Use show_window_activated, not show_window: this path is reached from
     // notification clicks, which fire from outside the app's active space. The Chat

@@ -9,7 +9,7 @@
     "test": "bun run test:vitest && bun run test:bun",
     "test:vitest": "bun x vitest run --config vitest.config.ts",
     "test:automation-pipe-evals": "bun x vitest run lib/automation-pipe-evals.test.ts components/chat/summary-cards.test.tsx",
-    "test:daily-summary-prompt-evals": "bun x vitest run lib/daily-summary-prompt-evals.test.ts lib/daily-summary-pi.test.ts components/rewind/timeline/daily-summary.test.tsx",
+    "test:daily-summary-prompt-evals": "bun x vitest run lib/daily-summary-prompt-evals.test.ts components/rewind/timeline/daily-summary.test.tsx",
     "eval:daily-summary-agent": "bun scripts/eval-daily-summary-prompt.ts",
     "eval:chart-fence": "bun scripts/eval-chart-fence.ts",
     "eval:activity-episode-retrieval": "bun scripts/eval-activity-episode-retrieval.ts",

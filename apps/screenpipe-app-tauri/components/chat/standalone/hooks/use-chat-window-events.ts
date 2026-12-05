@@ -87,6 +87,7 @@ export function usePipeGenerationCompletion({
 }
 
 interface UseChatPrefillListenerOptions {
+  startNewConversationRef: React.MutableRefObject<(id?: string) => Promise<void>>;
   setIsPreparingPrefill: React.Dispatch<React.SetStateAction<boolean>>;
   setPrefillContext: React.Dispatch<React.SetStateAction<string | null>>;
   setPrefillFrameId: React.Dispatch<React.SetStateAction<number | null>>;
@@ -115,6 +116,7 @@ interface UseChatPrefillListenerOptions {
 }
 
 export function useChatPrefillListener({
+  startNewConversationRef,
   setIsPreparingPrefill,
   setPrefillContext,
   setPrefillFrameId,
@@ -148,10 +150,11 @@ export function useChatPrefillListener({
       frameId?: number;
       images?: string[];
       autoSend?: boolean;
+      newConversation?: boolean;
       source?: string;
       targetWindow?: string;
       filePreviewPath?: string;
-    }>("chat-prefill", (event) => {
+    }>("chat-prefill", async (event) => {
       const {
         context,
         prompt,
@@ -159,6 +162,7 @@ export function useChatPrefillListener({
         frameId,
         images,
         autoSend,
+        newConversation,
         source,
         targetWindow,
         filePreviewPath,
@@ -223,6 +227,11 @@ export function useChatPrefillListener({
           }
         })();
         return;
+      }
+
+      if (newConversation) {
+        await startNewConversationRef.current(crypto.randomUUID());
+        setPrefillFrameId(null);
       }
 
       setIsPreparingPrefill(false);
