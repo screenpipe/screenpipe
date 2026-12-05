@@ -41,8 +41,14 @@ impl SearchInput {
         if !(1..=50).contains(&limit) {
             return Err("limit must be from 1 to 50");
         }
-        if self.sources.iter().any(|source| *source != ChatSource::Screenpipe) {
-            return Err("Import external conversations into Screenpipe before searching saved chats");
+        if self
+            .sources
+            .iter()
+            .any(|source| *source != ChatSource::Screenpipe)
+        {
+            return Err(
+                "Import external conversations into Screenpipe before searching saved chats",
+            );
         }
         Ok(ChatSearchRequest {
             query: self.query,
@@ -142,10 +148,8 @@ mod tests {
 
     #[test]
     fn validates_search_before_discovery() {
-        let input: SearchInput = serde_json::from_value(
-            json!({"query":"decision","limit":5}),
-        )
-        .unwrap();
+        let input: SearchInput =
+            serde_json::from_value(json!({"query":"decision","limit":5})).unwrap();
         let request = input.into_request().unwrap();
         assert_eq!(request.query, "decision");
         assert_eq!(request.sources, vec![ChatSource::Screenpipe]);
