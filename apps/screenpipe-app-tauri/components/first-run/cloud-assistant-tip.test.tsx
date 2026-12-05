@@ -35,22 +35,22 @@ afterEach(() => {
 
 describe("cloud assistant tip", () => {
   it("skips capture before the waiting period or on an inactive flag", () => {
-    const first = render(<CloudAssistantTip accountId={accountId} summaryOpenedAt={new Date().toISOString()} cloudAccess={false} />);
+    const first = render(<CloudAssistantTip accountId={accountId} eligibleAfter={new Date().toISOString()} cloudAccess={false} />);
     first.unmount();
     mocks.variant = "off";
-    render(<CloudAssistantTip accountId={accountId} summaryOpenedAt={openedAt()} cloudAccess={false} />);
+    render(<CloudAssistantTip accountId={accountId} eligibleAfter={openedAt()} cloudAccess={false} />);
     expect(mocks.read).not.toHaveBeenCalled();
   });
 
   it("logs a qualifying control user without showing a tip", async () => {
     mocks.variant = "control";
-    render(<CloudAssistantTip accountId={accountId} summaryOpenedAt={openedAt()} cloudAccess={false} />);
+    render(<CloudAssistantTip accountId={accountId} eligibleAfter={openedAt()} cloudAccess={false} />);
     await waitFor(() => expect(mocks.capture).toHaveBeenCalledWith("cloud_assistant_tip_eligible", expect.objectContaining({ variant: "control" })));
     expect(screen.queryByRole("complementary", { name: "Cloud assistant tip" })).toBeNull();
   });
 
   it("shows a single direct Connect button and reveals the Business option on intent", async () => {
-    const props = { accountId, summaryOpenedAt: openedAt(), cloudAccess: false };
+    const props = { accountId, eligibleAfter: openedAt(), cloudAccess: false };
     const first = render(<CloudAssistantTip {...props} />);
     const connect = await screen.findByRole("button", { name: "Connect ChatGPT Dots" });
     expect(screen.queryByRole("button", { name: "See Business plans" })).toBeNull();

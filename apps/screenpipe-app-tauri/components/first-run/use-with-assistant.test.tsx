@@ -6,12 +6,13 @@ import { UseWithAssistant } from "./use-with-assistant";
 
 const mocks = vi.hoisted(() => ({
   upgrade: vi.fn(async () => {}),
+  review: vi.fn(async () => {}),
   settings: vi.fn(async () => {}),
   open: vi.fn(async () => {}),
   copy: vi.fn(async () => ({ status: "ok" })),
 }));
 vi.mock("@/lib/open-external-url", () => ({ openExternalUrl: mocks.open }));
-vi.mock("@/lib/upgrade-flow", () => ({ openBusinessUpgradeSurface: mocks.upgrade }));
+vi.mock("@/lib/upgrade-flow", () => ({ openBusinessUpgradeSurface: mocks.upgrade, openBusinessPlanReview: mocks.review }));
 vi.mock("@/lib/utils/window", () => ({ openSettingsWindow: mocks.settings }));
 vi.mock("@/lib/utils/tauri", () => ({ commands: { copyTextToClipboard: mocks.copy } }));
 
@@ -42,6 +43,22 @@ describe("assistant onboarding actions", () => {
     fireEvent.click(screen.getByRole("button", { name: action }));
     expect(mocks[target]).toHaveBeenCalledWith(argument);
     expect(mocks.open).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["checkout", "See checkout options", "review payment at checkout", "upgrade"],
+    ["upgrade", "Review Business upgrade", "Review the cost", "review"],
+    ["trial-upgrade", "Review Business upgrade", "ends your Basic trial and starts billing today", "review"],
+  ] as const)("routes the %s option only after the billing CTA", (billing, label, notice, target) => {
+    render(<UseWithAssistant billing={billing} providers={["dots"]} />);
+    fireEvent.click(screen.getByRole("button", { name: "Connect ChatGPT Dots" }));
+    expect(screen.getByText(notice, { exact: false })).toBeVisible();
+    expect(mocks.upgrade).not.toHaveBeenCalled();
+    expect(mocks.review).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(mocks[target]).toHaveBeenCalledWith("cloud-assistant-tip");
+    expect(mocks.open).toHaveBeenCalledTimes(1);
   });
 
   it("opens Connections for Grok Bot", () => {

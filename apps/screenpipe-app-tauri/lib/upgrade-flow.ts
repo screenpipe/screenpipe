@@ -4,6 +4,8 @@
 
 import { emit } from "@tauri-apps/api/event";
 import { openSettingsWindow } from "@/lib/utils/window";
+import { openExternalUrl } from "@/lib/open-external-url";
+import { screenpipeWebUrl } from "@/lib/web-url";
 import type { BusinessBillingInterval } from "@/lib/business-upgrade-offer";
 
 const ENTRY_STORAGE_KEY = "screenpipe-business-upgrade-entry-v1";
@@ -69,6 +71,15 @@ export async function openBusinessUpgradeSurface(
   // If Account is already mounted this focuses immediately. If it is mounting,
   // the persisted entry above is consumed by AccountSection instead.
   await emit("tray-upgrade", { source }).catch(() => {});
+}
+
+/** Open the billing quote. A subscription changes only after web confirmation. */
+export async function openBusinessPlanReview(source: string): Promise<void> {
+  const url = new URL(screenpipeWebUrl("/account/billing", "https://screenpipe.com"));
+  url.searchParams.set("target_plan", "pro");
+  url.searchParams.set("interval", "month");
+  url.searchParams.set("source", source);
+  await openExternalUrl(url.toString());
 }
 
 export function consumeBusinessUpgradeEntry(): StoredEntry | null {

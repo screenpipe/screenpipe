@@ -114,7 +114,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { PlanExpirationNotice } from "@/components/plan-expiration-notice";
-import { canUseDataSync, getEnterpriseAccount, hasVerifiedPaidPlan, type AppUser } from "@/lib/app-entitlement";
+import { getEnterpriseAccount, type AppUser } from "@/lib/app-entitlement";
 import { useTeamSummary } from "@/lib/hooks/use-team-summary";
 import { ActivityLedger } from "@/components/activity-ledger";
 import { ShortcutKeycap } from "@/components/shortcut-keycap";
@@ -127,6 +127,7 @@ import {
   matchesInAppShortcut,
 } from "@/lib/shortcuts";
 import { CloudAssistantTip } from "@/components/first-run/cloud-assistant-tip";
+import { cloudAssistantAccount } from "@/lib/first-run/cloud-assistant-account";
 import { useFirstRunLearningWindow } from "@/components/first-run/learning-window-provider";
 import {
   TrialActivationSummaryExperience,
@@ -1274,15 +1275,14 @@ function HomeContent() {
 
   const cloudTipUser = settings.user as AppUser | undefined;
   const cloudTipAccount = cloudTipUser?.id || cloudTipUser?.clerk_id;
-  const cloudTipAccess = canUseDataSync(cloudTipUser);
-  const cloudTipPlan = cloudTipUser?.subscription_plan?.trim().toLowerCase();
+  const cloudTipAccountOptions = cloudAssistantAccount(cloudTipUser);
+  const cloudTipAfter = firstRunLearning.summaryOpenedAt ?? firstRunLearning.startedAt;
   const cloudAssistantTip = activeSection === "home" && !workflowsActive && isSettingsLoaded &&
     !trialActivationLocked && !memoryNoticeState && isManagedDeploymentResolved && !isManagedDeployment &&
     !enterpriseAccount && !settings.dataSyncEnabled && cloudTipAccount &&
-    hasVerifiedPaidPlan(cloudTipUser) && (cloudTipAccess || cloudTipPlan === "basic" || cloudTipPlan === "standard") &&
-    firstRunLearning.phase === "done" && firstRunLearning.summaryOpenedAt ? (
+    cloudTipAccountOptions && firstRunLearning.phase === "done" && cloudTipAfter ? (
       <CloudAssistantTip key={cloudTipAccount} accountId={cloudTipAccount}
-        summaryOpenedAt={firstRunLearning.summaryOpenedAt} cloudAccess={cloudTipAccess} />
+        eligibleAfter={cloudTipAfter} {...cloudTipAccountOptions} />
     ) : null;
 
   const persistSidebarLayout = (next: ReturnType<typeof normalizeSidebarNavLayout>) => {

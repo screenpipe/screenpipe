@@ -7,8 +7,9 @@ import { ArrowUpRight, Bot } from "lucide-react";
 import { GrokLogo } from "@/components/settings/tool-logos";
 import { Button } from "@/components/ui/button";
 import { type AssistantChoice, type CloudAssistantChoice } from "@/lib/first-run/assistant-choice";
+import type { CloudAssistantBilling } from "@/lib/first-run/cloud-assistant-account";
 import { openExternalUrl } from "@/lib/open-external-url";
-import { openBusinessUpgradeSurface } from "@/lib/upgrade-flow";
+import { openBusinessUpgradeSurface, openBusinessPlanReview } from "@/lib/upgrade-flow";
 import { commands } from "@/lib/utils/tauri";
 import { openSettingsWindow } from "@/lib/utils/window";
 import { useGT } from "gt-react";
@@ -33,6 +34,7 @@ export function UseWithAssistant({
   heading,
   providers,
   cloudAccess = false,
+  billing = "plans",
   syncEnabled = false,
   onConnect,
   onCloudSetup,
@@ -41,6 +43,7 @@ export function UseWithAssistant({
   heading?: string;
   providers?: readonly AssistantChoice[];
   cloudAccess?: boolean;
+  billing?: CloudAssistantBilling;
   syncEnabled?: boolean;
   onConnect?: (provider: CloudAssistantChoice) => void;
   onCloudSetup?: (action: "sync" | "business") => void;
@@ -51,6 +54,38 @@ export function UseWithAssistant({
   const assistant = selection ?? suggested ?? null;
   const dataSyncActive = cloudAccess && syncEnabled;
   const isCloudAssistant = assistant === "dots" || assistant === "duet";
+
+  const reviewSubscription = billing === "upgrade" || billing === "trial-upgrade";
+  const billingCopy = {
+    plans: {
+      label: ui("See Business plans"),
+      description: ui("Searching synced history requires Business or higher."),
+    },
+    checkout: {
+      label: ui("See checkout options"),
+      description: ui("Business adds cloud sync. Choose a plan and review payment at checkout."),
+    },
+    upgrade: {
+      label: ui("Review Business upgrade"),
+      description: ui("Review the cost to add cloud sync to your subscription."),
+    },
+    "trial-upgrade": {
+      label: ui("Review Business upgrade"),
+      description: ui("Switching to Business ends your Basic trial and starts billing today."),
+    },
+  };
+  const setup = cloudAccess
+    ? {
+        label: ui("Review cloud sync"),
+        description: ui("Enable cloud sync to search this device’s history."),
+      }
+    : billingCopy[billing];
+
+  function openCloudSetup() {
+    if (cloudAccess) return openSettingsWindow("account");
+    if (reviewSubscription) return openBusinessPlanReview("cloud-assistant-tip");
+    return openBusinessUpgradeSurface("cloud-assistant-tip");
+  }
 
   async function run(action: () => Promise<unknown>, success = "") {
     setStatus("");
@@ -122,17 +157,13 @@ export function UseWithAssistant({
           {!dataSyncActive && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
               <p className="text-[11px] leading-relaxed text-muted-foreground">
-                {cloudAccess
-                  ? ui("Enable cloud sync to search this device’s history.")
-                  : ui("Searching synced history requires Business or higher.")}
+                {setup.description}
               </p>
               <Button type="button" size="sm" variant="outline" className="h-7 normal-case" onClick={() => {
                 onCloudSetup?.(cloudAccess ? "sync" : "business");
-                void run(() => cloudAccess
-                  ? openSettingsWindow("account")
-                  : openBusinessUpgradeSurface("cloud-assistant-tip"));
+                void run(openCloudSetup);
               }}>
-                {cloudAccess ? ui("Review cloud sync") : ui("See Business plans")}
+                {setup.label}
               </Button>
             </div>
           )}

@@ -12,11 +12,12 @@ import { useGT } from "gt-react";
 import { Button } from "@/components/ui/button";
 import { UseWithAssistant } from "./use-with-assistant";
 import { activeCloudAssistant, type CloudAssistantChoice } from "@/lib/first-run/assistant-choice";
+import type { CloudAssistantBilling } from "@/lib/first-run/cloud-assistant-account";
 import { fetchRecentActivity } from "@/lib/first-run/recent-activity";
 
 const EXPERIMENT = "cloud-assistant-tip-v1";
 const HOUR_MS = 60 * 60 * 1000;
-const MIN_TIME_AFTER_SUMMARY = 24 * HOUR_MS;
+const MIN_TIME_AFTER_SETUP = 24 * HOUR_MS;
 const LOOKBACK = 48 * HOUR_MS;
 const CHECK_INTERVAL = 6 * HOUR_MS;
 const SIGNAL = "recent_cloud_assistant_activity";
@@ -24,12 +25,14 @@ const SIGNAL = "recent_cloud_assistant_activity";
 export function CloudAssistantTipCard({
   provider,
   cloudAccess,
+  billing,
   onConnect,
   onCloudSetup,
   onDismiss,
 }: {
   provider: CloudAssistantChoice;
   cloudAccess: boolean;
+  billing?: CloudAssistantBilling;
   onConnect: () => void;
   onCloudSetup: (action: "sync" | "business") => void;
   onDismiss: () => void;
@@ -43,6 +46,7 @@ export function CloudAssistantTipCard({
           : ui("Search your Screenpipe history in Claude Duet")}
         providers={[provider]}
         cloudAccess={cloudAccess}
+        billing={billing}
         onConnect={onConnect}
         onCloudSetup={onCloudSetup}
       />
@@ -58,32 +62,34 @@ export function CloudAssistantTipCard({
 
 export function CloudAssistantTip({
   accountId,
-  summaryOpenedAt,
+  eligibleAfter,
   cloudAccess,
+  billing,
 }: {
   accountId: string;
-  summaryOpenedAt: string;
+  eligibleAfter: string;
   cloudAccess: boolean;
+  billing?: CloudAssistantBilling;
 }) {
   const variant = useFeatureFlagVariantKey(EXPERIMENT);
   const [provider, setProvider] = useState<CloudAssistantChoice | null>(null);
 
   useEffect(() => {
     if (variant !== "tip" && variant !== "control") return;
-    const openedAt = Date.parse(summaryOpenedAt);
-    if (!Number.isFinite(openedAt)) return;
+    const firstRunAt = Date.parse(eligibleAfter);
+    if (!Number.isFinite(firstRunAt)) return;
     const key = `screenpipe:cloud-assistant-tip-v1:${accountId}`;
     const controller = new AbortController();
     let checking = false;
 
     const check = async () => {
       const now = Date.now();
-      if (checking || document.visibilityState !== "visible" || now - openedAt < MIN_TIME_AFTER_SUMMARY) return;
+      if (checking || document.visibilityState !== "visible" || now - firstRunAt < MIN_TIME_AFTER_SETUP) return;
       checking = true;
       try {
         const saved = localStorage.getItem(key);
         if (saved === "seen" || (saved && now - Number(saved) < CHECK_INTERVAL)) return;
-        const since = new Date(Math.max(openedAt, now - LOOKBACK)).toISOString();
+        const since = new Date(Math.max(firstRunAt, now - LOOKBACK)).toISOString();
         const activity = await fetchRecentActivity(since, {
           signal: controller.signal,
           withWindows: true,
@@ -117,7 +123,7 @@ export function CloudAssistantTip({
       window.removeEventListener("focus", check);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [accountId, summaryOpenedAt, variant]);
+  }, [accountId, eligibleAfter, variant]);
 
   if (variant !== "tip" || !provider) return null;
   const properties = { provider, variant, signal: SIGNAL };
@@ -125,6 +131,7 @@ export function CloudAssistantTip({
     <CloudAssistantTipCard
       provider={provider}
       cloudAccess={cloudAccess}
+      billing={billing}
       onConnect={() => posthog.capture("cloud_assistant_tip_connect_clicked", properties)}
       onCloudSetup={(action) => posthog.capture("cloud_assistant_tip_setup_clicked", { ...properties, action })}
       onDismiss={() => {
