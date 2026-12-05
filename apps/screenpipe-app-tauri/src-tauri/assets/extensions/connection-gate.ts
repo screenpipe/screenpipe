@@ -263,7 +263,7 @@ export default function (pi: ExtensionAPI) {
           }
         }
         const visible = enrichedConnections
-          .filter((connection) => connection.id !== "owned-default" && (!params.connected_only || connection.connected === true))
+          .filter((connection) => (!params.connected_only || connection.connected === true))
           .map((connection) => connectionPayload(connection, connection.id));
         return {
           content: [

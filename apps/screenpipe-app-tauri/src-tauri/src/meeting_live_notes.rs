@@ -348,9 +348,9 @@ pub fn start(app: AppHandle) {
             let needs_title = calendar_match
                 .as_ref()
                 .is_none_or(|m| m.title.as_deref().is_none_or(|t| t.trim().is_empty()));
-            if !cache_ready && needs_title {
+            if !cache_ready && needs_title && !crate::enterprise_policy::is_app_ui_hidden() {
                 let fresh_events = fetch_fresh_calendar_events(&app).await;
-                if !fresh_events.is_empty() {
+                if !fresh_events.is_empty() && !crate::enterprise_policy::is_app_ui_hidden() {
                     calendar_match = find_calendar_match(&fresh_events, &event.data);
                     let mut events = calendar_events.write().await;
                     *events = fresh_events;

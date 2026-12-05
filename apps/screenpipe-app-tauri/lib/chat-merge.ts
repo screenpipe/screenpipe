@@ -9,8 +9,8 @@ import type { ChatConversation, ChatMessage } from "@/lib/hooks/use-settings";
 //
 // A conversation file has several independent writers: the chat panel's
 // autosave, the pi event router's background save, the chat sidebar's
-// pin/hide/rename, the browser sidebar's `browserState`, and pipe-run
-// recording. Each did a read-modify-write of the WHOLE file with no
+// pin/hide/rename, and pipe-run recording. Each did a read-modify-write of
+// the WHOLE file with no
 // concurrency control, so the later `rename()` silently dropped whatever the
 // earlier writer had added — atomically, which is why it never showed up as a
 // corrupt file, only as messages that vanished on reload.

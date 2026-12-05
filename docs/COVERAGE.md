@@ -24,15 +24,15 @@ results and `cargo llvm-cov` data on top when judging release confidence.
 
 ### Tauri E2E
 
-- Mapped specs: 139
-- Declared test blocks: 393
-- Weighted coverage points: 316.6
+- Mapped specs: 134
+- Declared test blocks: 392
+- Weighted coverage points: 316.5
 
 | Platform | Specs | Declared tests | Weighted points | Layers | Features | Critical score |
 | --- | --- | --- | --- | --- | --- | --- |
-| windows | 106 | 334 | 279.0 | 15 | 119 | 85% |
-| macos | 134 | 354 | 286.0 | 17 | 126 | 88% |
-| linux | 92 | 287 | 245.2 | 14 | 114 | 80% |
+| windows | 101 | 333 | 278.9 | 15 | 116 | 85% |
+| macos | 129 | 353 | 285.9 | 17 | 123 | 88% |
+| linux | 92 | 287 | 245.2 | 14 | 112 | 80% |
 
 ### Core Engine
 

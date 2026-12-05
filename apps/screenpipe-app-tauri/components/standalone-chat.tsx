@@ -24,8 +24,7 @@ import { Button } from "@/components/ui/button";
 import { SchedulePromptDialog } from "@/components/chat/schedule-prompt-dialog";
 import { AcpSignInDialog, type AcpSignInRequest } from "@/components/chat/standalone/acp-sign-in-dialog";
 import { acpAdapterInfo } from "@/lib/utils/preset-appearance";
-import { ChatLinkBrowserContext } from "@/components/chat/chat-web-link";
-import { BrowserSidebar } from "@/components/browser-sidebar";
+import { ChatFileSidebar } from "@/components/chat/chat-file-sidebar";
 import { toast } from "@/components/ui/use-toast";
 import type { AIPreset, JsonValue } from "@/lib/utils/tauri";
 // OpenAI SDK no longer used directly — all providers route through Pi agent
@@ -862,13 +861,8 @@ export function StandaloneChat({
   } = useChatFilePreview(conversationId);
   const { inspectorOpen, setInspectorOpen, outputs: inspectorOutputs, sources: inspectorSources } =
     useChatInspector(messages, pipeRunArtifactSource);
-  const [browserPanelState, setBrowserPanelState] = useState({
-    hasUrl: false,
-    open: false,
-  });
-  const sidePanelHasContent =
-    (filePreview?.paths.length ?? 0) > 0 || browserPanelState.hasUrl;
-  const sidePanelOpen = browserPanelState.open;
+  const sidePanelHasContent = (filePreview?.paths.length ?? 0) > 0;
+  const sidePanelOpen = filePreview?.panelOpen ?? false;
   const rightPanelShortcut = conflictsWithGlobalShortcut("toggle_right_sidebar", isMac, settings)
     ? "" : inAppShortcutLabel("toggle_right_sidebar", isMac);
   const inspectorHasContent =
@@ -883,11 +877,9 @@ export function StandaloneChat({
     setInspectorOpen(!inspectorOpen);
   }, [inspectorOpen, setInspectorOpen]);
 
-  const toggleBrowserPanel = useCallback(() => {
-    window.dispatchEvent(new CustomEvent("screenpipe:browser-sidebar-toggle", {
-      detail: { action: "toggle" },
-    }));
-  }, []);
+  const toggleFilePanel = useCallback(() => {
+    setFilePreviewPanelOpen(!sidePanelOpen);
+  }, [setFilePreviewPanelOpen, sidePanelOpen]);
 
   useEffect(() => {
     if (!chatShortcutsEnabled) return;
@@ -899,23 +891,11 @@ export function StandaloneChat({
       if (conflictsWithGlobalShortcut("toggle_right_sidebar", isMac, settings) ||
           !matchesInAppShortcut(event, "toggle_right_sidebar", isMac)) return;
       event.preventDefault();
-      toggleBrowserPanel();
+      toggleFilePanel();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [chatShortcutsEnabled, isMac, settings, toggleBrowserPanel]);
-
-  const handlePanelStateChange = useCallback(
-    (nextState: { hasUrl: boolean; open: boolean }) => {
-      setBrowserPanelState((currentState) =>
-        currentState.hasUrl === nextState.hasUrl &&
-        currentState.open === nextState.open
-          ? currentState
-          : nextState,
-      );
-    },
-    [],
-  );
+  }, [chatShortcutsEnabled, isMac, settings, toggleFilePanel]);
 
   const currentQueueSessionId = conversationId ?? piSessionIdRef.current;
   const {
@@ -2333,7 +2313,6 @@ export function StandaloneChat({
   }, [addSelectedTextToChat, conversationId, discardTemporarySideConversation, focusComposerAtEnd, setInput, startNewConversation, uiLanguage]);
 
   return (
-    <ChatLinkBrowserContext.Provider value={conversationId}>
     <div ref={dropRootRef} className={cn("flex flex-col bg-background", className ?? "h-screen")} data-testid="section-home">
       <StandaloneChatHeader
         className={className}
@@ -2385,7 +2364,7 @@ export function StandaloneChat({
                 onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
-                  toggleBrowserPanel();
+                  toggleFilePanel();
                 }}
                 className={cn(
                   "h-7 w-7",
@@ -2409,7 +2388,7 @@ export function StandaloneChat({
 
       {statusNotice}
 
-      <div className="flex-1 flex min-h-0" data-browser-panel-host>
+      <div className="flex-1 flex min-h-0" data-chat-panel-host>
       <div ref={primaryPaneRef} className={cn("relative flex-1 basis-0 flex flex-col min-w-0", splitChatId && splitChatId !== conversationId && "min-w-[280px]")} data-firstrun-target="messages" data-chat-pane-id={conversationId}>
       {splitChatId && splitChatId !== conversationId ? (
         <header className="flex h-10 shrink-0 items-center gap-2 border-b border-border/50 px-3">
@@ -2685,28 +2664,17 @@ export function StandaloneChat({
         />
       ) : null}
 
-      {/* Agent-controlled embedded browser. Slides in from the right when
-          the agent navigates (or when restoring a chat that has saved
-          state). The actual page is rendered by a Tauri WebviewWindow
-          positioned over the placeholder div inside this component. */}
-      <BrowserSidebar
+      <ChatFileSidebar
+        key={conversationId ?? "draft"}
         outputs={inspectorOutputs}
-        conversationId={conversationId}
-        additionalReservedWidth={
-          splitChatId && splitChatId !== conversationId ? 280 : 0
-        }
-        // Session id the agent process runs under (the value tagged as the
-        // navigation `owner` via x-screenpipe-session). Lets the sidebar reveal
-        // this chat's own agent navigations even if `conversationId` state lags.
-        agentSessionId={piSessionIdRef.current}
+        split={Boolean(splitChatId && splitChatId !== conversationId)}
         filePreview={filePreview}
-        onReplaceFilePreviewPath={openFilePreview}
-        onCloseFilePreviewPath={closeFilePreview}
-        onSelectFilePreviewPath={selectFilePreview}
-        onSetPanelOpen={setFilePreviewPanelOpen}
-        onPanelStateChange={handlePanelStateChange}
+        onOpen={openFilePreview}
+        onClose={closeFilePreview}
+        onSelect={selectFilePreview}
+        onCollapse={() => setFilePreviewPanelOpen(false)}
       />
-      </div> {/* End of horizontal chat+browser split */}
+      </div>
 
 
       {scheduleDialogProps && (
@@ -2729,6 +2697,5 @@ export function StandaloneChat({
       />
 
     </div>
-    </ChatLinkBrowserContext.Provider>
   );
 }

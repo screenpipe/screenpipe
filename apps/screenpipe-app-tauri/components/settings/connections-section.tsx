@@ -4082,9 +4082,7 @@ export function ConnectionsSection({
       { id: "pi-extensions", name: "AI tools", icon: "pi-extensions", connected: true, category: "Agent" },
     ];
     // Merge API tiles, skipping duplicates already in hardcoded.
-    // owned-default is hidden from settings — the agent drives it via the
-    // embedded sidebar, no user-facing controls. obsidian-memories is hidden
-    // too: it's a memory-sync destination surfaced as a subsection inside the
+    // Obsidian memory sync is surfaced as a subsection inside the
     // Obsidian card, not a standalone connection tile.
     // openclaw + hermes are hidden as standalone tiles too: both are surfaced
     // inside the unified "Remote agent" card (RemoteAgentCard), which owns their
@@ -4097,7 +4095,7 @@ export function ConnectionsSection({
     // Claude panel; it is not a second user-facing connection tile.
     const hardcodedIds = new Set([...hardcoded.map(h => h.id), "claude-code"]);
     const apiTiles: ConnectionTile[] = integrations
-      .filter(i => !hardcodedIds.has(i.id) && i.id !== "owned-default" && i.id !== "obsidian-memories" && !REMOTE_AGENT_TILE_IDS.has(i.id))
+      .filter(i => !hardcodedIds.has(i.id) && i.id !== "obsidian-memories" && !REMOTE_AGENT_TILE_IDS.has(i.id))
       .map(i => ({
         id: i.id,
         name: i.name,

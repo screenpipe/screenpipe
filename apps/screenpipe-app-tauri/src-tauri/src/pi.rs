@@ -3817,12 +3817,6 @@ pub async fn pi_start_inner(
         apply_local_api_context(&mut cmd, &api);
     }
 
-    // Tag this chat's local API calls with its session id so the owned-browser
-    // sidebar reveals the agent's browser only in the chat that launched it.
-    // `sid` equals the frontend `conversationId`; the bash shim forwards it as
-    // x-screenpipe-session and the navigate handler rides it to the frontend.
-    // If the user switches to another chat mid-run, this agent's later
-    // navigations no longer match the on-screen conversation and stay hidden.
     cmd.env("SCREENPIPE_SESSION_ID", &sid);
 
     // Chat session ID for per-session artifact isolation

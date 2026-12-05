@@ -19,7 +19,6 @@ import type {
   ConversationKind,
   PipeContext,
 } from "@/lib/hooks/use-settings";
-import { deleteCachedBrowserState } from "@/lib/browser-state-cache";
 import { commands } from "@/lib/utils/tauri";
 import {
   CHAT_PROCESSING_PLACEHOLDER,
@@ -309,7 +308,6 @@ export async function deleteConversationFile(id: string): Promise<void> {
   } catch {
     // ignore
   } finally {
-    deleteCachedBrowserState(id);
   }
 }
 

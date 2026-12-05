@@ -4689,10 +4689,10 @@
           "markdownDescription": "Denies the save command without any pre-configured scope."
         },
         {
-          "description": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-main-overlay-visible`\n- `allow-history-swipe-navigation-enabled`\n- `allow-preview-history-swipe`\n- `allow-mark-capture-intended`\n- `allow-emit-disk-space-low`\n- `allow-emit-disk-space-recovered`\n- `allow-reset-disk-pressure-notification-latch`\n- `allow-disk-pressure-notification-armed`\n- `allow-handle-disk-space-low`\n- `allow-capture-session-running`\n- `allow-set-low-disk-guard-enabled`\n- `allow-set-notification-master-enabled`\n- `allow-low-disk-guard-enabled`\n- `allow-set-tray-recording-status`\n- `allow-installed-tray-recording-status`\n- `allow-trigger-tray-recording-toggle`\n- `allow-shortcut-reminder-visible`\n- `allow-open-auto-meeting`\n- `allow-simulate-calendar-meeting-match`\n- `allow-simulate-back-to-back-meeting-rooms`\n- `allow-active-meeting-id`\n- `allow-native-meeting-overlay-state`\n- `allow-native-timeline-search-state`\n- `allow-native-timeline-search-control`\n- `allow-native-shortcut-set-hovering`\n- `allow-native-toggle-meeting-pin`\n- `allow-emit-meeting-overlay-transcript`\n- `allow-emit-agent-stream`\n- `allow-emit-settled-agent-follow-up`\n- `allow-emit-pipe-stream`\n- `allow-arm-capture-loop-silent-fault`\n- `allow-arm-sck-lookup-hang-fault`\n- `allow-screen-is-locked`\n- `allow-set-screen-recording-restart-required`\n- `allow-screen-recording-restart-requested`\n- `allow-recording-health-return-race`\n- `allow-owned-browser-visible`\n- `allow-owned-browser-detach`\n- `allow-owned-browser-tab-control`\n- `allow-owned-browser-tab-snapshot`\n- `allow-inject-db-hard-fault`\n- `allow-db-hard-fault-state`\n- `allow-seed-flags`\n- `allow-capture-pi-start-error`\n- `allow-set-onboarding-completed-ago`\n- `allow-e2e-set-activation-allowed`\n- `allow-arm-renderer-stalls`\n- `allow-renderer-recovery-state`",
+          "description": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-main-overlay-visible`\n- `allow-history-swipe-navigation-enabled`\n- `allow-preview-history-swipe`\n- `allow-mark-capture-intended`\n- `allow-emit-disk-space-low`\n- `allow-emit-disk-space-recovered`\n- `allow-reset-disk-pressure-notification-latch`\n- `allow-disk-pressure-notification-armed`\n- `allow-handle-disk-space-low`\n- `allow-capture-session-running`\n- `allow-set-low-disk-guard-enabled`\n- `allow-set-notification-master-enabled`\n- `allow-low-disk-guard-enabled`\n- `allow-set-tray-recording-status`\n- `allow-installed-tray-recording-status`\n- `allow-trigger-tray-recording-toggle`\n- `allow-shortcut-reminder-visible`\n- `allow-open-auto-meeting`\n- `allow-simulate-calendar-meeting-match`\n- `allow-simulate-back-to-back-meeting-rooms`\n- `allow-active-meeting-id`\n- `allow-native-meeting-overlay-state`\n- `allow-native-timeline-search-state`\n- `allow-native-timeline-search-control`\n- `allow-native-shortcut-set-hovering`\n- `allow-native-toggle-meeting-pin`\n- `allow-emit-meeting-overlay-transcript`\n- `allow-emit-agent-stream`\n- `allow-emit-settled-agent-follow-up`\n- `allow-emit-pipe-stream`\n- `allow-arm-capture-loop-silent-fault`\n- `allow-arm-sck-lookup-hang-fault`\n- `allow-screen-is-locked`\n- `allow-set-screen-recording-restart-required`\n- `allow-screen-recording-restart-requested`\n- `allow-recording-health-return-race`\n- `allow-inject-db-hard-fault`\n- `allow-db-hard-fault-state`\n- `allow-seed-flags`\n- `allow-capture-pi-start-error`\n- `allow-set-onboarding-completed-ago`\n- `allow-e2e-set-activation-allowed`\n- `allow-arm-renderer-stalls`\n- `allow-renderer-recovery-state`",
           "type": "string",
           "const": "e2e:default",
-          "markdownDescription": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-main-overlay-visible`\n- `allow-history-swipe-navigation-enabled`\n- `allow-preview-history-swipe`\n- `allow-mark-capture-intended`\n- `allow-emit-disk-space-low`\n- `allow-emit-disk-space-recovered`\n- `allow-reset-disk-pressure-notification-latch`\n- `allow-disk-pressure-notification-armed`\n- `allow-handle-disk-space-low`\n- `allow-capture-session-running`\n- `allow-set-low-disk-guard-enabled`\n- `allow-set-notification-master-enabled`\n- `allow-low-disk-guard-enabled`\n- `allow-set-tray-recording-status`\n- `allow-installed-tray-recording-status`\n- `allow-trigger-tray-recording-toggle`\n- `allow-shortcut-reminder-visible`\n- `allow-open-auto-meeting`\n- `allow-simulate-calendar-meeting-match`\n- `allow-simulate-back-to-back-meeting-rooms`\n- `allow-active-meeting-id`\n- `allow-native-meeting-overlay-state`\n- `allow-native-timeline-search-state`\n- `allow-native-timeline-search-control`\n- `allow-native-shortcut-set-hovering`\n- `allow-native-toggle-meeting-pin`\n- `allow-emit-meeting-overlay-transcript`\n- `allow-emit-agent-stream`\n- `allow-emit-settled-agent-follow-up`\n- `allow-emit-pipe-stream`\n- `allow-arm-capture-loop-silent-fault`\n- `allow-arm-sck-lookup-hang-fault`\n- `allow-screen-is-locked`\n- `allow-set-screen-recording-restart-required`\n- `allow-screen-recording-restart-requested`\n- `allow-recording-health-return-race`\n- `allow-owned-browser-visible`\n- `allow-owned-browser-detach`\n- `allow-owned-browser-tab-control`\n- `allow-owned-browser-tab-snapshot`\n- `allow-inject-db-hard-fault`\n- `allow-db-hard-fault-state`\n- `allow-seed-flags`\n- `allow-capture-pi-start-error`\n- `allow-set-onboarding-completed-ago`\n- `allow-e2e-set-activation-allowed`\n- `allow-arm-renderer-stalls`\n- `allow-renderer-recovery-state`"
+          "markdownDescription": "Default plugin permissions.\n#### This default permission set includes:\n\n- `allow-main-overlay-visible`\n- `allow-history-swipe-navigation-enabled`\n- `allow-preview-history-swipe`\n- `allow-mark-capture-intended`\n- `allow-emit-disk-space-low`\n- `allow-emit-disk-space-recovered`\n- `allow-reset-disk-pressure-notification-latch`\n- `allow-disk-pressure-notification-armed`\n- `allow-handle-disk-space-low`\n- `allow-capture-session-running`\n- `allow-set-low-disk-guard-enabled`\n- `allow-set-notification-master-enabled`\n- `allow-low-disk-guard-enabled`\n- `allow-set-tray-recording-status`\n- `allow-installed-tray-recording-status`\n- `allow-trigger-tray-recording-toggle`\n- `allow-shortcut-reminder-visible`\n- `allow-open-auto-meeting`\n- `allow-simulate-calendar-meeting-match`\n- `allow-simulate-back-to-back-meeting-rooms`\n- `allow-active-meeting-id`\n- `allow-native-meeting-overlay-state`\n- `allow-native-timeline-search-state`\n- `allow-native-timeline-search-control`\n- `allow-native-shortcut-set-hovering`\n- `allow-native-toggle-meeting-pin`\n- `allow-emit-meeting-overlay-transcript`\n- `allow-emit-agent-stream`\n- `allow-emit-settled-agent-follow-up`\n- `allow-emit-pipe-stream`\n- `allow-arm-capture-loop-silent-fault`\n- `allow-arm-sck-lookup-hang-fault`\n- `allow-screen-is-locked`\n- `allow-set-screen-recording-restart-required`\n- `allow-screen-recording-restart-requested`\n- `allow-recording-health-return-race`\n- `allow-inject-db-hard-fault`\n- `allow-db-hard-fault-state`\n- `allow-seed-flags`\n- `allow-capture-pi-start-error`\n- `allow-set-onboarding-completed-ago`\n- `allow-e2e-set-activation-allowed`\n- `allow-arm-renderer-stalls`\n- `allow-renderer-recovery-state`"
         },
         {
           "description": "Enables the active_meeting_id command without any pre-configured scope.",
@@ -4861,30 +4861,6 @@
           "type": "string",
           "const": "e2e:allow-open-auto-meeting",
           "markdownDescription": "Enables the open_auto_meeting command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the owned_browser_detach command without any pre-configured scope.",
-          "type": "string",
-          "const": "e2e:allow-owned-browser-detach",
-          "markdownDescription": "Enables the owned_browser_detach command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the owned_browser_tab_control command without any pre-configured scope.",
-          "type": "string",
-          "const": "e2e:allow-owned-browser-tab-control",
-          "markdownDescription": "Enables the owned_browser_tab_control command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the owned_browser_tab_snapshot command without any pre-configured scope.",
-          "type": "string",
-          "const": "e2e:allow-owned-browser-tab-snapshot",
-          "markdownDescription": "Enables the owned_browser_tab_snapshot command without any pre-configured scope."
-        },
-        {
-          "description": "Enables the owned_browser_visible command without any pre-configured scope.",
-          "type": "string",
-          "const": "e2e:allow-owned-browser-visible",
-          "markdownDescription": "Enables the owned_browser_visible command without any pre-configured scope."
         },
         {
           "description": "Enables the preview_history_swipe command without any pre-configured scope.",
@@ -5149,30 +5125,6 @@
           "type": "string",
           "const": "e2e:deny-open-auto-meeting",
           "markdownDescription": "Denies the open_auto_meeting command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the owned_browser_detach command without any pre-configured scope.",
-          "type": "string",
-          "const": "e2e:deny-owned-browser-detach",
-          "markdownDescription": "Denies the owned_browser_detach command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the owned_browser_tab_control command without any pre-configured scope.",
-          "type": "string",
-          "const": "e2e:deny-owned-browser-tab-control",
-          "markdownDescription": "Denies the owned_browser_tab_control command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the owned_browser_tab_snapshot command without any pre-configured scope.",
-          "type": "string",
-          "const": "e2e:deny-owned-browser-tab-snapshot",
-          "markdownDescription": "Denies the owned_browser_tab_snapshot command without any pre-configured scope."
-        },
-        {
-          "description": "Denies the owned_browser_visible command without any pre-configured scope.",
-          "type": "string",
-          "const": "e2e:deny-owned-browser-visible",
-          "markdownDescription": "Denies the owned_browser_visible command without any pre-configured scope."
         },
         {
           "description": "Denies the preview_history_swipe command without any pre-configured scope.",

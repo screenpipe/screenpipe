@@ -386,7 +386,7 @@ export function buildConnectionSetupSuggestions(
   };
 
   return connections
-    .filter((connection) => !connection.connected && connection.id !== "owned-default")
+    .filter((connection) => !connection.connected)
     .map((connection) => {
       return {
         suggestion: {

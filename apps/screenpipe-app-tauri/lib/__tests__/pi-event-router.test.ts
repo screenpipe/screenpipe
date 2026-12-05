@@ -15,10 +15,6 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  deleteCachedBrowserState,
-  setCachedBrowserState,
-} from "../browser-state-cache";
 
 const routerCommandMocks = vi.hoisted(() => ({
   piStopIfIdle: vi.fn(async () => ({
@@ -57,7 +53,6 @@ function piEvt(sessionId: string, event: AgentInnerEvent): AgentEventEnvelope {
 
 function reset() {
   vi.clearAllMocks();
-  deleteCachedBrowserState("A");
   useChatStore.setState({
     sessions: {},
     ephemeralSideConversationIds: {},
@@ -312,42 +307,6 @@ describe("pi-event-router: status mirroring for backgrounded sessions", () => {
 
 describe("pi-event-router: browser state preservation", () => {
   beforeEach(reset);
-
-  it("preserves browserState from the shadow cache when background save runs before the file exists", async () => {
-    seed("A", {
-      messages: [
-        {
-          id: "u1",
-          role: "user",
-          content: "hello",
-          timestamp: 1,
-        },
-      ],
-      messageCount: 1,
-      isLoading: true,
-      isStreaming: true,
-    });
-    useChatStore.setState({ currentId: "B" });
-    setCachedBrowserState("A", {
-      url: "https://example.com/background-shadow",
-      updatedAt: 4_321,
-      width: 480,
-    });
-
-    handleTerminated({ sessionId: "A", exitCode: 0 } as any);
-    await flushPendingSaves();
-
-    expect(saveConversationFile).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: "A",
-        browserState: {
-          url: "https://example.com/background-shadow",
-          updatedAt: 4_321,
-          width: 480,
-        },
-      }),
-    );
-  });
 
   it("persists never-viewed background chats with a zero lastViewedAt watermark", async () => {
     seed("A", {
