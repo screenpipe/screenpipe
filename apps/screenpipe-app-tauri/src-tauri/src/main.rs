@@ -68,6 +68,8 @@ mod db_relaunch;
 mod db_self_heal;
 mod deep_link;
 mod dev_isolation;
+#[cfg(feature = "enterprise-support")]
+mod desktop_log_export;
 mod diagnostic_logs;
 mod disk_usage;
 mod storage_migration;
@@ -1474,11 +1476,12 @@ async fn main() {
                 .with_writer(std::io::stdout)
                 .with_filter(EnvFilter::new(LOG_FILTER));
 
-            // Initialize the tracing subscriber with both layers + optional Sentry layer
-            // The Sentry layer captures error!() and warn!() events (not just panics)
+            // Initialize local logging and the optional remote sinks.
             let registry = tracing_subscriber::registry()
                 .with(file_layer)
                 .with(console_layer);
+            #[cfg(feature = "enterprise-support")]
+            let registry = registry.with(desktop_log_export::layer());
 
             #[cfg(target_os = "macos")]
             let registry = registry.with(OsLogger::new("pe.screenpi", "app"));

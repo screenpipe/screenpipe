@@ -98,7 +98,7 @@ fn regex_pipeline() -> Arc<Pipeline> {
 
 /// Does this settings field name hold a credential? Broad on purpose — better
 /// to over-redact a config value than leak a key.
-fn is_secret_key(key: &str) -> bool {
+pub(crate) fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     [
         "apikey",
@@ -244,26 +244,31 @@ async fn enrich_chunks_with_deadline(
 /// to the Tinfoil enclave. The complete bounded bundle is processed in one
 /// local pass so a secret cannot straddle independently-redacted chunks.
 pub(crate) async fn redact_diagnostics_locally(text: String) -> Result<String, String> {
-    // These transport headers are never intentionally logged, but dependency
-    // diagnostics can render header-like text. Strip their values before the
-    // general PII pipeline so Enterprise license and proxy credentials have a
-    // deterministic fail-closed boundary.
-    let transport_secrets =
-        regex::Regex::new(r"(?im)^((?:x-license-key|proxy-authorization)\s*[:=]\s*)[^\r\n]*")
-            .expect("static transport-secret regex");
-    let text = transport_secrets
-        .replace_all(&text, "$1[REDACTED]")
-        .into_owned();
-    let url_queries = regex::Regex::new(r"(?i)(https?://[^\s?#]+)\?[^\s]+")
-        .expect("static diagnostic URL-query regex");
-    let text = url_queries.replace_all(&text, "$1?[REDACTED]").into_owned();
-    let regex = REGEX.get_or_init(|| async { regex_pipeline() }).await;
-    let redacted = redact_one(regex, regex, &text).await;
+    let bytes = text.len();
+    let redacted = redact_support_log_text(&text).await;
     info!(
         "diagnostic redaction: local regex pass completed ({} input bytes)",
-        text.len()
+        bytes
     );
     Ok(redacted)
+}
+
+/// Share the on-device scrubber with live logs without emitting a log per field.
+pub(crate) async fn redact_support_log_text(text: &str) -> String {
+    // These headers can appear in transport diagnostics. Suppress their values
+    // even when the credential has no known secret format.
+    static TRANSPORT_SECRETS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?im)^((?:x-license-key|proxy-authorization)\s*[:=]\s*)[^\r\n]*")
+            .expect("static transport-secret regex")
+    });
+    static URL_QUERIES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(https?://[^\s?#]+)\?[^\s]+")
+            .expect("static diagnostic URL-query regex")
+    });
+    let text = TRANSPORT_SECRETS.replace_all(text, "$1[REDACTED]");
+    let text = URL_QUERIES.replace_all(&text, "$1?[REDACTED]");
+    let regex = REGEX.get_or_init(|| async { regex_pipeline() }).await;
+    redact_one(regex, regex, &text).await
 }
 
 /// Redact a feedback bundle for upload.
