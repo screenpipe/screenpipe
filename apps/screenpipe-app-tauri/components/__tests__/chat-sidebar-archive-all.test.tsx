@@ -45,13 +45,6 @@ vi.mock("@/lib/hooks/use-tauri-event", () => ({
   useTauriEvent: vi.fn(),
 }));
 
-vi.mock("@/lib/chat/external-chat-sync", () => ({
-  startExternalChatSync: vi.fn(async () => ({
-    stop: vi.fn(),
-    syncNow: vi.fn(async () => false),
-  })),
-}));
-
 vi.mock("@/lib/chat-storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/chat-storage")>();
   return {

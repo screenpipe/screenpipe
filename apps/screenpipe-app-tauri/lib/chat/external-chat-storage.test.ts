@@ -48,7 +48,6 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
   },
   mkdir: async () => {},
   remove: async (path: string) => { fixture.files.delete(path); },
-  watch: async () => () => {},
 }));
 
 import {
@@ -59,7 +58,7 @@ import {
   searchConversations,
   updateConversationFlags,
 } from "@/lib/chat-storage";
-import { startExternalChatSync } from "@/lib/chat/external-chat-sync";
+import { importExternalChatHistory } from "@/lib/chat/external-chat-import";
 import type { ChatConversation } from "@/lib/hooks/use-settings";
 
 const id = "imported-codex-plugin-session";
@@ -107,8 +106,9 @@ describe("saved external chat history", () => {
     ].map((record) => JSON.stringify(record)).join("\n");
     fixture.files.set(path, { text: jsonl, mtime: new Date(timestamp + 1) });
     putSavedImport(timestamp);
-    const controller = await startExternalChatSync({ home: "/fixture" });
-    controller.stop();
+    await importExternalChatHistory([{
+      source: "codex", path, sourceId, modifiedAt: timestamp + 1, size: jsonl.length,
+    }]);
     const saved = await loadConversationFile(id);
     expect(saved?.pinned).toBe(true);
     expect(saved?.messages.at(-1)?.content).toBe("keep going");
@@ -138,8 +138,6 @@ describe("saved external chat history", () => {
     delete original.messages[0].importedFrom;
     fixture.files.get(savedPath)!.text = JSON.stringify(original);
 
-    const controller = await startExternalChatSync({ home: "/fixture" });
-    controller.stop();
     const loaded = await loadConversationFile(id);
     expect(loaded).toEqual({
       ...original,

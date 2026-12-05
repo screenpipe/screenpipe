@@ -17,6 +17,7 @@ import {
   type ExternalChatSource,
 } from "@/lib/chat/external-chat-parser";
 import type { ChatConversation, ChatMessage } from "@/lib/hooks/use-settings";
+import { commands } from "@/lib/utils/tauri";
 
 export const MAX_EXTERNAL_CHATS_PER_SOURCE = 100;
 export const MAX_EXTERNAL_CHAT_FILE_BYTES = 32 * 1024 * 1024;
@@ -377,7 +378,11 @@ function summarizeSource(
 export async function scanExternalChatHistory(
   options: { nowMs?: number; home?: string } = {},
 ): Promise<ExternalChatScanResult> {
-  const home = options.home ?? await homeDir();
+  // E2E imports must use fixture transcripts, even when no fixture home is set.
+  const home = options.home ?? (process.env.NEXT_PUBLIC_SCREENPIPE_E2E === "true"
+    ? (await commands.getEnv("SCREENPIPE_E2E_EXTERNAL_CHAT_HOME")).trim()
+    : await homeDir());
+  if (!home) throw new Error("External chat fixture home is unavailable");
   const nowMs = options.nowMs ?? Date.now();
   const cutoffMs = nowMs - EXTERNAL_CHAT_LOOKBACK_DAYS * MS_PER_DAY;
   const [claude, codex] = await Promise.all([
