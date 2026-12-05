@@ -352,6 +352,8 @@ pub async fn calendar_get_current_meeting() -> Result<Vec<CalendarEventItem>, St
 
 /// Background loop that publishes calendar events to the event bus every 60s.
 /// Consumed by meetings.rs for meeting detection signal #5.
+/// Each refresh checks the current enterprise UI mode so polling can resume
+/// when the policy makes the full app available again.
 ///
 /// Publishes every successful snapshot, including empty lists or no auth.
 /// Read failures preserve the previous snapshot, rather than reporting events
@@ -363,7 +365,10 @@ pub async fn calendar_get_current_meeting() -> Result<Vec<CalendarEventItem>, St
 pub async fn start_calendar_events_publisher() {
     info!("calendar events publisher: started");
     loop {
-        if let Some(items) = collect_calendar_events().await {
+        if let Some(items) = collect_calendar_events()
+            .await
+            .filter(|_| !crate::enterprise_policy::is_app_ui_hidden())
+        {
             if let Err(e) = publish_calendar_events(CalendarSource::Native, items) {
                 debug!("calendar publisher: failed to send event: {}", e);
             }
@@ -374,6 +379,10 @@ pub async fn start_calendar_events_publisher() {
 }
 
 async fn collect_calendar_events() -> Option<Vec<CalendarEventItem>> {
+    if crate::enterprise_policy::is_app_ui_hidden() {
+        return None;
+    }
+
     #[cfg(target_os = "macos")]
     {
         use screenpipe_connect::calendar::ScreenpipeCalendar;
