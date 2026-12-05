@@ -1173,7 +1173,7 @@
       "criticality": "high",
       "confidence": "strong",
       "ux": "real-user-flow",
-      "notes": "Isolated Codex and Claude JSONL transcripts stay outside Screenpipe through Home startup and discovery. The import dialog starts with both sources unchecked and writes only the selected source. Previously saved imports still appear in Recents with provenance. A large Claude JSON response stays compact by default and expands into readable, pretty-printed output. The primary sidebar has no import action; right-clicking View all filters by only the sources present, while the organizer exposes the same filters plus source grouping and priority or latest-update sorting. Captures sparse, crowded mixed-provider, Codex-heavy, and structured-output native UI states with one harness icon per row, expanded pinned rows, and the capped recent working set."
+      "notes": "Previously imported Codex and Claude chats remain accessible in History and are omitted from Recents. History has no import action. A crowded list of Screenpipe chats respects the recent-row cap and pinned rows. A large saved Claude JSON response stays compact by default and expands into readable output."
     },
     {
       "spec": "chat-sidebar-groups.spec.ts",

@@ -1635,21 +1635,6 @@ async fn main() {
                         e
                     );
                 }
-                // The recursive data scope excludes dot-prefixed components.
-                // E2E fixtures can live under a caller-selected data directory.
-                #[cfg(feature = "e2e")]
-                for relative in [".claude/projects", ".codex/sessions"] {
-                    let fixture = data_dir.join("external-chat-home").join(relative);
-                    if fixture.is_dir() {
-                        if let Err(e) = app.fs_scope().allow_directory(&fixture, true) {
-                            warn!(
-                                "failed to allow external chat fixture {}: {}",
-                                fixture.display(),
-                                e,
-                            );
-                        }
-                    }
-                }
                 if let Err(e) = app.asset_protocol_scope().allow_directory(&data_dir, true) {
                     warn!(
                         "failed to allow data dir {} in asset protocol scope: {}",

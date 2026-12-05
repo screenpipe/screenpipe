@@ -125,6 +125,8 @@ const canRun = E2E_SEED_FLAGS.split(",").some(
       // scheduled AI tasks through their real controls, so finishing setup
       // needs neither hosted model credentials nor an external task install.
       expectAssistantConfigsUntouched();
+      expect(await $("button=Import chats").isExisting()).toBe(false);
+      await saveScreenshot("onboarding-final-assistant-setup");
       const defaults = await $$('[data-testid="onboarding-final-setup"] [role="switch"]');
       expect(defaults.length).toBe(4);
       for (const control of defaults) {

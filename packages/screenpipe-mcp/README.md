@@ -331,8 +331,7 @@ npx @modelcontextprotocol/inspector npx screenpipe-mcp
 
 ### search-chats
 
-Search conversations saved in Screenpipe, including local copies imported from
-Claude Code or Codex using the Screenpipe chat history view. The tool is read-only.
+Search conversations saved in Screenpipe, including previously imported Claude Code and Codex chats. The tool is read-only.
 
 - `query`: optional phrase, title, workspace, or exact ID (up to 1,000 characters).
 - `sources`: optional array containing `screenpipe`.

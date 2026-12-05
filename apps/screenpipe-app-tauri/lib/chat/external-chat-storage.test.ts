@@ -58,7 +58,6 @@ import {
   searchConversations,
   updateConversationFlags,
 } from "@/lib/chat-storage";
-import { importExternalChatHistory } from "@/lib/chat/external-chat-import";
 import type { ChatConversation } from "@/lib/hooks/use-settings";
 
 const id = "imported-codex-plugin-session";
@@ -94,21 +93,7 @@ describe("saved external chat history", () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
   it.each(["2026-09-16", "2026-09-01"])("repairs an existing imported chat from %s", async (date) => {
-    const sourceId = "plugin-session";
-    const timestamp = new Date(`${date}T12:00:00-07:00`).getTime();
-    const path = `/fixture/.codex/sessions/${date.replaceAll("-", "/")}/rollout-${date}-${sourceId}.jsonl`;
-    const jsonl = [
-      { type: "session_meta", timestamp, payload: { id: sourceId } },
-      ...[setup, request].map((text, index) => ({
-        type: "response_item", timestamp: timestamp + index,
-        payload: { type: "message", id: `u${index}`, role: "user", content: [{ type: "input_text", text }] },
-      })),
-    ].map((record) => JSON.stringify(record)).join("\n");
-    fixture.files.set(path, { text: jsonl, mtime: new Date(timestamp + 1) });
-    putSavedImport(timestamp);
-    await importExternalChatHistory([{
-      source: "codex", path, sourceId, modifiedAt: timestamp + 1, size: jsonl.length,
-    }]);
+    putSavedImport(new Date(`${date}T12:00:00-07:00`).getTime());
     const saved = await loadConversationFile(id);
     expect(saved?.pinned).toBe(true);
     expect(saved?.messages.at(-1)?.content).toBe("keep going");
@@ -123,6 +108,24 @@ describe("saved external chat history", () => {
     await saveConversationFile(saved!);
     expect(JSON.parse(fixture.files.get(savedPath)!.text).messages).toEqual(saved?.messages);
     expect(await loadConversationFile(id)).toEqual({ ...saved, rev: saved!.rev! + 1 });
+  });
+
+  it("excludes unpinned legacy imports before applying the sidebar limit", async () => {
+    const imported = putSavedImport(100);
+    imported.pinned = false;
+    fixture.files.get(savedPath)!.text = JSON.stringify(imported);
+    const native = { ...imported, id: "native", importedFrom: undefined };
+    fixture.files.set("/fixture/chats/native.json", {
+      text: JSON.stringify(native),
+      mtime: new Date(50),
+    });
+
+    expect(await listConversations({ limit: 1 })).toEqual([
+      expect.objectContaining({ id }),
+    ]);
+    expect(await listConversations({ limit: 1, excludeImportedRecents: true })).toEqual([
+      expect.objectContaining({ id: "native" }),
+    ]);
   });
 
   it("repairs a saved import with no source file while preserving custom state and local tag examples", async () => {

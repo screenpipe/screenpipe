@@ -10,6 +10,7 @@ import { openExternalUrl } from "@/lib/open-external-url";
 import { openBusinessUpgradeSurface } from "@/lib/upgrade-flow";
 import { commands } from "@/lib/utils/tauri";
 import { openSettingsWindow } from "@/lib/utils/window";
+import { PROD_WEB_BASE, screenpipeWebUrl } from "@/lib/web-url";
 import { useGT } from "gt-react";
 
 export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
@@ -24,9 +25,10 @@ export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
   const assistant = selection ?? suggested ?? null;
   const dataSyncActive = cloudAccess && syncEnabled;
   const usesCloudGuide = assistant === "dots" || assistant === "duet";
-  const guide = assistant === "dots"
-    ? "https://screenpipe.com/integrations/chatgpt-dots"
-    : "https://screenpipe.com/integrations/claude-duet";
+  const guide = screenpipeWebUrl(
+    assistant === "dots" ? "/integrations/chatgpt-dots" : "/integrations/claude-duet",
+    PROD_WEB_BASE,
+  );
 
   async function run(action: () => Promise<unknown>, success = "") {
     setStatus("");

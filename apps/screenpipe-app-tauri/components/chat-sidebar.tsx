@@ -82,7 +82,6 @@ import { showChatArchiveUndoToast } from "@/components/chat/archive-undo-toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -97,7 +96,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   ContextMenu,
-  ContextMenuCheckboxItem,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuLabel,
@@ -168,8 +166,6 @@ import {
 } from "@/lib/utils/chat-sidebar-grouping";
 import { formatUiCompactAge as formatCompactAge } from "@/lib/i18n/format";
 import { useGT } from "gt-react";
-import { msg, useMessages } from "gt-react";
-import { localizeDefinitions } from "@/lib/i18n/definitions";
 import { useUiLocale as useLocale } from "@/lib/i18n/provider";
 
 
@@ -178,64 +174,14 @@ const SIDEBAR_CAP = 8;
 export const CHAT_SIDEBAR_HYDRATION_OPTIONS = {
   limit: CHAT_HISTORY_INITIAL_LIMIT,
   includeHidden: true,
+  excludeImportedRecents: true,
 } as const;
 const PIPE_RUNS_PER_GROUP = 10;
 const DELETED_PIPE_EXECUTIONS_KEY = "screenpipe:deleted-pipe-executions";
-const RECENTS_SOURCE_FILTER_KEY = "screenpipe:recents-hidden-sources";
-const RECENTS_LAYOUT_KEY = "screenpipe:recents-layout";
 const RECENTS_SORT_KEY = "screenpipe:recents-sort";
 
-type RecentSource = "screenpipe" | ExternalChatSource;
-type RecentLayout = "source" | "list";
 type RecentSort = "priority" | "updated";
-const RECENT_SOURCE_OPTIONS: Array<{ source: RecentSource; label: string }> = [
-  { source: "screenpipe", label: msg("Screenpipe", {}) },
-  { source: "codex", label: msg("Codex", {}) },
-  { source: "claude-code", label: msg("Claude", {}) },
-];
-const RECENT_SOURCE_ICONS: Record<RecentSource, string> = {
-  screenpipe: "/images/screenpipe.png",
-  codex: "/images/codex.svg",
-  "claude-code": "/images/claude-ai.svg",
-};
-const RECENT_SOURCE_SHORTCUTS = {
-  screenpipe: "s",
-  codex: "c",
-  "claude-code": "l",
-} as const satisfies Record<RecentSource, string>;
-const RECENTS_MENU_SHORTCUT_KEYS = ["s", "c", "l", "b", "i", "p", "u"] as const;
-
-function recentSource(session: SessionRecord): RecentSource {
-  return session.importedFrom?.source ?? "screenpipe";
-}
-
-export function visibleRecentSourceOptions(): typeof RECENT_SOURCE_OPTIONS {
-  return RECENT_SOURCE_OPTIONS;
-}
-
-export function RecentsSourceFilterLabel({
-  source,
-  label,
-}: {
-  source: RecentSource;
-  label: string;
-}) {
-  const uiMessages = useMessages();
-
-  return (
-    <span className="flex min-w-0 flex-1 items-center gap-2">
-      <Image
-        src={RECENT_SOURCE_ICONS[source]}
-        alt=""
-        width={16}
-        height={16}
-        className="h-4 w-4 shrink-0 rounded-sm object-contain"
-        unoptimized
-      />
-      <span className="truncate">{localizeDefinitions(label, uiMessages)}</span>
-    </span>
-  );
-}
+const RECENTS_MENU_SHORTCUT_KEYS = ["p", "u"] as const;
 
 export function isMachineOnlyImportedConversation(
   session: Pick<SessionRecord, "importedFrom" | "title" | "titleSource">,
@@ -245,13 +191,6 @@ export function isMachineOnlyImportedConversation(
     && session.titleSource !== "user"
     && isInjectedTitle(session.title),
   );
-}
-
-export function filterRecentsBySource(
-  sessions: SessionRecord[],
-  hiddenSources: ReadonlySet<RecentSource>,
-): SessionRecord[] {
-  return sessions.filter((session) => !hiddenSources.has(recentSource(session)));
 }
 
 export function sortRecents(
@@ -277,48 +216,11 @@ export function sortRecents(
   );
 }
 
-function readRecentLayout(): RecentLayout {
-  try {
-    return localStorage.getItem(RECENTS_LAYOUT_KEY) === "source" ? "source" : "list";
-  } catch {
-    return "list";
-  }
-}
-
 function readRecentSort(): RecentSort {
   try {
     return localStorage.getItem(RECENTS_SORT_KEY) === "updated" ? "updated" : "priority";
   } catch {
     return "priority";
-  }
-}
-
-export function hiddenRecentSourcesFromStoredValue(
-  stored: string | null,
-): Set<RecentSource> {
-  if (stored === null) return new Set();
-
-  try {
-    const parsed = JSON.parse(stored);
-    return new Set(
-      Array.isArray(parsed)
-        ? parsed.filter((source): source is RecentSource =>
-            source === "screenpipe" || source === "codex" || source === "claude-code",
-          )
-        : [],
-    );
-  } catch {
-    return new Set();
-  }
-}
-
-function readHiddenRecentSources(): Set<RecentSource> {
-  try {
-    return hiddenRecentSourcesFromStoredValue(
-      localStorage.getItem(RECENTS_SOURCE_FILTER_KEY),
-    );
-  } catch {
-    return hiddenRecentSourcesFromStoredValue(null);
   }
 }
 
@@ -478,9 +380,7 @@ export function ChatSidebar({
   onViewAll,
   allowedConversationId,
 }: ChatSidebarProps) {
-  const uiLanguage = useLocale();
 
-  const uiMessages = useMessages();
   const ui = useGT();
   const conversationRestrictionActive = allowedConversationId !== undefined;
   const currentId = useChatStore(selectDisplayedChatId);
@@ -699,48 +599,24 @@ export function ChatSidebar({
     };
   }, [actions]);
 
-  // Hydrate Screenpipe's saved chats, including any existing local copies.
-  // External transcript discovery belongs to the explicit Import Chats flow.
+  // Legacy imports don't consume the bounded sidebar hydration window.
   useEffect(() => {
     let cancelled = false;
-    void listConversations(CHAT_SIDEBAR_HYDRATION_OPTIONS).then((metas) => {
-      if (!cancelled) actions.hydrateFromDisk(metas.map(sessionRecordFromMeta));
+    void listConversations(CHAT_SIDEBAR_HYDRATION_OPTIONS).then(async (metas) => {
+      if (cancelled) return;
+      // Keep View all available when imported copies are the only saved chats.
+      const sidebarMetas = metas.length > 0 ? metas : await listConversations({ limit: 1 });
+      if (!cancelled) actions.hydrateFromDisk(sidebarMetas.map(sessionRecordFromMeta));
     }).catch((error) => console.warn("[chat-sidebar] saved chat hydration failed", error));
     return () => { cancelled = true; };
   }, [actions]);
 
   const { pinned, recents, pipes, archived } = useVisibleChatSections();
-  const [hiddenRecentSources, setHiddenRecentSources] = useState<Set<RecentSource>>(
-    readHiddenRecentSources,
-  );
-  const [recentLayout, setRecentLayout] = useState<RecentLayout>(readRecentLayout);
   const [recentSort, setRecentSort] = useState<RecentSort>(readRecentSort);
   const visibleRecents = useMemo(
-    () => sortRecents(filterRecentsBySource(recents, hiddenRecentSources), recentSort),
-    [recents, hiddenRecentSources, recentSort],
+    () => sortRecents(recents.filter((session) => !session.importedFrom), recentSort),
+    [recents, recentSort],
   );
-  const toggleRecentSource = useCallback((source: RecentSource) => {
-    setHiddenRecentSources((current) => {
-      const next = new Set(current);
-      if (next.has(source)) next.delete(source);
-      else next.add(source);
-      try {
-        localStorage.setItem(RECENTS_SOURCE_FILTER_KEY, JSON.stringify([...next]));
-      } catch {
-        // The in-memory filter still works for this session.
-      }
-      return next;
-    });
-  }, []);
-  const changeRecentLayout = useCallback((layout: string) => {
-    const next = layout === "source" ? "source" : "list";
-    setRecentLayout(next);
-    try {
-      localStorage.setItem(RECENTS_LAYOUT_KEY, next);
-    } catch {
-      // The in-memory preference still works for this session.
-    }
-  }, []);
   const changeRecentSort = useCallback((sort: string) => {
     const next = sort === "updated" ? "updated" : "priority";
     setRecentSort(next);
@@ -751,31 +627,12 @@ export function ChatSidebar({
     }
   }, []);
   const groupedSections = useMemo(
-    () => recentLayout === "source"
-      ? localizeDefinitions(RECENT_SOURCE_OPTIONS, uiMessages).flatMap(({ source, label }) => {
-          const sessions = visibleRecents.filter((session) => recentSource(session) === source);
-          return sessions.length === 0
-            ? []
-            : [{
-                key: `source:${source}`,
-                title: label,
-                items: buildGroupedRecents(
-                  sessions,
-                  Number.POSITIVE_INFINITY,
-                  () => null,
-                ),
-              }];
-        })
-      : [{
-          key: "all-recents",
-          title: "",
-          items: buildGroupedRecents(
-            visibleRecents,
-            Number.POSITIVE_INFINITY,
-            () => null,
-          ),
-        }],
-    [recentLayout, visibleRecents, uiLanguage],
+    () => [{
+      key: "all-recents",
+      title: "",
+      items: buildGroupedRecents(visibleRecents, Number.POSITIVE_INFINITY, () => null),
+    }],
+    [visibleRecents],
   );
 
   const [pipesCollapsed, setPipesCollapsed] = useCollapsedPref(
@@ -1444,7 +1301,7 @@ export function ChatSidebar({
 
   const handleArchiveAllRecents = async () => {
     const store = useChatStore.getState();
-    const snapshots = recents.flatMap((recent) => {
+    const snapshots = visibleRecents.flatMap((recent) => {
       const session = store.sessions[recent.id];
       if (
         !session ||
@@ -1452,7 +1309,7 @@ export function ChatSidebar({
         session.pinned ||
         session.draft ||
         isEmptyChatShell(session) ||
-        isMachineOnlyImportedConversation(session) ||
+        session.importedFrom ||
         session.kind === "pipe-watch" ||
         session.kind === "pipe-run"
       ) {
@@ -1812,39 +1669,6 @@ export function ChatSidebar({
                       align="end"
                       onKeyDown={handleRecentsMenuShortcut}
                     >
-                      <DropdownMenuLabel>Show in recents</DropdownMenuLabel>
-                      {visibleRecentSourceOptions().map(({ source, label }) => (
-                        <DropdownMenuCheckboxItem
-                          key={source}
-                          data-shortcut={RECENT_SOURCE_SHORTCUTS[source]}
-                          aria-keyshortcuts={RECENT_SOURCE_SHORTCUTS[source].toUpperCase()}
-                          checked={!hiddenRecentSources.has(source)}
-                          onCheckedChange={() => toggleRecentSource(source)}
-                          onSelect={(event) => event.preventDefault()}
-                        >
-                          <RecentsSourceFilterLabel source={source} label={label} />
-                          <DropdownMenuShortcut className="text-[10px] tracking-normal text-muted-foreground/55">
-                            {RECENT_SOURCE_SHORTCUTS[source].toUpperCase()}
-                          </DropdownMenuShortcut>
-                        </DropdownMenuCheckboxItem>
-                      ))}
-                      <DropdownMenuSeparator />
-                      <DropdownMenuLabel>Organize sidebar</DropdownMenuLabel>
-                      <DropdownMenuRadioGroup value={recentLayout} onValueChange={changeRecentLayout}>
-                        <DropdownMenuRadioItem data-shortcut="b" aria-keyshortcuts="B" value="source">
-                          By source
-                          <DropdownMenuShortcut className="text-[10px] tracking-normal text-muted-foreground/55">
-                            B
-                          </DropdownMenuShortcut>
-                        </DropdownMenuRadioItem>
-                        <DropdownMenuRadioItem data-shortcut="i" aria-keyshortcuts="I" value="list">
-                          In one list
-                          <DropdownMenuShortcut className="text-[10px] tracking-normal text-muted-foreground/55">
-                            I
-                          </DropdownMenuShortcut>
-                        </DropdownMenuRadioItem>
-                      </DropdownMenuRadioGroup>
-                      <DropdownMenuSeparator />
                       <DropdownMenuLabel>Sort chats by</DropdownMenuLabel>
                       <DropdownMenuRadioGroup value={recentSort} onValueChange={changeRecentSort}>
                         <DropdownMenuRadioItem data-shortcut="p" aria-keyshortcuts="P" value="priority">
@@ -1863,7 +1687,7 @@ export function ChatSidebar({
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
                         data-testid="archive-all-recent-chats"
-                        disabled={recents.length === 0}
+                        disabled={visibleRecents.length === 0}
                         onSelect={() => void handleArchiveAllRecents()}
                       >
                         <Archive
@@ -1890,46 +1714,12 @@ export function ChatSidebar({
                           onViewAll?.();
                         }}
                         disabled={!onViewAll}
-                        title={ui("View all · right-click to filter")}
+                        title={ui("View all · right-click to organize")}
                       >
                         View all <ChevronRight className="h-3 w-3" aria-hidden />
                       </button>
                     </ContextMenuTrigger>
                     <ContextMenuContent className="w-52" onKeyDown={handleRecentsMenuShortcut}>
-                      <ContextMenuLabel>Show in recents</ContextMenuLabel>
-                      {visibleRecentSourceOptions().map(({ source, label }) => (
-                        <ContextMenuCheckboxItem
-                          key={source}
-                          data-testid={`recents-filter-${source}`}
-                          data-shortcut={RECENT_SOURCE_SHORTCUTS[source]}
-                          aria-keyshortcuts={RECENT_SOURCE_SHORTCUTS[source].toUpperCase()}
-                          checked={!hiddenRecentSources.has(source)}
-                          onCheckedChange={() => toggleRecentSource(source)}
-                          onSelect={(event) => event.preventDefault()}
-                        >
-                          <RecentsSourceFilterLabel source={source} label={label} />
-                          <ContextMenuShortcut className="text-[10px] tracking-normal text-muted-foreground/55">
-                            {RECENT_SOURCE_SHORTCUTS[source].toUpperCase()}
-                          </ContextMenuShortcut>
-                        </ContextMenuCheckboxItem>
-                      ))}
-                      <ContextMenuSeparator />
-                      <ContextMenuLabel>Organize sidebar</ContextMenuLabel>
-                      <ContextMenuRadioGroup value={recentLayout} onValueChange={changeRecentLayout}>
-                        <ContextMenuRadioItem data-shortcut="b" aria-keyshortcuts="B" value="source">
-                          By source
-                          <ContextMenuShortcut className="text-[10px] tracking-normal text-muted-foreground/55">
-                            B
-                          </ContextMenuShortcut>
-                        </ContextMenuRadioItem>
-                        <ContextMenuRadioItem data-shortcut="i" aria-keyshortcuts="I" value="list">
-                          In one list
-                          <ContextMenuShortcut className="text-[10px] tracking-normal text-muted-foreground/55">
-                            I
-                          </ContextMenuShortcut>
-                        </ContextMenuRadioItem>
-                      </ContextMenuRadioGroup>
-                      <ContextMenuSeparator />
                       <ContextMenuLabel>Sort chats by</ContextMenuLabel>
                       <ContextMenuRadioGroup value={recentSort} onValueChange={changeRecentSort}>
                         <ContextMenuRadioItem data-shortcut="p" aria-keyshortcuts="P" value="priority">
@@ -1948,7 +1738,7 @@ export function ChatSidebar({
                       <ContextMenuSeparator />
                       <ContextMenuItem
                         data-testid="archive-all-recent-chats-context"
-                        disabled={recents.length === 0}
+                        disabled={visibleRecents.length === 0}
                         onSelect={() => void handleArchiveAllRecents()}
                       >
                         <Archive
@@ -1971,9 +1761,7 @@ export function ChatSidebar({
                 </div>
               ) : visibleRecents.length === 0 ? (
                 <div className="px-2.5 py-2 text-xs sidebar-text-secondary italic">
-                  {recents.length > 0
-                    ? ui("No chats match filters")
-                    : pinned.length === 0 && pipes.length === 0
+                  {pinned.length === 0 && pipes.length === 0
                     ? ui("No chats yet — click + to start")
                     : ui("No recent chats")}
                 </div>

@@ -127,7 +127,6 @@ beforeEach(() => {
     });
   }
   localStorage.clear();
-  localStorage.setItem("screenpipe:recents-hidden-sources", '["codex"]');
   localStorage.setItem("screenpipe:pipes-collapsed", "true");
   useChatStore.setState({
     sessions: {},
@@ -178,7 +177,7 @@ describe("archive all recent chats", () => {
   });
 
   it(
-    "archives every recent source, preserves pinned chats and runs, and offers one undo",
+    "archives recent chats while preserving saved imports, pinned chats, and runs",
     async () => {
       renderSidebar();
 
@@ -187,13 +186,16 @@ describe("archive all recent chats", () => {
         { button: 0, ctrlKey: false },
       );
       const archiveAll = await screen.findByTestId("archive-all-recent-chats");
+      expect(screen.getByText("Sort chats by")).toBeVisible();
+      expect(screen.queryByText("Show in recents")).not.toBeInTheDocument();
+      expect(screen.queryByText("By source")).not.toBeInTheDocument();
       expect(archiveAll).toHaveTextContent("Archive all recent chats");
       fireEvent.click(archiveAll);
 
       await waitFor(() => {
         expect(useChatStore.getState().sessions["recent-open"].hidden).toBe(true);
-        expect(useChatStore.getState().sessions["recent-codex"].hidden).toBe(true);
       });
+      expect(useChatStore.getState().sessions["recent-codex"].hidden).not.toBe(true);
       expect(
         useChatStore.getState().sessions["pinned-chat"].hidden,
       ).not.toBe(true);
@@ -203,16 +205,10 @@ describe("archive all recent chats", () => {
         hidden: true,
         pinned: false,
       });
-      expect(mocks.updateConversationFlags).toHaveBeenCalledWith(
-        "recent-codex",
-        {
-          hidden: true,
-          pinned: false,
-        },
-      );
+      expect(mocks.updateConversationFlags).toHaveBeenCalledTimes(1);
       expect(mocks.showArchiveUndo).toHaveBeenCalledWith(
         expect.objectContaining({
-          count: 2,
+          count: 1,
         }),
       );
 
@@ -220,7 +216,6 @@ describe("archive all recent chats", () => {
       await act(async () => undo());
 
       expect(useChatStore.getState().sessions["recent-open"].hidden).toBe(false);
-      expect(useChatStore.getState().sessions["recent-codex"].hidden).toBe(false);
       expect(useChatStore.getState().openChatIds).toEqual([
         "pinned-chat",
         "recent-open",
@@ -239,6 +234,8 @@ describe("archive all recent chats", () => {
         "archive-all-recent-chats-context",
       );
       expect(archiveAll).toHaveTextContent("Archive all recent chats");
+      expect(screen.queryByText("Show in recents")).not.toBeInTheDocument();
+      expect(screen.queryByText("By source")).not.toBeInTheDocument();
       fireEvent.click(archiveAll);
 
       await waitFor(() => {

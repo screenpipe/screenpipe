@@ -46,9 +46,7 @@ impl SearchInput {
             .iter()
             .any(|source| *source != ChatSource::Screenpipe)
         {
-            return Err(
-                "Import external conversations into Screenpipe before searching saved chats",
-            );
+            return Err("Chat search supports conversations saved in Screenpipe");
         }
         Ok(ChatSearchRequest {
             query: self.query,
