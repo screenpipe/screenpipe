@@ -227,7 +227,11 @@ describe("unified recents sidebar", function () {
     const dialog = await $('[role="dialog"]');
     const codex = await dialog.$('[aria-label="Import Codex chats"]');
     const claude = await dialog.$('[aria-label="Import Claude Code chats"]');
-    await codex.waitForEnabled({ timeout: t(10_000) });
+    try {
+      await codex.waitForEnabled({ timeout: t(10_000) });
+    } catch (error) {
+      throw new Error(`Expected one importable Codex fixture. Dialog: ${await dialog.getText()}`, { cause: error });
+    }
     expect(await codex.getAttribute("aria-checked")).toBe("false");
     expect(await claude.getAttribute("aria-checked")).toBe("false");
     expect(existsSync(codexFile)).toBe(false);
