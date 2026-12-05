@@ -257,16 +257,14 @@ pub(crate) async fn redact_diagnostics_locally(text: String) -> Result<String, S
 pub(crate) async fn redact_support_log_text(text: &str) -> String {
     // These headers can appear in transport diagnostics. Suppress their values
     // even when the credential has no known secret format.
-    static TRANSPORT_SECRETS: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"(?im)^((?:x-license-key|proxy-authorization)\s*[:=]\s*)[^\r\n]*")
-                .expect("static transport-secret regex")
-        });
-    static URL_QUERIES: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"(?i)(https?://[^\s?#]+)\?[^\s]+")
-                .expect("static diagnostic URL-query regex")
-        });
+    static TRANSPORT_SECRETS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?im)^((?:x-license-key|proxy-authorization)\s*[:=]\s*)[^\r\n]*")
+            .expect("static transport-secret regex")
+    });
+    static URL_QUERIES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(https?://[^\s?#]+)\?[^\s]+")
+            .expect("static diagnostic URL-query regex")
+    });
     let text = TRANSPORT_SECRETS.replace_all(text, "$1[REDACTED]");
     let text = URL_QUERIES.replace_all(&text, "$1?[REDACTED]");
     let regex = REGEX.get_or_init(|| async { regex_pipeline() }).await;
