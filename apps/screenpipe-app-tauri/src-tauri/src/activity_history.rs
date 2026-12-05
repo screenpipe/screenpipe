@@ -751,6 +751,26 @@ fn classify_activity_run_event(event: &Value, empty_completion_retries: u8) -> A
     }
 }
 
+fn activity_completion_event(
+    event: Value,
+    is_acp: bool,
+    pending_pi_end: &mut Option<Value>,
+) -> Option<Value> {
+    if is_acp {
+        return Some(event);
+    }
+    match event.get("type").and_then(Value::as_str) {
+        // Pi can continue after agent_end and rejects new prompts until it settles.
+        // Keep the latest end event because agent_settled carries no messages.
+        Some("agent_end") => {
+            *pending_pi_end = Some(event);
+            None
+        }
+        Some("agent_settled") => pending_pi_end.take(),
+        _ => Some(event),
+    }
+}
+
 fn generation_prompt(start: DateTime<Utc>, end: DateTime<Utc>, minimum_entries: usize) -> String {
     format!(
         r#"Build a concise activity timeline for the exact boundary below.
@@ -1221,6 +1241,7 @@ async fn run_background_pi_with_config_after_start(
 
     let wait_for_result = async {
         let mut empty_completion_retries = 0;
+        let mut pending_pi_end = None;
         loop {
             let envelope = match events.recv().await {
                 Ok(envelope) => envelope,
@@ -1230,7 +1251,12 @@ async fn run_background_pi_with_config_after_start(
             if envelope.session_id != session_id {
                 continue;
             }
-            match classify_activity_run_event(&envelope.event, empty_completion_retries) {
+            let Some(event) =
+                activity_completion_event(envelope.event, is_agent, &mut pending_pi_end)
+            else {
+                continue;
+            };
+            match classify_activity_run_event(&event, empty_completion_retries) {
                 ActivityRunEvent::Complete(text) => return Ok(text),
                 ActivityRunEvent::RetryEmptyCompletion => {
                     empty_completion_retries += 1;
@@ -2155,6 +2181,54 @@ mod tests {
             parse_time("2026-08-23T17:00:00Z").unwrap()
         );
         assert_eq!(automatic_generation_start(stale, now, 24 * 60 + 1), stale);
+    }
+
+    #[test]
+    fn native_pi_waits_until_settled_before_retrying_empty_activity_output() {
+        let mut pending = None;
+        let empty = json!({ "type": "agent_end", "messages": [] });
+        assert_eq!(activity_completion_event(empty, false, &mut pending), None);
+
+        let settled = json!({ "type": "agent_settled" });
+        let completed = activity_completion_event(settled.clone(), false, &mut pending).unwrap();
+        assert_eq!(
+            classify_activity_run_event(&completed, 0),
+            ActivityRunEvent::RetryEmptyCompletion
+        );
+        assert_eq!(
+            activity_completion_event(settled, false, &mut pending),
+            None
+        );
+    }
+
+    #[test]
+    fn native_pi_uses_the_final_end_after_a_continuation() {
+        let mut pending = None;
+        let empty = json!({ "type": "agent_end", "messages": [] });
+        let final_end = json!({
+            "type": "agent_end",
+            "messages": [{"role": "assistant", "content": "{\"entries\":[]}"}]
+        });
+        assert_eq!(activity_completion_event(empty, false, &mut pending), None);
+        assert_eq!(
+            activity_completion_event(final_end.clone(), false, &mut pending),
+            None
+        );
+        assert_eq!(
+            activity_completion_event(json!({ "type": "agent_settled" }), false, &mut pending),
+            Some(final_end)
+        );
+    }
+
+    #[test]
+    fn acp_completes_on_agent_end_without_a_settled_event() {
+        let mut pending = None;
+        let end = json!({ "type": "agent_end", "messages": [] });
+        assert_eq!(
+            activity_completion_event(end.clone(), true, &mut pending),
+            Some(end)
+        );
+        assert_eq!(pending, None);
     }
 
     #[test]
