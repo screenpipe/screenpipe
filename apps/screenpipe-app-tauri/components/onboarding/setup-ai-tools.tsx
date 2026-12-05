@@ -191,7 +191,12 @@ export function SetupAiTools({
 
   if (tools.length === 0) return null;
 
-  async function handleConnect(tool: OnboardingAiToolItem) {
+  async function handleConnect(
+    tool: OnboardingAiToolItem,
+    target: AgentHandoffTarget | null,
+  ) {
+    if (running.current || testingHandoffId !== null || disabled) return;
+    setHandoffHint(null);
     if (previewState) {
       setTools((prev) =>
         prev.map((item) =>
@@ -199,9 +204,9 @@ export function SetupAiTools({
         ),
       );
       setError("");
+      if (target) await handleTestHandoff(target);
       return;
     }
-    if (running.current || disabled) return;
     running.current = true;
     setBusyId(tool.id);
     onBusyChange?.(true);
@@ -211,7 +216,23 @@ export function SetupAiTools({
       source: "onboarding_final_setup",
     });
     try {
-      await connectAiTool(tool.id);
+      // Report a failed config write separately from a failed launch.
+      try {
+        await connectAiTool(tool.id);
+      } catch (failure) {
+        const friendly = friendlyToolError(failure);
+        setError(
+          friendly.message ||
+            ui("{value1} wasn't connected. Try again or connect later in Settings.", {
+              value1: tool.label,
+            }),
+        );
+        captureSetupEvent("onboarding_ai_tool_connect_failed", {
+          tool: tool.id,
+          source: "onboarding_final_setup",
+        });
+        return;
+      }
       setTools((prev) =>
         prev.map((item) =>
           item.id === tool.id ? { ...item, connected: true } : item,
@@ -221,18 +242,7 @@ export function SetupAiTools({
         tool: tool.id,
         source: "onboarding_final_setup",
       });
-    } catch (failure) {
-      const friendly = friendlyToolError(failure);
-      setError(
-        friendly.message ||
-          ui("{value1} wasn't connected. Try again or connect later in Settings.", {
-            value1: tool.label,
-          }),
-      );
-      captureSetupEvent("onboarding_ai_tool_connect_failed", {
-        tool: tool.id,
-        source: "onboarding_final_setup",
-      });
+      if (target) await handleTestHandoff(target);
     } finally {
       running.current = false;
       setBusyId(null);
@@ -287,7 +297,7 @@ export function SetupAiTools({
 
   function renderTool(tool: OnboardingAiToolItem) {
     const isBusy = busyId === tool.id;
-    const target = tool.connected ? handoffTargetById(tool.id) : null;
+    const target = handoffTargetById(tool.id);
 
     if (tool.connected) {
       return (
@@ -297,7 +307,7 @@ export function SetupAiTools({
           variant="outline"
           size="sm"
           className={`${toolButtonClass} border-border bg-muted/40 text-foreground`}
-          disabled={disabled || !target || testingHandoffId !== null}
+          disabled={disabled || !target || busyId !== null || testingHandoffId !== null}
           title={
             target
               ? ui("Connected · click to ask {value1}", {
@@ -325,9 +335,9 @@ export function SetupAiTools({
         variant="outline"
         size="sm"
         className={toolButtonClass}
-        disabled={disabled || busyId !== null}
+        disabled={disabled || busyId !== null || testingHandoffId !== null}
         aria-busy={isBusy}
-        onClick={() => void handleConnect(tool)}
+        onClick={() => void handleConnect(tool, target)}
         data-testid={`ai-tool-connect-${tool.id}`}
       >
         {isBusy ? (
@@ -341,7 +351,9 @@ export function SetupAiTools({
         <span className="min-w-0">
           {isBusy
             ? ui("Connecting")
-            : ui("Connect {value1}", { value1: tool.label })}
+            : target
+              ? ui("Connect & open {value1}", { value1: tool.label })
+              : ui("Connect {value1}", { value1: tool.label })}
         </span>
       </Button>
     );

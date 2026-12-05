@@ -98,9 +98,28 @@ describe("SetupAiTools", () => {
     fireEvent.click(connectBtn);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("config write failed");
+    expect(mocks.openUrl).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId("ai-tool-connect-claude"));
     expect(await screen.findByTestId("ai-tool-connected-claude")).toBeInTheDocument();
+    expect(await screen.findByRole("status")).toHaveTextContent("Question ready in Claude. Review and send it.");
+    expect(mocks.openUrl).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the connection and offers the copied prompt when launching fails", async () => {
+    mocks.detectAiTools.mockResolvedValue(["claude"]);
+    mocks.isToolConfigHealthy.mockResolvedValue(false);
+    mocks.connectAiTool.mockResolvedValue({});
+    mocks.openUrl.mockRejectedValueOnce(new Error("app unavailable"));
+
+    render(<SetupAiTools disabled={false} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect & open Claude" }));
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Prompt copied. Open Claude and paste it.");
+    expect(screen.getByTestId("ai-tool-connected-claude")).toBeInTheDocument();
+    expect(mocks.copyTextToClipboard).toHaveBeenCalledOnce();
+    expect(mocks.captureSetupEvent).not.toHaveBeenCalledWith("onboarding_ai_tool_connect_failed", expect.anything());
   });
 
   it("lets the user connect detected apps beyond the first three", async () => {
@@ -145,6 +164,7 @@ describe("SetupAiTools", () => {
     fireEvent.click(await screen.findByTestId("ai-tool-connect-claude-code"));
     expect(await screen.findByTestId("ai-tool-connected-claude-code")).toBeInTheDocument();
     expect(mocks.connectAiTool.mock.calls).toEqual([["claude-code"]]);
+    expect(mocks.openUrl).not.toHaveBeenCalled();
   });
 
   it("emits onboarding_ai_tools_shown only once across remounts in the same session", async () => {
