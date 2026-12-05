@@ -110,6 +110,11 @@ function ToolBrandIcon({ id }: { id: ConnectAllToolId }) {
 const toolButtonClass =
   "min-h-8 h-auto min-w-0 flex-[1_1_9rem] gap-1.5 whitespace-normal break-words py-1 text-[10px] normal-case";
 
+function chooseOnboardingTools(tools: OnboardingAiToolItem[]): OnboardingAiToolItem[] {
+  if (!tools.some(tool => tool.id === "claude")) return tools;
+  return tools.filter(tool => tool.id !== "claude-code");
+}
+
 let onboardingAiToolsShownTracked = false;
 
 /** @internal Reset module-level impression dedup state between unit tests. */
@@ -129,7 +134,7 @@ export function SetupAiTools({
 }) {
   const ui = useGT();
   const [tools, setTools] = useState<OnboardingAiToolItem[]>(
-    previewState?.tools ?? [],
+    () => chooseOnboardingTools(previewState?.tools ?? []),
   );
   const [busyId, setBusyId] = useState<ConnectAllToolId | null>(
     previewState?.busyId ?? null,
@@ -144,7 +149,7 @@ export function SetupAiTools({
 
   useEffect(() => {
     if (previewState) {
-      setTools(previewState.tools);
+      setTools(chooseOnboardingTools(previewState.tools));
       setBusyId(previewState.busyId ?? null);
       setError(previewState.error ?? "");
       setHandoffHint(previewState.handoffHint ?? null);
@@ -164,10 +169,11 @@ export function SetupAiTools({
           }),
         );
         if (cancelled) return;
-        setTools(checked);
+        const onboardingTools = chooseOnboardingTools(checked);
+        setTools(onboardingTools);
         if (!onboardingAiToolsShownTracked) {
           onboardingAiToolsShownTracked = true;
-          const shown = checked.slice(0, INITIAL_VISIBLE_TOOLS);
+          const shown = onboardingTools.slice(0, INITIAL_VISIBLE_TOOLS);
           captureSetupEvent("onboarding_ai_tools_shown", {
             detected_tools: shown.map((t) => t.id),
             connected_tools: shown.filter((t) => t.connected).map((t) => t.id),
