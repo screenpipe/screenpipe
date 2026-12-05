@@ -103,6 +103,25 @@ describe("SetupAiTools", () => {
     expect(await screen.findByTestId("ai-tool-connected-claude")).toBeInTheDocument();
   });
 
+  it("lets the user connect detected apps beyond the first three", async () => {
+    mocks.detectAiTools.mockResolvedValue(["codex", "claude-code", "cursor", "claude"]);
+    mocks.isToolConfigHealthy.mockResolvedValue(false);
+    mocks.connectAiTool.mockResolvedValue({});
+
+    render(<SetupAiTools disabled={false} />);
+
+    const more = await screen.findByText("More detected apps");
+    expect(more.closest("details")).not.toHaveAttribute("open");
+    expect(screen.getByTestId("ai-tool-connect-codex")).not.toBeVisible();
+    expect(mocks.connectAiTool).not.toHaveBeenCalled();
+
+    fireEvent.click(more);
+    expect(screen.getByTestId("ai-tool-connect-codex")).toBeVisible();
+    fireEvent.click(screen.getByTestId("ai-tool-connect-codex"));
+    expect(await screen.findByTestId("ai-tool-connected-codex")).toBeVisible();
+    expect(mocks.connectAiTool).toHaveBeenCalledWith("codex");
+  });
+
   it("emits onboarding_ai_tools_shown only once across remounts in the same session", async () => {
     mocks.detectAiTools.mockResolvedValue(["claude", "codex"]);
     mocks.isToolConfigHealthy.mockResolvedValue(true);

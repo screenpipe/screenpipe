@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bot, Check, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { CursorLogo } from "@/components/settings/tool-logos";
+import { CursorLogo, GrokLogo } from "@/components/settings/tool-logos";
 import {
   CONNECT_ALL_TOOL_NAMES,
   connectAiTool,
@@ -37,7 +37,7 @@ export type SetupAiToolsPreviewState = {
   handoffHint?: string | null;
 };
 
-const MAX_VISIBLE_TOOLS = 3;
+const INITIAL_VISIBLE_TOOLS = 3;
 
 const DISPLAY_PRIORITY: ConnectAllToolId[] = [
   "grokbot",
@@ -73,13 +73,11 @@ function shortToolLabel(id: ConnectAllToolId): string {
 }
 
 function orderTools(ids: ConnectAllToolId[]): ConnectAllToolId[] {
-  return [...ids]
-    .sort((a, b) => {
-      const ia = DISPLAY_PRIORITY.indexOf(a);
-      const ib = DISPLAY_PRIORITY.indexOf(b);
-      return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
-    })
-    .slice(0, MAX_VISIBLE_TOOLS);
+  return [...ids].sort((a, b) => {
+    const ia = DISPLAY_PRIORITY.indexOf(a);
+    const ib = DISPLAY_PRIORITY.indexOf(b);
+    return (ia === -1 ? DISPLAY_PRIORITY.length : ia) - (ib === -1 ? DISPLAY_PRIORITY.length : ib);
+  });
 }
 
 function ToolBrandIcon({ id }: { id: ConnectAllToolId }) {
@@ -90,6 +88,8 @@ function ToolBrandIcon({ id }: { id: ConnectAllToolId }) {
       return <img src="/images/claude-ai.svg" alt="" className={cls} />;
     case "codex":
       return <img src="/images/codex.svg" alt="" className={`${cls} rounded`} />;
+    case "grokbot":
+      return <GrokLogo className={cls} />;
     case "cursor":
       return <CursorLogo className={cls} />;
     case "gemini":
@@ -106,6 +106,9 @@ function ToolBrandIcon({ id }: { id: ConnectAllToolId }) {
       return <Bot aria-hidden="true" className={cls} />;
   }
 }
+
+const toolButtonClass =
+  "min-h-8 h-auto min-w-0 flex-[1_1_9rem] gap-1.5 whitespace-normal break-words py-1 text-[10px] normal-case";
 
 let onboardingAiToolsShownTracked = false;
 
@@ -164,9 +167,10 @@ export function SetupAiTools({
         setTools(checked);
         if (!onboardingAiToolsShownTracked) {
           onboardingAiToolsShownTracked = true;
+          const shown = checked.slice(0, INITIAL_VISIBLE_TOOLS);
           captureSetupEvent("onboarding_ai_tools_shown", {
-            detected_tools: checked.map((t) => t.id),
-            connected_tools: checked.filter((t) => t.connected).map((t) => t.id),
+            detected_tools: shown.map((t) => t.id),
+            connected_tools: shown.filter((t) => t.connected).map((t) => t.id),
           });
         }
       } catch {
@@ -275,75 +279,88 @@ export function SetupAiTools({
     }
   }
 
+  function renderTool(tool: OnboardingAiToolItem) {
+    const isBusy = busyId === tool.id;
+    const target = tool.connected ? handoffTargetById(tool.id) : null;
+
+    if (tool.connected) {
+      return (
+        <Button
+          key={tool.id}
+          type="button"
+          variant="outline"
+          size="sm"
+          className={`${toolButtonClass} border-border bg-muted/40 text-foreground`}
+          disabled={disabled || !target || testingHandoffId !== null}
+          title={
+            target
+              ? ui("Connected · click to ask {value1}", {
+                  value1: tool.label,
+                })
+              : ui("{value1} connected", { value1: tool.label })
+          }
+          onClick={() => target && void handleTestHandoff(target)}
+          data-testid={`ai-tool-connected-${tool.id}`}
+        >
+          <ToolBrandIcon id={tool.id} />
+          <span className="min-w-0">{tool.label}</span>
+          <Check
+            aria-hidden="true"
+            className="h-3 w-3 shrink-0 text-emerald-500"
+          />
+        </Button>
+      );
+    }
+
+    return (
+      <Button
+        key={tool.id}
+        type="button"
+        variant="outline"
+        size="sm"
+        className={toolButtonClass}
+        disabled={disabled || busyId !== null}
+        aria-busy={isBusy}
+        onClick={() => void handleConnect(tool)}
+        data-testid={`ai-tool-connect-${tool.id}`}
+      >
+        {isBusy ? (
+          <Loader2
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+          />
+        ) : (
+          <ToolBrandIcon id={tool.id} />
+        )}
+        <span className="min-w-0">
+          {isBusy
+            ? ui("Connecting")
+            : ui("Connect {value1}", { value1: tool.label })}
+        </span>
+      </Button>
+    );
+  }
+
   return (
     <div className="mt-3 border-t border-border pt-3" data-testid="onboarding-ai-tools">
       <p className="text-xs font-medium">{ui("Share Screenpipe with an AI app")}</p>
       <p className="mb-2 mt-1 text-[11px] leading-relaxed text-muted-foreground">
-        {ui("Optional. Connect an app to let it search your Screenpipe recordings.")}
+        {ui("Optional. Connect an app on this computer to search your Screenpipe recordings.")}
       </p>
       <div className="flex flex-wrap gap-2">
-        {tools.map((tool) => {
-          const isBusy = busyId === tool.id;
-          const target = tool.connected ? handoffTargetById(tool.id) : null;
-
-          if (tool.connected) {
-            return (
-              <Button
-                key={tool.id}
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-8 flex-1 gap-1.5 border-border bg-muted/40 text-[10px] normal-case text-foreground"
-                disabled={disabled || !target || testingHandoffId !== null}
-                title={
-                  target
-                    ? ui("Connected · click to ask {value1}", {
-                        value1: tool.label,
-                      })
-                    : ui("{value1} connected", { value1: tool.label })
-                }
-                onClick={() => target && void handleTestHandoff(target)}
-                data-testid={`ai-tool-connected-${tool.id}`}
-              >
-                <ToolBrandIcon id={tool.id} />
-                <span className="truncate">{tool.label}</span>
-                <Check
-                  aria-hidden="true"
-                  className="h-3 w-3 shrink-0 text-emerald-500"
-                />
-              </Button>
-            );
-          }
-
-          return (
-            <Button
-              key={tool.id}
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 flex-1 gap-1.5 text-[10px] normal-case"
-              disabled={disabled || busyId !== null}
-              aria-busy={isBusy}
-              onClick={() => void handleConnect(tool)}
-              data-testid={`ai-tool-connect-${tool.id}`}
-            >
-              {isBusy ? (
-                <Loader2
-                  aria-hidden="true"
-                  className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none"
-                />
-              ) : (
-                <ToolBrandIcon id={tool.id} />
-              )}
-              <span className="truncate">
-                {isBusy
-                  ? ui("Connecting")
-                  : ui("Connect {value1}", { value1: tool.label })}
-              </span>
-            </Button>
-          );
-        })}
+        {tools.slice(0, INITIAL_VISIBLE_TOOLS).map(renderTool)}
       </div>
+
+      {tools.length > INITIAL_VISIBLE_TOOLS && (
+        <details className="mt-2">
+          <summary className="w-fit cursor-pointer rounded-sm text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-1">
+            {ui("More detected apps")}
+          </summary>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {tools.slice(INITIAL_VISIBLE_TOOLS).map(renderTool)}
+          </div>
+        </details>
+      )}
 
       {handoffHint && (
         <p

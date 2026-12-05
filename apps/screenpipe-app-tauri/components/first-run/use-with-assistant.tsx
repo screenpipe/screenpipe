@@ -3,7 +3,8 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowUpRight, Bot } from "lucide-react";
+import { ArrowUpRight, Bot, Compass, NotebookPen } from "lucide-react";
+import { GrokLogo } from "@/components/settings/tool-logos";
 import { Button } from "@/components/ui/button";
 import { type AssistantChoice } from "@/lib/first-run/assistant-choice";
 import { openExternalUrl } from "@/lib/open-external-url";
@@ -12,6 +13,15 @@ import { commands } from "@/lib/utils/tauri";
 import { openSettingsWindow } from "@/lib/utils/window";
 import { PROD_WEB_BASE, screenpipeWebUrl } from "@/lib/web-url";
 import { useGT } from "gt-react";
+
+const ICON_CLASS = "size-3.5 shrink-0";
+const ASSISTANTS = [
+  { id: "grokbot", label: "Grok Bot", icon: <GrokLogo className={ICON_CLASS} /> },
+  { id: "dots", label: "ChatGPT Dots", icon: <img src="/images/openai.svg" alt="" className={`${ICON_CLASS} dark:invert`} /> },
+  { id: "duet", label: "Claude Duet", icon: <img src="/images/claude-ai.svg" alt="" className={ICON_CLASS} /> },
+  { id: "muse", label: "Muse", icon: <NotebookPen aria-hidden="true" className={ICON_CLASS} /> },
+  { id: "instinct", label: "Instinct", icon: <Compass aria-hidden="true" className={ICON_CLASS} /> },
+] as const;
 
 export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
   suggested?: AssistantChoice | null;
@@ -47,14 +57,12 @@ export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
         <h3 className="text-xs font-medium">{ui("Use with your AI")}</h3>
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label={ui("Choose an assistant")}>
-        {([
-          ["grokbot", "Grok Bot"], ["dots", "ChatGPT Dots"], ["duet", "Claude Duet"],
-          ["muse", "Muse"], ["instinct", "Instinct"],
-        ] as const).map(([id, label]) => (
+        {ASSISTANTS.map(({ id, label, icon }) => (
           <Button key={id} type="button" size="sm" variant="outline"
             aria-pressed={assistant === id}
-            className="h-7 px-2.5 text-[11px] normal-case aria-pressed:border-foreground aria-pressed:bg-muted"
+            className="h-7 gap-1.5 px-2.5 text-[11px] normal-case aria-pressed:border-foreground aria-pressed:bg-muted"
             onClick={() => { setSelection(id); setAway(false); setStatus(""); }}>
+            {icon}
             {label}
           </Button>
         ))}
@@ -78,7 +86,7 @@ export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
             </Button>
             {!away && (
               <Button size="sm" variant="ghost" className="h-7 normal-case" onClick={() => setAway(true)}>
-                {ui("Use from another device")}
+                {ui("Search across devices")}
               </Button>
             )}
           </div>
@@ -97,17 +105,17 @@ export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
       )}
       {usesCloudGuide && away && (
         <div className="mt-3 rounded-lg border border-border bg-muted/25 p-3">
-          <p className="text-xs font-medium">{ui("Search your work from another device")}</p>
+          <p className="text-xs font-medium">{ui("Search your work across devices")}</p>
           <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
             {dataSyncActive
-              ? ui("Data Sync is on. Follow the setup guide to connect your assistant and test a search.")
-              : ui("Data Sync shares searchable screen text and transcripts with Screenpipe Cloud. A supported connector can retrieve matching results.")}
+              ? ui("Cloud sync is on. Follow the setup guide to connect your assistant and test a search.")
+              : ui("Cloud sync uploads searchable screen text and meeting transcripts to Screenpipe Cloud. A supported connector can search those records after you grant access.")}
           </p>
           {!dataSyncActive && (
             <Button size="sm" className="mt-2 h-7 normal-case" onClick={() => void run(() => cloudAccess
               ? openSettingsWindow("account")
               : openBusinessUpgradeSurface("first-run-assistant-sync"))}>
-              {cloudAccess ? ui("Review Data Sync") : ui("See Business plans")}
+              {cloudAccess ? ui("Review cloud sync") : ui("See Business plans")}
             </Button>
           )}
         </div>

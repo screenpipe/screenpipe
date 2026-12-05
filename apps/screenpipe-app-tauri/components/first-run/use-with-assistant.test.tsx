@@ -18,11 +18,11 @@ describe("assistant onboarding actions", () => {
 
   it.each([
     [false, "See Business plans", "upgrade", "first-run-assistant-sync"],
-    [true, "Review Data Sync", "settings", "account"],
+    [true, "Review cloud sync", "settings", "account"],
   ] as const)("uses entitlement %s after the user asks for another device", (cloudAccess, action, target, argument) => {
     render(<UseWithAssistant suggested="dots" cloudAccess={cloudAccess} syncEnabled={false} />);
     expect(screen.queryByRole("button", { name: action })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Use from another device" }));
+    fireEvent.click(screen.getByRole("button", { name: "Search across devices" }));
     expect(mocks.upgrade).not.toHaveBeenCalled();
     expect(mocks.settings).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: action }));
