@@ -988,7 +988,7 @@ async fn main() {
             "http://tauri.localhost,https://tauri.localhost,tauri://localhost,http://localhost:1420";
 
         let current = env::var("OLLAMA_ORIGINS");
-        if current.is_err() || current.as_deref() == Some("*") {
+        if current.is_err() || matches!(current.as_deref(), Ok("*")) {
             match std::process::Command::new("setx")
                 .args(&["OLLAMA_ORIGINS", DESIRED_OLLAMA_ORIGINS])
                 .creation_flags(CREATE_NO_WINDOW)
