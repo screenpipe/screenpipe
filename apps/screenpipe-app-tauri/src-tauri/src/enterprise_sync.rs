@@ -1378,7 +1378,7 @@ mod imp {
         (policy_url, heartbeat_url)
     }
     use super::NATIVE_POLICY_POLL_INTERVAL;
-    const NATIVE_POLICY_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+    const NATIVE_POLICY_RETRY_INTERVAL: std::time::Duration = ee_sync::CONNECTION_RETRY_INITIAL;
     const NATIVE_POLICY_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
     const NATIVE_POLICY_STARTUP_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
     const RECORDING_DISABLED_BY_ADMIN_CODE: &str = "recording_disabled_by_admin";
@@ -1627,6 +1627,25 @@ mod imp {
         CredentialRejected(String),
         RecordingDisabled,
         Unavailable(String),
+        Connection(String),
+    }
+
+    fn native_request_unavailable(
+        operation: &str,
+        error: reqwest::Error,
+        primary_cause: Option<&str>,
+    ) -> NativePolicyFetchError {
+        let connection = ee_sync::is_connection_error(&error);
+        let cause = ee_sync::http_error_detail(operation, error);
+        let detail = match primary_cause {
+            Some(primary) => format!("{primary}; {cause}"),
+            None => cause,
+        };
+        if connection {
+            NativePolicyFetchError::Connection(detail)
+        } else {
+            NativePolicyFetchError::Unavailable(detail)
+        }
     }
 
     const POLICY_REFRESH_SUPERSEDED: &str = "enterprise_policy_refresh_superseded";
@@ -1661,6 +1680,7 @@ mod imp {
         RequiresAccount,
         Rejected,
         Unavailable(String),
+        Connection(String),
         NoCredential,
     }
 
@@ -1736,15 +1756,13 @@ mod imp {
                 // An HTTP response is authoritative. Retry only when the
                 // request failed before receiving one, including a timeout.
                 let alternate = alternate_url.filter(|_| error.is_request());
-                let cause = ee_sync::http_error_detail("policy request", error);
                 let Some(alternate) = alternate else {
-                    return Err(NativePolicyFetchError::Unavailable(cause));
+                    return Err(native_request_unavailable("policy request", error, None));
                 };
+                let cause = ee_sync::http_error_detail("policy request", error);
                 warn!("enterprise: {cause}; trying alternate policy endpoint");
                 request(alternate).send().await.map_err(|error| {
-                    let alternate_cause =
-                        ee_sync::http_error_detail("alternate policy request", error);
-                    NativePolicyFetchError::Unavailable(format!("{cause}; {alternate_cause}"))
+                    native_request_unavailable("alternate policy request", error, Some(&cause))
                 })
             }
         }
@@ -1781,12 +1799,7 @@ mod imp {
         let response = response
             .json::<NativePolicyResponse>()
             .await
-            .map_err(|error| {
-                NativePolicyFetchError::Unavailable(ee_sync::http_error_detail(
-                    "decode policy response",
-                    error,
-                ))
-            })?;
+            .map_err(|error| native_request_unavailable("decode policy response", error, None))?;
         if let Some(license_id) = response.license_id.as_deref() {
             // Authenticate the workspace independently of rotating keys/tokens.
             // Resolve the configured heartbeat URL too, including custom routes.
@@ -1913,17 +1926,19 @@ mod imp {
                 // A connection error occurs before the heartbeat reached the server.
                 let alternate =
                     alternate_authorization_endpoint(heartbeat_url).filter(|_| error.is_connect());
-                let cause = ee_sync::http_error_detail("heartbeat request", error);
                 let Some(alternate) = alternate else {
-                    return Err(NativePolicyFetchError::Unavailable(cause));
+                    return Err(native_request_unavailable("heartbeat request", error, None));
                 };
+                let cause = ee_sync::http_error_detail("heartbeat request", error);
                 warn!("enterprise: {cause}; trying alternate heartbeat endpoint");
                 crate::enterprise::recording_events::send_heartbeat(request(&alternate), pending)
                     .await
                     .map_err(|error| {
-                        let alternate_cause =
-                            ee_sync::http_error_detail("alternate heartbeat request", error);
-                        NativePolicyFetchError::Unavailable(format!("{cause}; {alternate_cause}"))
+                        native_request_unavailable(
+                            "alternate heartbeat request",
+                            error,
+                            Some(&cause),
+                        )
                     })?
             }
         };
@@ -2032,6 +2047,7 @@ mod imp {
 
         let mut rejected = 0;
         let mut unavailable = Vec::new();
+        let mut connection_failed = false;
         let mut account_required = false;
 
         for credential in credentials {
@@ -2082,6 +2098,10 @@ mod imp {
                             );
                         }
                         Err(NativePolicyFetchError::Unavailable(error)) => unavailable.push(error),
+                        Err(NativePolicyFetchError::Connection(error)) => {
+                            connection_failed = true;
+                            unavailable.push(error);
+                        }
                     }
                 }
                 Ok(_) => {
@@ -2105,6 +2125,10 @@ mod imp {
                     );
                 }
                 Err(NativePolicyFetchError::Unavailable(error)) => unavailable.push(error),
+                Err(NativePolicyFetchError::Connection(error)) => {
+                    connection_failed = true;
+                    unavailable.push(error);
+                }
             }
         }
 
@@ -2112,6 +2136,9 @@ mod imp {
         // particular, a valid device key may say "account required" while the
         // saved account request times out; preserve an already-verified account
         // session until that request returns an explicit rejection.
+        if connection_failed {
+            return NativeAuthorizationResult::Connection(unavailable.join("; "));
+        }
         if !unavailable.is_empty() {
             return NativeAuthorizationResult::Unavailable(unavailable.join("; "));
         }
@@ -2338,7 +2365,8 @@ mod imp {
                 info!("enterprise: startup has no saved credential");
                 false
             }
-            NativeAuthorizationResult::Unavailable(error) => {
+            NativeAuthorizationResult::Unavailable(error)
+            | NativeAuthorizationResult::Connection(error) => {
                 warn!("enterprise: startup authentication unavailable: {error}");
                 false
             }
@@ -2423,9 +2451,10 @@ mod imp {
                     "authorization_rejected",
                     "enterprise enrollment was rejected".into(),
                 ),
-                Err(NativePolicyFetchError::Unavailable(error)) => {
-                    return Err(format!("enterprise heartbeat is unavailable: {error}"))
-                }
+                Err(
+                    NativePolicyFetchError::Unavailable(error)
+                    | NativePolicyFetchError::Connection(error),
+                ) => return Err(format!("enterprise heartbeat is unavailable: {error}")),
             },
             Err(NativePolicyFetchError::RecordingDisabled) => (
                 "admin_disabled",
@@ -2435,7 +2464,10 @@ mod imp {
                 "authorization_rejected",
                 "enterprise credential was rejected".into(),
             ),
-            Err(NativePolicyFetchError::Unavailable(error)) => {
+            Err(
+                NativePolicyFetchError::Unavailable(error)
+                | NativePolicyFetchError::Connection(error),
+            ) => {
                 if error == POLICY_REFRESH_SUPERSEDED {
                     return Err(error);
                 }
@@ -2481,6 +2513,7 @@ mod imp {
             let (policy_url, heartbeat_url) = authorization_endpoint_urls();
             let http = ee_sync::enterprise_http_client_with_timeout(NATIVE_POLICY_REQUEST_TIMEOUT);
             let mut using_sync_transport = false;
+            let mut connection_backoff = ee_sync::ConnectionBackoff::default();
 
             // Ordinary installs retain the startup grace that keeps their
             // control-plane request off the critical boot path. A protected
@@ -2528,7 +2561,15 @@ mod imp {
                 // response; an unknown policy keeps its documented default,
                 // while a cached disable remains disabled.
                 crate::enterprise_policy::finish_initial_ai_tool_policy_refresh();
-                let mut next_poll = native_policy_poll_interval(&authorization);
+                let mut next_poll =
+                    if matches!(&authorization, NativeAuthorizationResult::Connection(_)) {
+                        connection_backoff.record_failure()
+                    } else {
+                        if matches!(&authorization, NativeAuthorizationResult::Authorized(_)) {
+                            connection_backoff.reset();
+                        }
+                        native_policy_poll_interval(&authorization)
+                    };
                 match authorization {
                     NativeAuthorizationResult::Authorized(policy) => {
                         match grant_current_policy(&app, request, &policy, false) {
@@ -2593,10 +2634,14 @@ mod imp {
                             show_enterprise_auth_recovery(&app);
                         });
                     }
-                    NativeAuthorizationResult::Unavailable(error) => {
+                    NativeAuthorizationResult::Unavailable(error)
+                    | NativeAuthorizationResult::Connection(error) => {
                         // A network/control-plane outage must not revoke a grant
                         // that was verified earlier in this process.
-                        warn!("enterprise: native policy refresh unavailable: {error}");
+                        warn!(
+                            retry_seconds = next_poll.as_secs_f64(),
+                            "enterprise: native policy refresh unavailable: {error}"
+                        );
                     }
                 }
 
@@ -5025,7 +5070,7 @@ mod imp {
             .await;
             assert!(matches!(
                 failure,
-                Err(NativePolicyFetchError::Unavailable(_))
+                Err(NativePolicyFetchError::Connection(_))
             ));
 
             let shared_http = NativePolicyHttp::for_watcher(&standalone, Some(&sync_client));
@@ -5136,7 +5181,7 @@ mod imp {
             );
             assert!(matches!(
                 result.unwrap(),
-                Err(NativePolicyFetchError::Unavailable(_))
+                Err(NativePolicyFetchError::Connection(_))
             ));
             assert!(!called, "headers alone must not apply a default policy");
         }
