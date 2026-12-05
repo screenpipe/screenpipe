@@ -96,22 +96,6 @@ For backups, quit Screenpipe before copying `~/.screenpipe/`, keep the backup en
 
 The safest setup is local capture, local search, local Ollama, and cloud media analysis off. The most capable setup can include cloud AI, connected apps, team sync, and team sharing.
 
-## Browser session inheritance
-
-The embedded agent browser can optionally inherit login state from supported real browsers. This is opt-in and uses one-time Keychain consent per browser source.
-
-Use it when:
-
-- An agent browser needs authenticated pages
-- You want Screenpipe to avoid repeated manual sign-in
-- You trust the local machine and the agent task
-
-Turn it off or decline the prompt when:
-
-- The page contains financial, health, or sensitive personal data
-- You do not want agent workflows to access logged-in sessions
-- You are on a shared device
-
 ## Agent and scheduled task security
 
 Local agents and scheduled tasks can access the Screenpipe context exposed by their tools. Depending on their runtime and permissions, they may also read files, control input, or act in connected apps. Review those capabilities separately from Screenpipe API permissions. Secrets visible in captured content may be accessible to the agent.
@@ -124,7 +108,7 @@ Secure your setup:
 - **Scope tasks narrowly** — a scheduled task searching only "the last meeting" is lower-risk than one searching "all screen text."
 - **Review logs** — use `screenpipe pipe logs <name>` to see what data a scheduled task accessed.
 
-If uncomfortable with agents accessing your screen data, disable the embedded agent browser and use CLI or API only.
+If uncomfortable with agents accessing your screen data, use the CLI or API only.
 
 ## Teams and admins
 
