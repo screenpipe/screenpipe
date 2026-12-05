@@ -13,7 +13,6 @@ type PreviewKey =
   | "unconnected"
   | "connecting"
   | "error"
-  | "handoff-hint"
   | "none";
 
 const PREVIEW_STATES: Record<
@@ -21,7 +20,7 @@ const PREVIEW_STATES: Record<
   { label: string; state: SetupAiToolsPreviewState }
 > = {
   connected: {
-    label: "Auto-connected",
+    label: "Already connected",
     state: {
       tools: [
         { id: "claude", label: "Claude", connected: true },
@@ -55,7 +54,7 @@ const PREVIEW_STATES: Record<
         { id: "claude", label: "Claude", connected: false },
         { id: "cursor", label: "Cursor", connected: false },
       ],
-      busyId: "claude",
+      busy: true,
     },
   },
   error: {
@@ -66,16 +65,6 @@ const PREVIEW_STATES: Record<
         { id: "cursor", label: "Cursor", connected: true },
       ],
       error: "Claude wasn't connected. Try again or connect later in Settings.",
-    },
-  },
-  "handoff-hint": {
-    label: "Handoff opened",
-    state: {
-      tools: [
-        { id: "claude", label: "Claude", connected: true },
-        { id: "cursor", label: "Cursor", connected: true },
-      ],
-      handoffHint: "Question ready in Claude. Review and send it.",
     },
   },
   none: {
