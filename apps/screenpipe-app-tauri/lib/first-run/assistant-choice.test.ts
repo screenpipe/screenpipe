@@ -1,24 +1,26 @@
 // screenpipe — AI that knows everything you've seen, said, or heard
 // https://screenpipe.com
 import { describe, expect, it } from "vitest";
-import { suggestAssistant } from "./assistant-choice";
+import { activeCloudAssistant, cloudAssistantForUrl } from "./assistant-choice";
 
-describe("assistant suggestions", () => {
+describe("cloud assistant activity", () => {
   it.each([
     ["https://chatgpt.com/dots", "dots"],
-    ["https://claude.ai/duet", "duet"],
-    ["https://muse.ai/", "muse"],
-    ["https://chatgpt.com/?q=dots", null],
+    ["https://claude.ai/duet/session", "duet"],
+    ["https://chatgpt.com/", null],
     ["https://chatgpt.com/dots-help", null],
     ["https://chatgpt.com.example/dots", null],
     ["http://claude.ai/duet", null],
-  ])("matches only an exact assistant surface for %s", (browser_url, result) => {
-    expect(suggestAssistant({ windows: [{ browser_url }] })).toBe(result);
+    ["https://muse.ai/", null],
+  ])("recognizes only supported cloud connector surfaces for %s", (url, provider) => {
+    expect(cloudAssistantForUrl(url)).toBe(provider);
   });
 
-  it("matches dedicated apps and avoids guessing from shared apps", () => {
-    expect(suggestAssistant({ apps: [{ name: "Grok Bot" }] })).toBe("grokbot");
-    expect(suggestAssistant({ apps: [{ name: "Muse" }] })).toBe("muse");
-    expect(suggestAssistant({ apps: ["ChatGPT", "Claude", "Messages", "WhatsApp"].map(name => ({ name })) })).toBeNull();
+  it("requires two minutes and picks the provider with more recent activity", () => {
+    const dots = { browser_url: "https://chatgpt.com/dots/one", minutes: 1 };
+    const duet = { browser_url: "https://claude.ai/duet/two", minutes: 3 };
+    expect(activeCloudAssistant({ windows: [dots] })).toBeNull();
+    expect(activeCloudAssistant({ windows: [dots, { ...dots, browser_url: "https://chatgpt.com/dots/two" }] })).toBe("dots");
+    expect(activeCloudAssistant({ windows: [dots, duet] })).toBe("duet");
   });
 });

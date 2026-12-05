@@ -34,7 +34,7 @@ describe("assistant onboarding actions", () => {
   });
 
   it.each([
-    [false, "See Business plans", "upgrade", "first-run-assistant-sync"],
+    [false, "See Business plans", "upgrade", "cloud-assistant-tip"],
     [true, "Review cloud sync", "settings", "account"],
   ] as const)("shows cloud access %s as a separate action without opening a provider", (cloudAccess, action, target, argument) => {
     render(<UseWithAssistant suggested="dots" cloudAccess={cloudAccess} syncEnabled={false} />);

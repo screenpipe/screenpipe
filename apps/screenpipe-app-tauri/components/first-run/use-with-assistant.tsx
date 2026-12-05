@@ -6,7 +6,7 @@ import { useState } from "react";
 import { ArrowUpRight, Bot } from "lucide-react";
 import { GrokLogo } from "@/components/settings/tool-logos";
 import { Button } from "@/components/ui/button";
-import { type AssistantChoice } from "@/lib/first-run/assistant-choice";
+import { type AssistantChoice, type CloudAssistantChoice } from "@/lib/first-run/assistant-choice";
 import { openExternalUrl } from "@/lib/open-external-url";
 import { openBusinessUpgradeSurface } from "@/lib/upgrade-flow";
 import { commands } from "@/lib/utils/tauri";
@@ -28,10 +28,22 @@ const ASSISTANTS = [
   { id: "instinct", label: "Instinct", icon: <img src="/images/instinct.png" alt="" className={`${ICON_CLASS} rounded-sm`} /> },
 ] as const;
 
-export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
+export function UseWithAssistant({
+  suggested,
+  heading,
+  providers,
+  cloudAccess = false,
+  syncEnabled = false,
+  onConnect,
+  onCloudSetup,
+}: {
   suggested?: AssistantChoice | null;
-  cloudAccess: boolean;
-  syncEnabled: boolean;
+  heading?: string;
+  providers?: readonly AssistantChoice[];
+  cloudAccess?: boolean;
+  syncEnabled?: boolean;
+  onConnect?: (provider: CloudAssistantChoice) => void;
+  onCloudSetup?: (action: "sync" | "business") => void;
 }) {
   const ui = useGT();
   const [selection, setSelection] = useState<AssistantChoice | null>(null);
@@ -51,17 +63,17 @@ export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
   }
 
   return (
-    <div className="border-t border-border px-4 py-4" aria-label={ui("Use with your AI")}>
+    <div className={heading ? "px-4 py-3" : "border-t border-border px-4 py-4"} aria-label={heading ?? ui("Use with your AI")}>
       <div className="flex items-center gap-2">
         <Bot className="size-4" aria-hidden="true" />
-        <h3 className="text-xs font-medium">{ui("Use with your AI")}</h3>
+        <h3 className="text-xs font-medium">{heading ?? ui("Use with your AI")}</h3>
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label={ui("Choose an assistant")}>
-        {ASSISTANTS.map(({ id, label, icon }) => {
+        {ASSISTANTS.filter(({ id }) => !providers || providers.includes(id)).map(({ id, label, icon }) => {
           const connector = id === "dots"
-            ? { label: ui("Connect ChatGPT Dots"), url: CHATGPT_SCREENPIPE_CLOUD_URL }
+            ? { provider: id, label: ui("Connect ChatGPT Dots"), url: CHATGPT_SCREENPIPE_CLOUD_URL }
             : id === "duet"
-              ? { label: ui("Connect Claude Duet"), url: CLAUDE_SCREENPIPE_CLOUD_URL }
+              ? { provider: id, label: ui("Connect Claude Duet"), url: CLAUDE_SCREENPIPE_CLOUD_URL }
               : null;
           return (
             <Button key={id} type="button" size="sm" variant="outline"
@@ -69,8 +81,10 @@ export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
               className="h-7 gap-1.5 px-2.5 text-[11px] normal-case aria-pressed:border-foreground aria-pressed:bg-muted"
               onClick={() => {
                 setSelection(id);
-                if (connector) void run(() => openExternalUrl(connector.url));
-                else setStatus("");
+                if (connector) {
+                  onConnect?.(connector.provider);
+                  void run(() => openExternalUrl(connector.url));
+                } else setStatus("");
               }}>
               {icon}
               {connector?.label ?? label}
@@ -112,9 +126,12 @@ export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
                   ? ui("Enable cloud sync to search this device’s history.")
                   : ui("Searching synced history requires Business or higher.")}
               </p>
-              <Button type="button" size="sm" variant="outline" className="h-7 normal-case" onClick={() => void run(() => cloudAccess
-                ? openSettingsWindow("account")
-                : openBusinessUpgradeSurface("first-run-assistant-sync"))}>
+              <Button type="button" size="sm" variant="outline" className="h-7 normal-case" onClick={() => {
+                onCloudSetup?.(cloudAccess ? "sync" : "business");
+                void run(() => cloudAccess
+                  ? openSettingsWindow("account")
+                  : openBusinessUpgradeSurface("cloud-assistant-tip"));
+              }}>
                 {cloudAccess ? ui("Review cloud sync") : ui("See Business plans")}
               </Button>
             </div>

@@ -114,7 +114,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { PlanExpirationNotice } from "@/components/plan-expiration-notice";
-import { getEnterpriseAccount, type AppUser } from "@/lib/app-entitlement";
+import { canUseDataSync, getEnterpriseAccount, hasVerifiedPaidPlan, type AppUser } from "@/lib/app-entitlement";
 import { useTeamSummary } from "@/lib/hooks/use-team-summary";
 import { ActivityLedger } from "@/components/activity-ledger";
 import { ShortcutKeycap } from "@/components/shortcut-keycap";
@@ -126,6 +126,7 @@ import {
   inAppShortcutLabel,
   matchesInAppShortcut,
 } from "@/lib/shortcuts";
+import { CloudAssistantTip } from "@/components/first-run/cloud-assistant-tip";
 import { useFirstRunLearningWindow } from "@/components/first-run/learning-window-provider";
 import {
   TrialActivationSummaryExperience,
@@ -1271,6 +1272,19 @@ function HomeContent() {
     />
   );
 
+  const cloudTipUser = settings.user as AppUser | undefined;
+  const cloudTipAccount = cloudTipUser?.id || cloudTipUser?.clerk_id;
+  const cloudTipAccess = canUseDataSync(cloudTipUser);
+  const cloudTipPlan = cloudTipUser?.subscription_plan?.trim().toLowerCase();
+  const cloudAssistantTip = activeSection === "home" && !workflowsActive && isSettingsLoaded &&
+    !trialActivationLocked && !memoryNoticeState && isManagedDeploymentResolved && !isManagedDeployment &&
+    !enterpriseAccount && !settings.dataSyncEnabled && cloudTipAccount &&
+    hasVerifiedPaidPlan(cloudTipUser) && (cloudTipAccess || cloudTipPlan === "basic" || cloudTipPlan === "standard") &&
+    firstRunLearning.phase === "done" && firstRunLearning.summaryOpenedAt ? (
+      <CloudAssistantTip key={cloudTipAccount} accountId={cloudTipAccount}
+        summaryOpenedAt={firstRunLearning.summaryOpenedAt} cloudAccess={cloudTipAccess} />
+    ) : null;
+
   const persistSidebarLayout = (next: ReturnType<typeof normalizeSidebarNavLayout>) => {
     void updateSettings({ sidebarNavLayout: next });
   };
@@ -1758,7 +1772,7 @@ function HomeContent() {
                   chatShortcutsEnabled={!workflowsActive && activeSection === "home"}
                   sidebarCollapsed={sidebarCollapsed}
                   firstRunLearningEnabled={!workflowsActive && activeSection === "home"}
-                  statusNotice={activeSection === "home" ? memoryStatusNotice : undefined}
+                  statusNotice={activeSection === "home" ? <>{memoryStatusNotice}{cloudAssistantTip}</> : undefined}
                 />
               </div>
             )}

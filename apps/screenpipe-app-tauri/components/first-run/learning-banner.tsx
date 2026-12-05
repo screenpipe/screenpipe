@@ -24,8 +24,6 @@ import type { AgentHandoffTarget } from "@/lib/first-run/agent-handoff";
 import { useGT } from "gt-react";
 
 import { UseWithAssistant } from "./use-with-assistant";
-import { canUseDataSync, type AppUser } from "@/lib/app-entitlement";
-import { useOptionalSettings } from "@/lib/hooks/use-settings";
 
 
 function FirstRunConnectedAgentsFooter({
@@ -121,14 +119,12 @@ export function FirstRunReadyPanel({
   onOpenSummary,
   onPickAgent,
   onDismiss,
-  assistantOptions,
 }: {
   handoffTargets: readonly AgentHandoffTarget[];
   handoffHint: string | null;
   onOpenSummary: () => void;
   onPickAgent: (target: AgentHandoffTarget) => void;
   onDismiss: () => void;
-  assistantOptions?: React.ComponentProps<typeof UseWithAssistant>;
 }) {
   return (
     <div>
@@ -167,7 +163,7 @@ export function FirstRunReadyPanel({
         onPickAgent={onPickAgent}
       />
 
-      {assistantOptions && <UseWithAssistant {...assistantOptions} />}
+      <UseWithAssistant providers={["grokbot", "muse", "instinct"]} />
 
       <div className="flex items-center justify-between gap-4 border-t border-border px-4 py-3">
         <p className="text-[10px] leading-relaxed text-muted-foreground">
@@ -254,12 +250,10 @@ export function FirstRunLearningBanner(
 ) {
 
   const { fallback } = props;
-  const settings = useOptionalSettings()?.settings;
   const { learning, handoff } = useFirstRunLearningWindow();
   const {
     phase,
     capturedApps,
-    assistantSuggestion,
     remainingMs,
     chatId,
     showProgress,
@@ -390,7 +384,6 @@ export function FirstRunLearningBanner(
           handoffTargets={handoffTargets}
           handoffHint={handoffHint}
           onOpenSummary={() => void openSummary()}
-          assistantOptions={{ suggested: assistantSuggestion, cloudAccess: canUseDataSync(settings?.user as AppUser), syncEnabled: settings?.dataSyncEnabled === true }}
           onPickAgent={(target) => void askAgent(target)}
           onDismiss={() => dismiss()}
         />

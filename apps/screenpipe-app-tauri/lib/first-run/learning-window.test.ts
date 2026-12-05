@@ -430,9 +430,11 @@ describe("window lifecycle", () => {
   it("clears in-progress state when dismissed", () => {
     beginLearningWindow();
     markLearningReady("chat-1");
+    const { summaryOpenedAt } = markLearningSummaryOpened();
     const done = markLearningDone();
     expect(done.phase).toBe("done");
     expect(done.chatId).toBeNull();
+    expect(done.summaryOpenedAt).toBe(summaryOpenedAt);
   });
 
   it("leaves an expired window for the native owner to settle", () => {

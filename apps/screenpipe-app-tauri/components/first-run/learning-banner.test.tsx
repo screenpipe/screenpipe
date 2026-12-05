@@ -402,6 +402,13 @@ describe("agent handoff on the ready summary", () => {
     expect(screen.getByTestId("first-run-open-summary")).toBeInTheDocument();
   });
 
+  it("keeps cloud Connect actions out of the first summary", () => {
+    render(<FirstRunLearningBanner />);
+    expect(screen.getByRole("button", { name: "Open the summary" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Connect ChatGPT Dots" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect Claude Duet" })).toBeNull();
+  });
+
   it("offers to open a deeplinkable agent alongside the summary", () => {
     mocks.handoff.targets = [CLAUDE];
     render(<FirstRunLearningBanner />);
