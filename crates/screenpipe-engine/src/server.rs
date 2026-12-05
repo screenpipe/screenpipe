@@ -26,11 +26,7 @@ use crate::{
         activity_summary::get_activity_summary,
         artifacts::{
             delete_artifact_handler, list_artifacts_handler, register_artifact_handler,
-            let user_browser = screenpipe_connect::connections::browser::UserBrowser::default_instance(
-            app_state.browser_bridge.clone(),
-        );
-        app_state.browser_registry.register(user_browser).await;
-        spawn_artifact_search_backfill,
+            spawn_artifact_search_backfill,
         },
         audio::{
             api_list_audio_devices, audio_device_status, start_audio, start_audio_device,
