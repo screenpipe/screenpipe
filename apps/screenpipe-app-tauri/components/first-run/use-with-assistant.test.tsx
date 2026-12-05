@@ -7,8 +7,10 @@ import { UseWithAssistant } from "./use-with-assistant";
 const mocks = vi.hoisted(() => ({
   upgrade: vi.fn(async () => {}),
   settings: vi.fn(async () => {}),
+  open: vi.fn(async () => {}),
   copy: vi.fn(async () => ({ status: "ok" })),
 }));
+vi.mock("@/lib/open-external-url", () => ({ openExternalUrl: mocks.open }));
 vi.mock("@/lib/upgrade-flow", () => ({ openBusinessUpgradeSurface: mocks.upgrade }));
 vi.mock("@/lib/utils/window", () => ({ openSettingsWindow: mocks.settings }));
 vi.mock("@/lib/utils/tauri", () => ({ commands: { copyTextToClipboard: mocks.copy } }));
@@ -17,16 +19,29 @@ describe("assistant onboarding actions", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it.each([
-    [false, "See Business plans", "upgrade", "first-run-assistant-sync"],
-    [true, "Review cloud sync", "settings", "account"],
-  ] as const)("uses entitlement %s after the user asks for another device", (cloudAccess, action, target, argument) => {
-    render(<UseWithAssistant suggested="dots" cloudAccess={cloudAccess} syncEnabled={false} />);
-    expect(screen.queryByRole("button", { name: action })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Search across devices" }));
+    ["ChatGPT Dots", "https://chatgpt.com/plugins/plugin_asdk_app_6ab70cbb9f8c8191a7480706ad7f7c57"],
+    ["Claude Duet", "https://claude.ai/directory/screenpipe-cloud"],
+  ])("opens the provider destination directly from Connect %s", (provider, url) => {
+    render(<UseWithAssistant cloudAccess={true} syncEnabled={true} />);
+    expect(mocks.open).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: `Connect ${provider}` }));
+
+    expect(mocks.open).toHaveBeenCalledTimes(1);
+    expect(mocks.open).toHaveBeenCalledWith(url);
     expect(mocks.upgrade).not.toHaveBeenCalled();
     expect(mocks.settings).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [false, "See Business plans", "upgrade", "first-run-assistant-sync"],
+    [true, "Review cloud sync", "settings", "account"],
+  ] as const)("shows cloud access %s as a separate action without opening a provider", (cloudAccess, action, target, argument) => {
+    render(<UseWithAssistant suggested="dots" cloudAccess={cloudAccess} syncEnabled={false} />);
+    expect(mocks.open).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: action }));
     expect(mocks[target]).toHaveBeenCalledWith(argument);
+    expect(mocks.open).not.toHaveBeenCalled();
   });
 
   it("opens Connections for Grok Bot", () => {

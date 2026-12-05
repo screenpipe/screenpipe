@@ -11,8 +11,12 @@ import { openExternalUrl } from "@/lib/open-external-url";
 import { openBusinessUpgradeSurface } from "@/lib/upgrade-flow";
 import { commands } from "@/lib/utils/tauri";
 import { openSettingsWindow } from "@/lib/utils/window";
-import { PROD_WEB_BASE, screenpipeWebUrl } from "@/lib/web-url";
 import { useGT } from "gt-react";
+
+// Published Screenpipe Cloud listings in the providers’ directories.
+const CHATGPT_SCREENPIPE_CLOUD_URL =
+  "https://chatgpt.com/plugins/plugin_asdk_app_6ab70cbb9f8c8191a7480706ad7f7c57";
+const CLAUDE_SCREENPIPE_CLOUD_URL = "https://claude.ai/directory/screenpipe-cloud";
 
 const ICON_CLASS = "size-3.5 shrink-0";
 const ASSISTANTS = [
@@ -31,21 +35,16 @@ export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
 }) {
   const ui = useGT();
   const [selection, setSelection] = useState<AssistantChoice | null>(null);
-  const [away, setAway] = useState(false);
   const [status, setStatus] = useState("");
   const assistant = selection ?? suggested ?? null;
   const dataSyncActive = cloudAccess && syncEnabled;
-  const usesCloudGuide = assistant === "dots" || assistant === "duet";
-  const guide = screenpipeWebUrl(
-    assistant === "dots" ? "/integrations/chatgpt-dots" : "/integrations/claude-duet",
-    PROD_WEB_BASE,
-  );
+  const isCloudAssistant = assistant === "dots" || assistant === "duet";
 
   async function run(action: () => Promise<unknown>, success = "") {
     setStatus("");
     try {
       await action();
-      setStatus(success);
+      if (success) setStatus(success);
     } catch {
       setStatus(ui("Couldn't complete that action. Try again."));
     }
@@ -58,15 +57,27 @@ export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
         <h3 className="text-xs font-medium">{ui("Use with your AI")}</h3>
       </div>
       <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label={ui("Choose an assistant")}>
-        {ASSISTANTS.map(({ id, label, icon }) => (
-          <Button key={id} type="button" size="sm" variant="outline"
-            aria-pressed={assistant === id}
-            className="h-7 gap-1.5 px-2.5 text-[11px] normal-case aria-pressed:border-foreground aria-pressed:bg-muted"
-            onClick={() => { setSelection(id); setAway(false); setStatus(""); }}>
-            {icon}
-            {label}
-          </Button>
-        ))}
+        {ASSISTANTS.map(({ id, label, icon }) => {
+          const connector = id === "dots"
+            ? { label: ui("Connect ChatGPT Dots"), url: CHATGPT_SCREENPIPE_CLOUD_URL }
+            : id === "duet"
+              ? { label: ui("Connect Claude Duet"), url: CLAUDE_SCREENPIPE_CLOUD_URL }
+              : null;
+          return (
+            <Button key={id} type="button" size="sm" variant="outline"
+              aria-pressed={connector ? undefined : assistant === id}
+              className="h-7 gap-1.5 px-2.5 text-[11px] normal-case aria-pressed:border-foreground aria-pressed:bg-muted"
+              onClick={() => {
+                setSelection(id);
+                if (connector) void run(() => openExternalUrl(connector.url));
+                else setStatus("");
+              }}>
+              {icon}
+              {connector?.label ?? label}
+              {connector && <ArrowUpRight aria-hidden="true" className="size-3 shrink-0" />}
+            </Button>
+          );
+        })}
       </div>
       {assistant === "grokbot" && (
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
@@ -74,23 +85,6 @@ export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
           <Button size="sm" variant="outline" className="h-7 normal-case" onClick={() => void run(() => openSettingsWindow("connections"))}>
             {ui("Open Connections")} <ArrowUpRight className="ml-1 size-3" aria-hidden="true" />
           </Button>
-        </div>
-      )}
-      {usesCloudGuide && (
-        <div className="mt-3">
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            {ui("Try Screenpipe Cloud in a regular chat first. Then check whether the connector is available in your assistant.")}
-          </p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" className="h-7 normal-case" onClick={() => void run(() => openExternalUrl(guide))}>
-              {ui("Open setup guide")} <ArrowUpRight className="ml-1 size-3" aria-hidden="true" />
-            </Button>
-            {!away && (
-              <Button size="sm" variant="ghost" className="h-7 normal-case" onClick={() => setAway(true)}>
-                {ui("Search across devices")}
-              </Button>
-            )}
-          </div>
         </div>
       )}
       {(assistant === "muse" || assistant === "instinct") && (
@@ -104,20 +98,26 @@ export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
           }, ui("Prompt copied."))}>{ui("Copy a prompt")}</Button>
         </div>
       )}
-      {usesCloudGuide && away && (
-        <div className="mt-3 rounded-lg border border-border bg-muted/25 p-3">
-          <p className="text-xs font-medium">{ui("Search your work across devices")}</p>
-          <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-            {dataSyncActive
-              ? ui("Cloud sync is on. Follow the setup guide to connect your assistant and test a search.")
-              : ui("Cloud sync uploads screen text, transcripts, and periodic screenshot thumbnails. After you grant access, a supported connector can search synced text and transcripts.")}
+      {isCloudAssistant && (
+        <div className="mt-3 space-y-2">
+          <p className="text-[11px] leading-relaxed text-muted-foreground">
+            {assistant === "dots"
+              ? ui("Approve Screenpipe Cloud in ChatGPT, then check whether it’s available in Dots.")
+              : ui("Approve Screenpipe Cloud in Claude, then check whether it’s available in Duet.")}
           </p>
           {!dataSyncActive && (
-            <Button size="sm" className="mt-2 h-7 normal-case" onClick={() => void run(() => cloudAccess
-              ? openSettingsWindow("account")
-              : openBusinessUpgradeSurface("first-run-assistant-sync"))}>
-              {cloudAccess ? ui("Review cloud sync") : ui("See Business plans")}
-            </Button>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                {cloudAccess
+                  ? ui("Enable cloud sync to search this device’s history.")
+                  : ui("Searching synced history requires Business or higher.")}
+              </p>
+              <Button type="button" size="sm" variant="outline" className="h-7 normal-case" onClick={() => void run(() => cloudAccess
+                ? openSettingsWindow("account")
+                : openBusinessUpgradeSurface("first-run-assistant-sync"))}>
+                {cloudAccess ? ui("Review cloud sync") : ui("See Business plans")}
+              </Button>
+            </div>
           )}
         </div>
       )}
