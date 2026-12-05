@@ -29,11 +29,20 @@ describe("assistant onboarding actions", () => {
     expect(mocks[target]).toHaveBeenCalledWith(argument);
   });
 
-  it("offers the local Grok Bot connection and manual Instinct handoff", async () => {
+  it("opens Connections for Grok Bot", () => {
     render(<UseWithAssistant suggested="grokbot" cloudAccess={false} syncEnabled={false} />);
     fireEvent.click(screen.getByRole("button", { name: "Open Connections" }));
     expect(mocks.settings).toHaveBeenCalledWith("connections");
-    fireEvent.click(screen.getByRole("button", { name: "Instinct" }));
+  });
+
+  it.each([
+    ["Muse", "/images/muse.svg"],
+    ["Instinct", "/images/instinct.png"],
+  ])("uses the %s mark and copies a prompt for a manual handoff", async (provider, image) => {
+    render(<UseWithAssistant cloudAccess={false} syncEnabled={false} />);
+    const choice = screen.getByRole("button", { name: provider });
+    expect(choice.querySelector("img")).toHaveAttribute("src", image);
+    fireEvent.click(choice);
     fireEvent.click(screen.getByRole("button", { name: "Copy a prompt" }));
     expect(mocks.copy).toHaveBeenCalledWith("Help me decide what to follow up on from the work summary I paste below.");
     expect(await screen.findByText("Prompt copied.")).toBeInTheDocument();

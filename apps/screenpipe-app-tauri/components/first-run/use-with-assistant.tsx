@@ -3,7 +3,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowUpRight, Bot, Compass, NotebookPen } from "lucide-react";
+import { ArrowUpRight, Bot } from "lucide-react";
 import { GrokLogo } from "@/components/settings/tool-logos";
 import { Button } from "@/components/ui/button";
 import { type AssistantChoice } from "@/lib/first-run/assistant-choice";
@@ -19,8 +19,9 @@ const ASSISTANTS = [
   { id: "grokbot", label: "Grok Bot", icon: <GrokLogo className={ICON_CLASS} /> },
   { id: "dots", label: "ChatGPT Dots", icon: <img src="/images/openai.svg" alt="" className={`${ICON_CLASS} dark:invert`} /> },
   { id: "duet", label: "Claude Duet", icon: <img src="/images/claude-ai.svg" alt="" className={ICON_CLASS} /> },
-  { id: "muse", label: "Muse", icon: <NotebookPen aria-hidden="true" className={ICON_CLASS} /> },
-  { id: "instinct", label: "Instinct", icon: <Compass aria-hidden="true" className={ICON_CLASS} /> },
+  { id: "muse", label: "Muse", icon: <img src="/images/muse.svg" alt="" className={ICON_CLASS} /> },
+  // Instinct mark from https://instinct.com/redesign/favicon.ico
+  { id: "instinct", label: "Instinct", icon: <img src="/images/instinct.png" alt="" className={`${ICON_CLASS} rounded-sm`} /> },
 ] as const;
 
 export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
@@ -109,7 +110,7 @@ export function UseWithAssistant({ suggested, cloudAccess, syncEnabled }: {
           <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
             {dataSyncActive
               ? ui("Cloud sync is on. Follow the setup guide to connect your assistant and test a search.")
-              : ui("Cloud sync uploads searchable screen text and meeting transcripts to Screenpipe Cloud. A supported connector can search those records after you grant access.")}
+              : ui("Cloud sync uploads screen text, transcripts, and periodic screenshot thumbnails. After you grant access, a supported connector can search synced text and transcripts.")}
           </p>
           {!dataSyncActive && (
             <Button size="sm" className="mt-2 h-7 normal-case" onClick={() => void run(() => cloudAccess
