@@ -74,6 +74,7 @@ export type AppDeviceLimitStatus = {
 };
 
 export type AppUser = User & {
+  business_team?: boolean;
   app_entitled?: boolean | null;
   subscription_plan?: string | null;
   plan_expires_at?: string | null;

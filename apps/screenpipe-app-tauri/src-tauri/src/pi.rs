@@ -3899,6 +3899,20 @@ pub async fn pi_start_inner(
         cmd.env_remove(screenpipe_core::agents::acp::CLOUD_API_KEY_ENV);
     }
 
+    // The Business MCP capability is available only to native interactive Chat.
+    cmd.env_remove("SCREENPIPE_DESKTOP_TEAM_KEY");
+    if !use_acp
+        && !session_id.starts_with(TITLE_SESSION_PREFIX)
+        && provider_config
+            .as_ref()
+            .is_none_or(|cfg| cfg.allowed_tools.is_none())
+    {
+        cmd.env(
+            "SCREENPIPE_DESKTOP_TEAM_KEY",
+            screenpipe_engine::routes::data_sync_proxy::desktop_team_key(),
+        );
+    }
+
     // Spawn process
     let mut child = cmd
         .spawn()
