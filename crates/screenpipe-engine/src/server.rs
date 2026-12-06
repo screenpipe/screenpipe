@@ -1325,6 +1325,11 @@ impl SCServer {
                 "/data-sync/search",
                 get(crate::routes::data_sync_proxy::search),
             )
+            .route(
+                "/business-team/mcp",
+                axum::routing::post(crate::routes::data_sync_proxy::business_team_mcp)
+                    .layer(axum::extract::DefaultBodyLimit::max(128 * 1024)),
+            )
             // Blocking connect broker for the harness MCP `screenpipe_connect_app`
             // tool: raise the in-chat connect card and wait for the user's answer.
             .route(

@@ -294,6 +294,39 @@ Response: `{"data": [{"type":"OCR","content":{"frame_id":...,"text":...,"app_nam
 
 ---
 
+## Business team recordings — desktop chat
+
+When asked about teammates, dispatchers, or an organization’s shared
+recordings, use the Business workspace MCP through the authenticated desktop
+proxy. Personal Data Sync searches only the signed-in user's own devices.
+
+If the desktop capability is present, start with `team-search` and a bounded
+time window. Use `team-records` for a chronological window and `team-frame`
+with the source device ID and frame ID for an actual JPEG. Avoid printing the
+base64 contents of images. Save and open only a requested JPEG; cite the
+recording time and device, and report missing images explicitly.
+
+```bash
+if [ -n "${SCREENPIPE_DESKTOP_TEAM_KEY:-}" ]; then
+  {
+    printf 'x-screenpipe-desktop-team-key: %s\n' "$SCREENPIPE_DESKTOP_TEAM_KEY"
+    if [ -n "${SCREENPIPE_LOCAL_API_KEY:-}" ]; then
+      printf 'Authorization: Bearer %s\n' "$SCREENPIPE_LOCAL_API_KEY"
+    fi
+  } | curl --silent --show-error --max-time 30 --header @- \
+    --header 'Content-Type: application/json' \
+    --data-binary '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"team-search","arguments":{"q":"dispatch","since_hours_ago":24,"limit":10}}}' \
+    "${SCREENPIPE_LOCAL_API_URL:-http://localhost:3030}/business-team/mcp"
+fi
+```
+
+The server checks current Business dashboard admin access. A 403 means the
+workspace access or sharing policy does not allow this read. If the account
+has multiple workspaces, ask which workspace to use and pass its
+`workspace_id` from that workspace’s API / MCP URL. If the desktop proxy is
+missing or unavailable, direct the admin to the workspace's API / MCP
+connection. Never suggest enabling Personal Data Sync for team queries.
+
 ## Synced devices — `GET /data-sync/devices` and `/data-sync/search`
 
 Use these endpoints when the user says **another device**, **across devices**, or
