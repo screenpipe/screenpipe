@@ -277,14 +277,14 @@ describe("AuthGuard verification schedule", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(mocks.loadUser).toHaveBeenCalledTimes(1);
 
-    await act(async () => { await vi.advanceTimersByTimeAsync(590_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync((60 * 60_000) - 10_000); });
     expect(mocks.loadUser).toHaveBeenCalledTimes(2);
 
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(mocks.loadUser).toHaveBeenCalledTimes(2);
 
     view.unmount();
-    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60 * 60_000); });
     expect(mocks.loadUser).toHaveBeenCalledTimes(2);
   });
 
