@@ -2091,7 +2091,9 @@ export function RecordingSettings({ section }: { section: RecordingSettingsSecti
     }
   }, [settings, updateSettings, debouncedValidateSettings]);
 
-  const handleScreenshotFrameRateChange = useCallback((fps: number) => {
+  const handleScreenshotFrameRateChange = useCallback((requestedFps: number) => {
+    // The Rust store type is a whole-number fps; never persist a fraction.
+    const fps = Math.ceil(requestedFps);
     let saved = false;
     void enqueueSettingsWrite(settingsWriteQueueRef.current, async () => {
       await updateSettings({ screenshotFrameRate: fps });
