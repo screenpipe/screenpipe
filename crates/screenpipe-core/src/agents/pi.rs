@@ -5385,7 +5385,12 @@ mod tests {
         assert!(skill.contains("Use the authenticated REST endpoint"));
         assert!(skill.contains("GET /frames/{frame_id}?fallback=false"));
         assert!(skill.contains("GET /frames/{frame_id}/context"));
-        assert!(!skill.contains("MCP"));
+        // The desktop Business connector is supported via the launching app;
+        // personal retrieval must not fall back to the old external MCP CLI.
+        assert!(
+            skill.contains("${SCREENPIPE_LOCAL_API_URL:-http://localhost:3030}/business-team/mcp")
+        );
+        assert!(!skill.contains("screenpipe-mcp"));
         assert!(skill.contains("| `frames` | `id`, `text_source`"));
         assert!(!skill.contains("| `ocr_text` |"));
         assert!(!skill.contains("| `accessibility` |"));
