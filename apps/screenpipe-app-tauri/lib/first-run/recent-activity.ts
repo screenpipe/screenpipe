@@ -17,7 +17,7 @@ import type { ActivitySnapshot } from "@/lib/first-run/learning-window";
  */
 export async function fetchRecentActivity(
   sinceISO: string,
-  options: { signal?: AbortSignal; withDetail?: boolean; withWindows?: boolean; includeParsedCount?: boolean } = {},
+  options: { signal?: AbortSignal; withDetail?: boolean } = {},
 ): Promise<ActivitySnapshot | null> {
   // Two tiers on purpose. The poll runs every few seconds and only needs app
   // names, so everything optional is off. The summary runs once and wants the
@@ -26,13 +26,13 @@ export async function fetchRecentActivity(
   const params = new URLSearchParams({
     start_time: sinceISO,
     end_time: new Date().toISOString(),
-    include_windows: options.withDetail || options.withWindows ? "true" : "false",
+    include_windows: options.withDetail ? "true" : "false",
     include_key_texts: "false",
     include_recording: "false",
     include_memories: "false",
     // Content-free and cheap: lets screenshots-off devices resolve from one
     // sustained app once its parser has produced a useful projection.
-    include_parsed_count: options.includeParsedCount === false ? "false" : "true",
+    include_parsed_count: "true",
     // What was actually on screen and said, rather than which app it happened
     // in. Without this the model can only restate the window list, which is
     // why the first summary read like a template even though a model wrote it.

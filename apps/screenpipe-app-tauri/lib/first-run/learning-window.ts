@@ -755,7 +755,6 @@ export function markLearningDone(): FirstRunLearningState {
     ...EMPTY_STATE,
     phase: "done",
     startedAt: current.startedAt,
-    summaryOpenedAt: current.summaryOpenedAt,
   });
 }
 
