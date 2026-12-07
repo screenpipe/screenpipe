@@ -747,7 +747,8 @@ mod imp {
                 self.cfg.conf_threshold
             };
             let mut regions = if !self.cfg.tiled_inference || !big {
-                let regions = self.infer_window_at_floor(&img, 0, 0, orig_w, orig_h, stage1_floor)?;
+                let regions =
+                    self.infer_window_at_floor(&img, 0, 0, orig_w, orig_h, stage1_floor)?;
                 self.extend_wrapped_secrets(&img, regions)
             } else if let Some(nodes) = non_empty_ax {
                 let hint_floor = stage1_floor.min(0.04);
@@ -834,9 +835,9 @@ mod imp {
             let input = Array4::<f32>::from_shape_vec((batch, 4, CROP_H, CROP_W), flat)
                 .map_err(rt_err("crop_verifier input shape"))?;
 
-            let mut session = cv_mutex.lock().map_err(|_| {
-                RedactError::Runtime("crop_verifier session mutex poisoned".into())
-            })?;
+            let mut session = cv_mutex
+                .lock()
+                .map_err(|_| RedactError::Runtime("crop_verifier session mutex poisoned".into()))?;
             let input_name = session.inputs()[0].name().to_string();
             let outputs = session
                 .run(

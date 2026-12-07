@@ -296,10 +296,7 @@ pub fn release_model_identity() -> String {
             adapters::tinfoil_image::TINFOIL_IMAGE_VERSION
         ),
         format!("rfdetr:{}", adapters::rfdetr::RFDETR_VERSION),
-        format!(
-            "crop-verifier:{}",
-            adapters::rfdetr::CROP_VERIFIER_VERSION
-        ),
+        format!("crop-verifier:{}", adapters::rfdetr::CROP_VERIFIER_VERSION),
         format!("mlx:{}", adapters::rfdetr_mlx::VERSION),
     ];
     #[cfg(feature = "onnx-cpu")]
