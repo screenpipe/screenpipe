@@ -80,6 +80,7 @@ import {
 } from "@/lib/ai-tools-mcp";
 import { AiToolsCard } from "./ai-tools-card";
 import { GrokBotPanel } from "./grokbot-panel";
+import { CloudAiPanel, CLOUD_AI_CONNECTIONS } from "./cloud-ai-panel";
 import { isGrokBotDetected, isGrokBotConnected } from "@/lib/grokbot-connection";
 import { CursorLogo } from "./tool-logos";
 
@@ -514,6 +515,8 @@ const INTEGRATION_ICONS: Record<string, React.ReactNode> = {
     "claude-code": <Terminal className="h-5 w-5" />,
     warp: <img src="/images/warp.png" alt="Warp" className="w-5 h-5 rounded" />,
     chatgpt: <img src="/images/openai.png" alt="ChatGPT" className="w-5 h-5 rounded" />,
+    muse: <img src="/images/muse.svg" alt="" className="w-5 h-5" />,
+    instinct: <img src="/images/instinct.png" alt="" className="w-5 h-5 rounded" />,
     telegram: (
       <svg viewBox="0 0 24 24" className="w-5 h-5" fill="#2AABEE">
         <path d="M12 0C5.37 0 0 5.37 0 12s5.37 12 12 12 12-5.37 12-12S18.63 0 12 0zm5.53 8.16l-1.81 8.53c-.13.6-.5.75-.99.47l-2.75-2.03-1.33 1.28c-.15.15-.27.27-.55.27l.2-2.8 5.1-4.6c.22-.2-.05-.31-.34-.12l-6.31 3.97-2.72-.85c-.59-.18-.6-.59.13-.88l10.62-4.1c.49-.18.92.12.75.86z"/>
@@ -795,6 +798,7 @@ type ConnectionTile = ConnectionSuggestionTile & { icon: string };
 type ConnectionSort = "suggested" | "alphabetical";
 
 const ALL_CONNECTION_CATEGORIES = "All";
+const CLOUD_AI_CONNECTION_IDS = new Set<string>(CLOUD_AI_CONNECTIONS.map(({ id }) => id));
 const SETTINGS_CONNECTION_IDS = new Set(["custom-mcp", "skills", "pi-extensions"]);
 
 
@@ -4056,6 +4060,7 @@ export function ConnectionsSection({
   // Build unified tile list
   const allTiles: ConnectionTile[] = useMemo(() => {
     const hardcoded: ConnectionTile[] = [
+      ...CLOUD_AI_CONNECTIONS.map(({ id, name, icon, description }) => ({ id, name, icon, description, connected: false, category: "AI" })),
       { id: "claude", name: "Claude", icon: "claude", connected: claudeInstalled, detected: detectedConnectionIds.has("claude") || detectedConnectionIds.has("claude-code") },
       { id: "cursor", name: "Cursor", icon: "cursor", connected: cursorInstalled, detected: detectedConnectionIds.has("cursor") },
       { id: "codex", name: "Codex", icon: "codex", connected: codexInstalled, detected: detectedConnectionIds.has("codex") },
@@ -4122,6 +4127,7 @@ export function ConnectionsSection({
     // overwritten to false by a backend entry that tracks a separate concern
     // (e.g. the codex memory-sync integration returning connected: false).
     for (const h of hardcoded) {
+      if (CLOUD_AI_CONNECTION_IDS.has(h.id)) continue;
       const api = integrations.find(i => i.id === h.id);
       const apiConnected = api
         ? isMcpOAuthProviderTileConnected(h.id, api.connected, mcpProviderConnected)
@@ -4158,7 +4164,7 @@ export function ConnectionsSection({
 
   const suggested = useMemo(() => {
     if (!isDefaultView) return [];
-    return getSuggestedConnectionsForDevice(allTiles, 6);
+    return getSuggestedConnectionsForDevice(allTiles.filter(({ id }) => !CLOUD_AI_CONNECTION_IDS.has(id)), 6);
   }, [allTiles, isDefaultView]);
 
   const connectedTiles = useMemo(() => {
@@ -4196,7 +4202,8 @@ export function ConnectionsSection({
       (tile) =>
         !suggestedIds.has(tile.id) &&
         !connectedIds.has(tile.id) &&
-        !SETTINGS_CONNECTION_IDS.has(tile.id),
+        !SETTINGS_CONNECTION_IDS.has(tile.id) &&
+        !CLOUD_AI_CONNECTION_IDS.has(tile.id),
     );
     const groups = new Map<string, ConnectionTile[]>();
     for (const tile of remaining) {
@@ -4493,6 +4500,7 @@ export function ConnectionsSection({
   };
 
   const selectedTile = allTiles.find(t => t.id === selected);
+  const selectedCloudApp = CLOUD_AI_CONNECTIONS.find(({ id }) => id === selected);
 
   return (
     <div className="space-y-5">
@@ -4538,6 +4546,36 @@ export function ConnectionsSection({
             />
           </div>
 
+          {suggested.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-xs font-medium text-muted-foreground">Suggested</h3>
+              <div className="grid grid-cols-2 gap-2">
+                {suggested.map((tile) => (
+                  <ListRow
+                    key={tile.id}
+                    tile={tile}
+                    selected={selected === tile.id}
+                    onClick={() => setSelected(selected === tile.id ? null : tile.id)}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <h3 className="text-xs font-medium text-muted-foreground">{ui("Cloud AI")}</h3>
+            <div className="grid grid-cols-2 gap-2">
+              {allTiles.filter(({ id }) => CLOUD_AI_CONNECTION_IDS.has(id)).map((tile) => (
+                <ListRow
+                  key={tile.id}
+                  tile={tile}
+                  selected={selected === tile.id}
+                  onClick={() => setSelected(selected === tile.id ? null : tile.id)}
+                />
+              ))}
+            </div>
+          </div>
+
           {connectedTiles.length > 0 && (
             <div className="space-y-2">
               <h3 className="text-xs font-medium text-muted-foreground">Connected</h3>
@@ -4549,22 +4587,6 @@ export function ConnectionsSection({
                     selected={selected === tile.id}
                     onClick={() => setSelected(selected === tile.id ? null : tile.id)}
                     onTryInChat={() => tryInChat(tile)}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-
-          {suggested.length > 0 && (
-            <div className="space-y-2">
-              <h3 className="text-xs font-medium text-muted-foreground">Suggested</h3>
-              <div className="grid grid-cols-2 gap-2">
-                {suggested.map((tile) => (
-                  <ListRow
-                    key={tile.id}
-                    tile={tile}
-                    selected={selected === tile.id}
-                    onClick={() => setSelected(selected === tile.id ? null : tile.id)}
                   />
                 ))}
               </div>
@@ -4683,7 +4705,9 @@ export function ConnectionsSection({
                 </DialogClose>
               </DialogHeader>
               <div className="p-4">
-                {renderPanel()}
+                {selectedCloudApp ? (
+                  <CloudAiPanel key={selectedCloudApp.id} app={selectedCloudApp} syncEnabled={Boolean(composioSettings.dataSyncEnabled)} />
+                ) : renderPanel()}
               </div>
             </>
           )}
