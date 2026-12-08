@@ -118,11 +118,24 @@ pub const PERSONAL_DEVICE_KEY_PREFIX: &str = "PSW-";
 pub(crate) const BUSINESS_INPUT_EVENTS_HEADER: &str = "x-screenpipe-business-input-events";
 pub(crate) const BUSINESS_INPUT_EVENTS_FORMAT: &str = "metadata-v1";
 
-/// Existing Business recording invitations authorize event metadata.
+/// Legacy Business recorder keys authorize event metadata. Recorders who
+/// allow input text receive a separate RBT- key.
 pub(super) fn apply_input_upload_policy(license_key: &str, rows: &mut [UiEventRow]) {
     if license_key.starts_with("RBA-") {
         for row in rows {
             row.text_content = None;
+        }
+        return;
+    }
+    if let Some(credential) = license_key.strip_prefix("RBT-") {
+        let since = credential
+            .split_once('-')
+            .and_then(|(start, _)| start.parse::<i64>().ok());
+        for row in rows {
+            let recorded_at = chrono::DateTime::parse_from_rfc3339(&row.timestamp).ok();
+            if !since.zip(recorded_at).is_some_and(|(start, recorded)| recorded.timestamp_millis() >= start) {
+                row.text_content = None;
+            }
         }
     }
 }
@@ -1202,6 +1215,7 @@ async fn post_jsonl_with_identity(
             ("x-license-key", license_key),
             ("x-screenpipe-version", env!("CARGO_PKG_VERSION")),
             ("x-screenpipe-platform", std::env::consts::OS),
+            (BUSINESS_INPUT_EVENTS_HEADER, BUSINESS_INPUT_EVENTS_FORMAT),
         ];
         if let Some(stable) = stable_device_id {
             identity_headers.push(("x-screenpipe-stable-device-id", stable));
@@ -3749,6 +3763,14 @@ pub(crate) mod tests {
         apply_input_upload_policy("enterprise-fixture", &mut rows);
         assert!(rows.iter().all(|row| row.text_content.as_deref() == Some(text.as_str())));
 
+        let before = rows[0].timestamp.clone();
+        let since = chrono::DateTime::parse_from_rfc3339(&before).unwrap().timestamp_millis();
+        apply_input_upload_policy(&format!("RBT-{since}-fixture"), &mut rows);
+        assert!(rows.iter().all(|row| row.text_content.as_deref() == Some(text.as_str())));
+
+        apply_input_upload_policy(&format!("RBT-{}-fixture", since + 1), &mut rows);
+        assert!(rows.iter().all(|row| row.text_content.is_none()));
+        rows[0].text_content = Some(text);
         apply_input_upload_policy("RBA-fixture", &mut rows);
         assert_eq!(rows.len(), 5);
         assert!(rows.iter().all(|row| row.text_content.is_none()));

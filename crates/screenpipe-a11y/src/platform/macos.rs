@@ -593,15 +593,15 @@ fn clipboard_snapshot(capture_content: bool, apply_pii: bool) -> Option<(i64, Op
             None
         }
     })?;
-    let content = content.map(|text| {
-        let truncated = truncate(&text, 1000);
-        if apply_pii {
-            remove_pii(&truncated)
-        } else {
-            truncated
-        }
-    });
-    Some((generation, content))
+    Some((generation, content.map(|text| prepare_clipboard_text(text, apply_pii))))
+}
+
+fn prepare_clipboard_text(text: String, apply_pii: bool) -> String {
+    if apply_pii {
+        remove_pii(&text)
+    } else {
+        text
+    }
 }
 
 fn clipboard_event(
@@ -3720,6 +3720,13 @@ mod tests {
         }
         let result = get_clipboard();
         assert_eq!(result, Some(unicode_text.to_string()));
+    }
+
+    #[test]
+    fn clipboard_capture_preserves_text_past_the_old_cap() {
+        let full = "注文 ✓ ".repeat(1500);
+        assert_eq!(prepare_clipboard_text(full.clone(), false), full);
+        assert_eq!(prepare_clipboard_text(full.clone(), true), remove_pii(&full));
     }
 
     #[test]
