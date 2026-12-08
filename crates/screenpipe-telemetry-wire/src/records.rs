@@ -137,7 +137,7 @@ pub struct UiEventRow {
     pub element_name: Option<String>,
     /// Element role from the accessibility tree (e.g. "button", "textfield").
     pub element_role: Option<String>,
-    /// Text content for text/clipboard events. Truncated upstream.
+    /// Captured text for input events, when permitted by the upload policy.
     pub text_content: Option<String>,
 }
 

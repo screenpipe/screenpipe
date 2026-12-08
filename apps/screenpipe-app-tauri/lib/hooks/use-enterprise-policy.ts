@@ -667,7 +667,10 @@ export function useEnterprisePolicyRuntime() {
         }
       }
 
-      const headers: Record<string, string> = { "X-Device-Id": deviceId };
+      const headers: Record<string, string> = {
+        "X-Device-Id": deviceId,
+        "X-Screenpipe-Business-Input-Events": "metadata-v1",
+      };
       if (credential.type === "license_key") {
         headers["X-License-Key"] = credential.value;
       }
