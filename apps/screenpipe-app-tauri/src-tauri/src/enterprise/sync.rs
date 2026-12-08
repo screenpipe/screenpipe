@@ -118,11 +118,10 @@ pub const PERSONAL_DEVICE_KEY_PREFIX: &str = "PSW-";
 pub(crate) const BUSINESS_INPUT_EVENTS_HEADER: &str = "x-screenpipe-business-input-events";
 pub(crate) const BUSINESS_INPUT_EVENTS_FORMAT: &str = "metadata-v1";
 
-/// Omit typed and clipboard values in shared recorder uploads, even when a
-/// protected export refreshes the selected rows immediately before delivery.
-pub(super) fn strip_sensitive_input_text(rows: &mut [UiEventRow]) {
-    for row in rows {
-        if matches!(row.event_type.as_str(), "key" | "text" | "clipboard") {
+/// Existing Business recording invitations authorize event metadata.
+pub(super) fn apply_input_upload_policy(license_key: &str, rows: &mut [UiEventRow]) {
+    if license_key.starts_with("RBA-") {
+        for row in rows {
             row.text_content = None;
         }
     }
@@ -855,30 +854,6 @@ impl EnterpriseSyncError {
         }
         pending
     }
-}
-
-// ─── Pure logic: UTF-8-safe truncation ──────────────────────────────────────
-
-/// Truncate `s` to at most `max_bytes`, rounding the cut DOWN to the nearest
-/// UTF-8 character boundary so we never slice through a multi-byte char.
-///
-/// `&s[..n]` panics ("byte index N is not a char boundary") when byte `n` lands
-/// inside a multi-byte character — Polish `ł`, German `ß`, any CJK glyph or
-/// emoji. That panic on the sync worker took down the whole enterprise build for
-/// non-ASCII users (the desktop shim byte-sliced UI-event text at a fixed 200).
-/// Route any snippet/preview byte-slicing before upload, OCR, notifications, or
-/// DB writes through this helper.
-///
-/// Public for unit tests.
-pub fn truncate_on_char_boundary(s: &str, max_bytes: usize) -> &str {
-    let mut end = max_bytes.min(s.len());
-    // is_char_boundary(0) and is_char_boundary(s.len()) are always true, so the
-    // loop terminates — at worst at 0 (a leading multi-byte char wider than
-    // max_bytes), yielding "".
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }
 
 // ─── Pure logic: build the JSONL payload ────────────────────────────────────
@@ -2194,7 +2169,7 @@ async fn run_one_sync_page(
         ));
     }
 
-    strip_sensitive_input_text(&mut ui);
+    apply_input_upload_policy(&cfg.license_key, &mut ui);
     let mut body = screenpipe_telemetry_wire::build_jsonl_with_semantic_streams(
         &cfg.device_id,
         &cfg.device_label,
@@ -3753,7 +3728,8 @@ pub(crate) mod tests {
     pub(super) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn shared_input_metadata_keeps_contextless_events_and_strips_sensitive_text() {
+    fn shared_input_upload_preserves_full_enterprise_text_and_business_metadata() {
+        let text = "エントリー ✓ ".repeat(200);
         let mut rows: Vec<_> = ["key", "click", "clipboard", "text", "scroll"]
             .iter()
             .enumerate()
@@ -3766,21 +3742,16 @@ pub(crate) mod tests {
                 browser_url: None,
                 element_name: None,
                 element_role: None,
-                text_content: match *kind {
-                    "text" | "clipboard" => Some("synthetic private value".to_owned()),
-                    "click" => Some("synthetic click context".to_owned()),
-                    _ => None,
-                },
+                text_content: Some(text.clone()),
             })
             .collect();
-        strip_sensitive_input_text(&mut rows);
-        assert_eq!(
-            rows.iter().map(|row| row.event_type.as_str()).collect::<Vec<_>>(),
-            ["key", "click", "clipboard", "text", "scroll"]
-        );
-        let payload = serde_json::to_string(&rows).unwrap();
-        assert!(!payload.contains("synthetic private value"));
-        assert!(payload.contains("synthetic click context"));
+
+        apply_input_upload_policy("enterprise-fixture", &mut rows);
+        assert!(rows.iter().all(|row| row.text_content.as_deref() == Some(text.as_str())));
+
+        apply_input_upload_policy("RBA-fixture", &mut rows);
+        assert_eq!(rows.len(), 5);
+        assert!(rows.iter().all(|row| row.text_content.is_none()));
     }
 
     #[test]
@@ -4640,57 +4611,6 @@ pub(crate) mod tests {
             summary: "Reviewed policy and completed the rollout checklist.".to_string(),
             evidence: Vec::new(),
         }
-    }
-
-    // ─── truncate_on_char_boundary (UTF-8 safety) ───────────────────────
-
-    #[test]
-    fn truncate_shorter_than_limit_returns_whole_string() {
-        assert_eq!(truncate_on_char_boundary("hello", 200), "hello");
-        assert_eq!(truncate_on_char_boundary("", 200), "");
-    }
-
-    #[test]
-    fn truncate_ascii_cuts_exactly() {
-        assert_eq!(truncate_on_char_boundary("hello world", 5), "hello");
-        // max_bytes == len → whole string (len is always a char boundary).
-        assert_eq!(truncate_on_char_boundary("hello", 5), "hello");
-        assert_eq!(truncate_on_char_boundary("hello", 0), "");
-    }
-
-    #[test]
-    fn truncate_rounds_down_through_multibyte_char() {
-        // The exact crash from the desktop shim's UI-event truncation: 199 ASCII
-        // bytes then Polish 'ł' (U+0142, 2 bytes) straddling byte 200. `&t[..200]`
-        // panicked; the helper must round down to 199 and NOT panic.
-        let prefix = "a".repeat(199);
-        let t = format!("{prefix}ł and more text");
-        assert!(
-            !t.is_char_boundary(200),
-            "test premise: byte 200 splits 'ł'"
-        );
-        assert_eq!(truncate_on_char_boundary(&t, 200), prefix);
-        // The real call-site shape ("{prefix}…") stays panic-free.
-        assert_eq!(
-            format!("{}…", truncate_on_char_boundary(&t, 200)),
-            format!("{prefix}…")
-        );
-    }
-
-    #[test]
-    fn truncate_keeps_char_when_boundary_lands_exactly() {
-        // "日本語" — each char is 3 bytes.
-        assert_eq!(truncate_on_char_boundary("日本語", 3), "日"); // byte 3 = boundary
-        assert_eq!(truncate_on_char_boundary("日本語", 4), "日"); // inside 本 → round down
-        assert_eq!(truncate_on_char_boundary("日本語", 9), "日本語"); // whole string
-    }
-
-    #[test]
-    fn truncate_handles_emoji_and_leading_wide_char() {
-        // 👍 is 4 bytes (U+1F44D); a limit inside it rounds all the way to 0.
-        assert_eq!(truncate_on_char_boundary("👍ab", 2), "");
-        assert_eq!(truncate_on_char_boundary("👍ab", 4), "👍");
-        assert_eq!(truncate_on_char_boundary("👍ab", 5), "👍a");
     }
 
     #[test]

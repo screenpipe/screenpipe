@@ -115,7 +115,7 @@ pub(super) async fn filter_request(
             row.context = serde_json::json!({});
         }
     }
-    super::strip_sensitive_input_text(&mut ui);
+    super::apply_input_upload_policy(&cfg.license_key, &mut ui);
     let mut body = screenpipe_telemetry_wire::build_jsonl_with_semantic_streams(
         &cfg.device_id,
         &cfg.device_label,

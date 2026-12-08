@@ -1022,7 +1022,7 @@ mod imp {
             // Terminal emulators can emit input without accessibility context.
             // Read every row in the page so the cursor can advance across it.
             let mut url = format!(
-                "{}/search?content_type=input&limit={}&offset={}&order=ascending",
+                "{}/search?content_type=input&limit={}&offset={}&order=ascending&max_content_length=0",
                 self.api_url_base, limit, boundary_offset
             );
             if let Some(ts) = since_ts {
@@ -1043,13 +1043,6 @@ mod imp {
             let mut out = Vec::with_capacity(body.data.len());
             for item in body.data {
                 if let LocalSearchItem::Input(i) = item {
-                    let text_content = i.text_content.map(|text| {
-                        if text.len() > 200 {
-                            format!("{}…", ee_sync::truncate_on_char_boundary(&text, 200))
-                        } else {
-                            text
-                        }
-                    });
                     out.push(UiEventRow {
                         event_id: i.id,
                         timestamp: i.timestamp.to_rfc3339(),
@@ -1059,7 +1052,7 @@ mod imp {
                         browser_url: i.browser_url.filter(|s| !s.is_empty()),
                         element_name: i.element_name.filter(|s| !s.is_empty()),
                         element_role: i.element_role.filter(|s| !s.is_empty()),
-                        text_content,
+                        text_content: i.text_content,
                     });
                 }
             }
