@@ -41,6 +41,7 @@ import { openExternalUrl } from "@/lib/open-external-url";
 import {
   planDisplayName,
   canUseDataSync,
+  getEnterpriseAccount,
   isSignedInCloudSubscriber,
   isBusinessSubscriptionPlan,
   type AppUser,
@@ -721,8 +722,14 @@ export function AccountSection() {
     });
   };
 
-  const showPreferenceSync = !isManagedDeployment && isSignedInBusinessSubscriber;
-  const showHistorySync = canUseDataSync(appUser);
+  const businessTeam = appUser?.business_team === true ||
+    getEnterpriseAccount(appUser)?.team_id?.startsWith("recording-beta:") === true;
+  const hasActivePreferencesSync = !!(settings.pipeSyncEnabled ||
+    settings.memoriesSyncEnabled || settings.connectionsSyncEnabled);
+  // Keep an off switch for personal sync a user already enabled.
+  const showPreferenceSync = !isManagedDeployment && isSignedInBusinessSubscriber &&
+    (!businessTeam || hasActivePreferencesSync);
+  const showHistorySync = canUseDataSync(appUser) && (!businessTeam || !!settings.dataSyncEnabled);
   const tasksEnabled = !!settings.pipeSyncEnabled;
   const memoriesEnabled = !!settings.memoriesSyncEnabled;
 
@@ -1019,7 +1026,7 @@ export function AccountSection() {
           )}
         </AccountDataSyncCard>
       )}
-      {!isManagedDeployment && !showPreferenceSync && !showHistorySync && (
+      {!businessTeam && !isManagedDeployment && !showPreferenceSync && !showHistorySync && (
         <Card className="p-4" data-testid="account-data-sync-locked">
           <div className="flex items-start justify-between gap-4">
             <div>

@@ -710,25 +710,41 @@ pub(super) async fn capture_filtered(
                     pixels.streaming_mask_verified = frame.streaming_mask_verified;
                     return Ok(black_if_geometry_changed(monitor, &geometry, pixels));
                 }
-                Err(error) => tracing::warn!(%error, screenshot_outcome = "cpu_fallback",
-                    "D3D11 streaming screenshot masking failed"),
+                Err(error) => tracing::warn!(
+                    monitor_id = monitor.id(),
+                    %error,
+                    screenshot_outcome = "cpu_fallback",
+                    "D3D11 streaming screenshot masking failed"
+                ),
             }
-            // The GPU blocking worker owns the permit until it completes.
-            let permit = tokio::time::timeout(
-                Duration::from_secs(1),
-                monitor.privacy_session().gate.clone().acquire_owned(),
-            )
-            .await
-            .map_err(|_| anyhow!("window-filtered capture is still busy"))??;
-            return capture_streaming_cpu(
-                monitor,
-                monitor.streaming_geometry(),
-                filters,
-                sources,
-                excluded_ids,
-                permit,
-            )
+            let fallback = async {
+                // The GPU blocking worker owns the permit until it completes.
+                let permit = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    monitor.privacy_session().gate.clone().acquire_owned(),
+                )
+                .await
+                .map_err(|_| anyhow!("window-filtered capture is still busy"))??;
+                capture_streaming_cpu(
+                    monitor,
+                    monitor.streaming_geometry(),
+                    filters,
+                    sources,
+                    excluded_ids,
+                    permit,
+                )
+                .await
+            }
             .await;
+            let fallback_error = fallback.as_ref().err().map(|error| format!("{error:#}"));
+            tracing::info!(
+                monitor_id = monitor.id(),
+                fallback_frame_ready = fallback.is_ok(),
+                fallback_session_id = fallback.as_ref().ok().and_then(|frame| frame.session_id),
+                fallback_error,
+                "D3D11 streaming CPU fallback finished"
+            );
+            return fallback;
         }
         return capture_streaming_cpu(monitor, geometry, filters, sources, excluded_ids, permit)
             .await;

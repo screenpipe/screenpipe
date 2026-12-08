@@ -131,13 +131,22 @@ describe('Settings sections', () => {
     const section = await $('[data-testid="section-settings-screen"]');
     await section.waitForExist({ timeout: 8_000 });
     const sectionText = (await section.getText()).toLowerCase();
-    expect(sectionText).toContain('screen context capture');
-    expect(sectionText).toContain('screen recording');
+    expect(sectionText).toContain('advanced screen capture');
+    expect(sectionText).not.toContain('screen context capture');
     expect(sectionText).not.toContain('audio recording');
     expect(sectionText).not.toContain('live meeting notes');
 
     const filepath = await saveScreenshot('settings-screen-capture');
     expect(existsSync(filepath)).toBe(true);
+
+    const advanced = await section.$('[data-testid="advanced-screen-capture"]');
+    const contextSwitch = await advanced.$('#disableVision');
+    const screenshotsSwitch = await advanced.$('#disableScreenshots');
+    expect(await advanced.getProperty('open')).toBe(false);
+    const summary = await advanced.$('summary');
+    await summary.click();
+    await contextSwitch.waitForDisplayed({ timeout: 5_000 });
+    await screenshotsSwitch.waitForDisplayed({ timeout: 5_000 });
   });
 
   it('keeps audio and meeting notes separate from screen capture visibility', async () => {

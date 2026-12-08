@@ -616,6 +616,8 @@ fn privacy_window_item(window_id: u32, pid: u32) -> Result<GraphicsCaptureItem> 
 pub struct PersistentCapture {
     session_id: u64,
     preserve_alpha: bool,
+    // Only shader-source sessions need a CPU staging copy on fallback.
+    fallback_staging: Option<Mutex<Option<ID3D11Texture2D>>>,
     d3d: Arc<D3dContext>,
     item: GraphicsCaptureItem,
     session: GraphicsCaptureSession,
@@ -863,6 +865,7 @@ impl PersistentCapture {
         Ok(Self {
             session_id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             preserve_alpha: capture_initial_frame,
+            fallback_staging: shader_source.then(Mutex::default),
             d3d,
             item,
             session,
@@ -1305,11 +1308,20 @@ impl PersistentCapture {
         // FrameArrived isn't blocked from swapping in newer frames meanwhile.
         drop(slot);
 
-        let decoded = decode(&texture, width, height, system_relative_time, deadline)
-            .map_err(|error| anyhow!("{error:#}; WGC frame budget {} ms", timeout.as_millis()));
+        let decoded = decode(&texture, width, height, system_relative_time, deadline);
+        // The source texture is still usable when only its staging read timed out.
+        // Keep it available for fallback even if the desktop never delivers a newer frame.
+        let reusable_frame = decoded
+            .as_ref()
+            .err()
+            .is_none_or(|error| error.is::<gpu_d3d11::StagingReadbackDeadline>());
+        let decoded = decoded.map_err(|error| {
+            let detail = format!("{error:#}; WGC frame budget {} ms", timeout.as_millis());
+            error.context(detail)
+        });
         if let Ok(mut slot) = frame_lock.lock() {
             if !self.closed.load(Ordering::Acquire) && slot.pool_size == pool_size {
-                if slot.texture.is_none() && slot.sequence == sequence && decoded.is_ok() {
+                if slot.texture.is_none() && slot.sequence == sequence && reusable_frame {
                     slot.texture = Some(texture);
                     frame_ready.notify_all();
                 } else if slot.reusable.len() < 2 {
@@ -1413,8 +1425,35 @@ impl PersistentCapture {
         height: u32,
         deadline: Instant,
     ) -> Result<DynamicImage> {
-        let mut rgba =
-            gpu_d3d11::read_staging_texture(&self.d3d, texture, (width, height), deadline)?;
+        let size = (width, height);
+        let mut rgba = if let Some(staging) = &self.fallback_staging {
+            let mut staging = staging
+                .lock()
+                .map_err(|_| anyhow!("WGC fallback staging mutex poisoned"))?;
+            if staging
+                .as_ref()
+                .is_none_or(|current| texture_dimensions(current) != size)
+            {
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                unsafe { texture.GetDesc(&mut desc) };
+                *staging = Some(create_texture_like(
+                    &self.d3d.device,
+                    &desc,
+                    D3D11_USAGE_STAGING,
+                    D3D11_CPU_ACCESS_READ.0 as u32,
+                )?);
+            }
+            let staging = staging
+                .as_ref()
+                .expect("fallback staging texture initialized");
+            {
+                let _context_guard = self.d3d.lock_context();
+                unsafe { self.d3d.context.CopyResource(staging, texture) };
+            }
+            gpu_d3d11::read_staging_texture(&self.d3d, staging, size, deadline)?
+        } else {
+            gpu_d3d11::read_staging_texture(&self.d3d, texture, size, deadline)?
+        };
         // CPU conversion must not hold either the frame-slot or shared D3D context
         // lock. A large monitor's swizzle otherwise stalls callback submission for
         // unrelated displays and can turn capture pressure into dropped evidence.

@@ -271,6 +271,17 @@ pub(super) fn read_staging_texture(
     Ok(rgba)
 }
 
+#[derive(Debug)]
+pub(crate) struct StagingReadbackDeadline;
+
+impl std::fmt::Display for StagingReadbackDeadline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("D3D11 screenshot readback deadline reached: DXGI_ERROR_WAS_STILL_DRAWING")
+    }
+}
+
+impl std::error::Error for StagingReadbackDeadline {}
+
 fn wait_for_staging_texture<T>(
     deadline: Instant,
     mut try_read: impl FnMut() -> Result<Option<T>>,
@@ -281,9 +292,7 @@ fn wait_for_staging_texture<T>(
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(anyhow!(
-                "D3D11 screenshot readback deadline reached: DXGI_ERROR_WAS_STILL_DRAWING"
-            ));
+            return Err(StagingReadbackDeadline.into());
         }
         // Sleep outside the shared context lock so other monitors can submit work.
         std::thread::sleep(remaining.min(Duration::from_millis(1)));
@@ -411,6 +420,7 @@ mod tests {
     #[test]
     fn staging_readback_reports_busy_driver_at_capture_deadline() {
         let error = wait_for_staging_texture::<()>(Instant::now(), || Ok(None)).unwrap_err();
+        assert!(error.is::<StagingReadbackDeadline>());
         assert!(error.to_string().contains("DXGI_ERROR_WAS_STILL_DRAWING"));
     }
 

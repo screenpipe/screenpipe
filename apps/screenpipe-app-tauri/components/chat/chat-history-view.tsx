@@ -41,7 +41,6 @@ import {
 } from "@/lib/chat-storage";
 import { useChatStore } from "@/lib/stores/chat-store";
 import { pipeConversationDeletionKey } from "@/lib/pipe-execution-status";
-import { ImportChatsDialog } from "@/components/chat/import-chats-dialog";
 import { showChatArchiveUndoToast } from "@/components/chat/archive-undo-toast";
 import {
   listMoveTargetGroups,
@@ -88,7 +87,6 @@ export function ChatHistoryView({
   const migratedRef = React.useRef(false);
   const [showBulkBar, setShowBulkBar] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
-  const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [bulkPending, setBulkPending] = useState<null | "archiving" | "restoring" | "deleting">(null);
   const [rowPendingIds, setRowPendingIds] = useState<Set<string>>(() => new Set());
   const searchInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -950,15 +948,6 @@ export function ChatHistoryView({
                   )}
                 </div>
                 <Button
-                  variant="outline"
-                  className="h-9 px-3 gap-2 shrink-0 rounded-md"
-                  onClick={() => setImportDialogOpen(true)}
-                  title={ui("Import chats")}
-                >
-                  <Download className="h-4 w-4" />
-                  Import
-                </Button>
-                <Button
                   variant="default"
                   className="h-9 px-4 gap-2 shrink-0"
                   onClick={() => {
@@ -1154,16 +1143,6 @@ export function ChatHistoryView({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-
-      <ImportChatsDialog
-        open={importDialogOpen}
-        onOpenChange={setImportDialogOpen}
-        onImported={() => {
-          setTab("chats");
-          setQuery("");
-          void load("reset");
-        }}
-      />
     </div>
   );
 }

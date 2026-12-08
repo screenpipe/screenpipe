@@ -478,8 +478,8 @@ describe("Windows user journey", function () {
       async () => {
         const sectionText = (await screenSection.getText()).toLowerCase();
         return (
-          sectionText.includes("screen context capture") &&
-          sectionText.includes("screen recording") &&
+          sectionText.includes("advanced screen capture") &&
+          !sectionText.includes("screen context capture") &&
           !sectionText.includes("audio recording")
         );
       },
