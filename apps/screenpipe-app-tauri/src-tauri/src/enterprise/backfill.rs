@@ -517,6 +517,7 @@ mod tests {
             _: Option<&str>,
             _: u32,
             _: u32,
+            _: bool,
         ) -> Result<Vec<UiEventRow>, EnterpriseSyncError> {
             if self.fail_ui {
                 Err(EnterpriseSyncError::Configuration(
