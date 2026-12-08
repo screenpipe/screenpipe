@@ -33,6 +33,7 @@ use tokio::time;
 use tracing::{debug, info, warn};
 
 use super::frame_redactor::{redact_frame, FrameRedactionOutcome};
+use super::temporal_memory::TemporalSensitivityMemory;
 use super::{ImageRedactionPolicy, ImageRedactor};
 use crate::DatabaseErrorHook;
 
@@ -104,6 +105,7 @@ pub struct ImageWorker {
     redactor: Arc<dyn ImageRedactor>,
     cfg: ImageWorkerConfig,
     status: Arc<Mutex<ImageWorkerStatus>>,
+    temporal: Arc<Mutex<TemporalSensitivityMemory>>,
     paused: Arc<AtomicBool>,
     database_error_hook: Option<DatabaseErrorHook>,
 }
@@ -128,6 +130,7 @@ impl ImageWorker {
             redactor,
             cfg,
             status: Arc::new(Mutex::new(ImageWorkerStatus::default())),
+            temporal: Arc::new(Mutex::new(TemporalSensitivityMemory::default())),
             paused: Arc::new(AtomicBool::new(false)),
             database_error_hook: None,
         }
@@ -304,6 +307,9 @@ impl ImageWorker {
             r#"
             SELECT f.id,
                    f.name,
+                   f.app_name,
+                   f.window_name,
+                   CAST(strftime('%s', f.timestamp) AS INTEGER) AS ts_secs,
                    CASE
                      WHEN ctx.id IS NOT NULL
                       AND ABS((julianday(f.timestamp) - julianday(ctx.timestamp)) * 86400.0) <= ?2
@@ -341,6 +347,9 @@ impl ImageWorker {
         let Some(row) = row else { return Ok(None) };
         let id: i64 = row.get("id");
         let name: String = row.get("name");
+        let app_name: Option<String> = row.get("app_name");
+        let window_name: Option<String> = row.get("window_name");
+        let ts_secs: Option<i64> = row.get("ts_secs");
         let valid_ctx_id: Option<i64> = row.get("valid_ctx_id");
         let mut accessibility_tree_json: Option<String> = row.get("accessibility_tree_json");
 
@@ -422,17 +431,27 @@ impl ImageWorker {
             .redactor
             .detect_with_a11y(path, ax_nodes.as_deref())
             .await?;
+        let (image_width, image_height) = image::image_dimensions(path).map_err(|e| {
+            anyhow::anyhow!("read image dimensions for {}: {e}", path.display())
+        })?;
         if let Some(tree) = accessibility_tree_json.as_deref() {
-            let (image_width, image_height) = image::image_dimensions(path).map_err(|e| {
-                anyhow::anyhow!("read image dimensions for {}: {e}", path.display())
-            })?;
-
             // Parse once and add only deterministic high-confidence fields.
             // Generic inputs remain RF-DETR-confirmed. If text redaction ran
             // first, values it marked `[SECRET]` are also force-masked here.
             let context = crate::a11y_context::A11yContext::parse(tree).unwrap_or_default();
             let a11y_regions = context.forced_image_regions(image_width, image_height);
             crate::a11y_context::merge_image_regions(&mut regions, a11y_regions);
+        }
+        {
+            let mut temporal = self.temporal.lock().await;
+            temporal.apply_and_record(
+                app_name.as_deref(),
+                window_name.as_deref(),
+                ts_secs,
+                (image_width, image_height),
+                &mut regions,
+                &self.cfg.policy,
+            );
         }
         let outcome =
             redact_frame(path, &regions, &self.cfg.policy).map_err(anyhow::Error::from)?;
