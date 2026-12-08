@@ -49,10 +49,12 @@ pub enum CaptureState {
     Cold,
 }
 
-/// After this many seconds without any focus event, `state()` treats
-/// `current_focus` as if it were `Unknown` — this guards against a silent
-/// tracker stall (e.g. the CF run-loop thread blocked, the Windows hook
-/// failed to deliver, etc.) freezing all non-focused monitors on Cold.
+/// After this many seconds without any focus event, `state()` and
+/// `hosts_focus()` pull `tracker.current()` instead of trusting cached event
+/// state. Only when `tracker.current()` is `None` (Null tracker, cursor in a
+/// display gap, or an unresolved tracker) does `state()` fall back to Active
+/// for every monitor so a broken focus source never freezes non-focused
+/// monitors on Cold.
 const STALE_FOCUS_CUTOFF: Duration = Duration::from_secs(30);
 
 /// Grace period after losing focus before dropping from Active to Warm.
@@ -87,8 +89,8 @@ pub struct FocusAwareController {
     /// Currently focused monitor identity, or `None` if unknown.
     current_focus: Mutex<Option<MonitorIdentity>>,
     /// Wall-clock time the most recent focus/unknown event was received. If
-    /// nothing arrives for `STALE_FOCUS_CUTOFF`, we treat the state as
-    /// Unknown so all monitors stay Active (safe default).
+    /// nothing arrives for `STALE_FOCUS_CUTOFF`, callers pull
+    /// `tracker.current()` before falling back to Unknown/all-Active.
     last_event_time: Mutex<Instant>,
     /// Health grace measures continuous unresolved time, not notification age.
     unresolved_since: Mutex<Option<Instant>>,
@@ -289,29 +291,30 @@ impl FocusAwareController {
     }
 
     fn state_for_identity(&self, identity: &MonitorIdentity) -> CaptureState {
-        // Stale-focus safety: if no focus event has landed in 30s, assume
-        // the tracker stalled (native thread blocked, notifications dropped
-        // during sleep/wake, etc.) and treat everything as Active. Matches
-        // the Null-tracker all-Active fallback so a broken focus source
-        // never silently freezes capture on non-focused monitors.
+        // Events only flow when focus *changes*, so staying on one display for
+        // 30s makes `last_event_time` exceed `STALE_FOCUS_CUTOFF` even when
+        // the tracker is healthy (and prevents Warm monitors from ever
+        // reaching the 60s `COLD_CUTOFF`). Match `hosts_focus_for_identity`
+        // (#6187): pull `tracker.current()` when the event stream is quiet,
+        // and only fall back to all-Active when `tracker.current()` is None
+        // (Null/Linux tracker, cursor in a display gap, or unresolved focus).
         let last_event_elapsed = self
             .last_event_time
             .lock()
             .ok()
             .map(|t| t.elapsed())
             .unwrap_or_else(|| Duration::from_secs(0));
-        if last_event_elapsed >= STALE_FOCUS_CUTOFF {
-            return CaptureState::Active;
-        }
+        let current = if last_event_elapsed >= STALE_FOCUS_CUTOFF {
+            self.tracker.current()
+        } else {
+            self.current_focus
+                .lock()
+                .expect("focus-aware current_focus mutex poisoned")
+                .clone()
+        };
 
-        // If focus is Unknown (no data yet), everything is Active — safest
-        // fallback. Preserves existing behaviour when the tracker can't
-        // resolve the cursor to a monitor.
-        let current = self
-            .current_focus
-            .lock()
-            .expect("focus-aware current_focus mutex poisoned")
-            .clone();
+        // If focus is Unknown (no data yet or unresolved tracker), everything
+        // is Active as the safest fail-open fallback.
         let Some(current_identity) = current else {
             return CaptureState::Active;
         };
@@ -650,6 +653,76 @@ mod tests {
 
         assert!(ctrl.hosts_focus_for_identity(&focused));
         assert!(!ctrl.hosts_focus_for_identity(&other));
+    }
+
+    #[tokio::test]
+    async fn state_keeps_unfocused_monitor_cold_when_event_stream_goes_quiet() {
+        let focused = MonitorIdentity::new(1, Some("Dell_3840x2160_0,0".to_string()));
+        let other = MonitorIdentity::new(2, Some("Dell_2160x3840_3840,0".to_string()));
+        let tracker: Arc<dyn FocusTracker> =
+            Arc::new(StaticFocusTracker::resolving(focused.clone()));
+        let ctrl = FocusAwareController::new(tracker);
+
+        ctrl.set_focus_identity_for_test(focused.clone());
+        assert_eq!(ctrl.state_for_identity(&focused), CaptureState::Active);
+        assert_eq!(ctrl.state_for_identity(&other), CaptureState::Cold);
+
+        // 60 quiet seconds on the same display: no monitor switch, so no new
+        // focus events. A healthy tracker still resolves `focused` via its
+        // safety-net poll, so `other` must stay Cold instead of waking up.
+        ctrl.backdate_last_event_for_test(Instant::now() - Duration::from_secs(60));
+
+        assert_eq!(ctrl.state_for_identity(&focused), CaptureState::Active);
+        assert_eq!(
+            ctrl.state_for_identity(&other),
+            CaptureState::Cold,
+            "a quiet event stream must not wake unfocused monitors when tracker.current() resolves"
+        );
+    }
+
+    #[tokio::test]
+    async fn state_allows_warm_to_cold_transition_during_quiet_focus_on_another_monitor() {
+        let focused = MonitorIdentity::new(1, Some("Dell_3840x2160_0,0".to_string()));
+        let other = MonitorIdentity::new(2, Some("Dell_2160x3840_3840,0".to_string()));
+        let tracker: Arc<dyn FocusTracker> =
+            Arc::new(StaticFocusTracker::resolving(focused.clone()));
+        let ctrl = FocusAwareController::new(tracker);
+
+        ctrl.set_focus_identity_for_test(other.clone());
+        ctrl.set_focus_identity_for_test(focused.clone());
+
+        // Past STALE_FOCUS_CUTOFF (30s) but before COLD_CUTOFF (60s) -> Warm.
+        let warm_elapsed = Instant::now() - Duration::from_secs(35);
+        ctrl.backdate_last_event_for_test(warm_elapsed);
+        ctrl.backdate_focus_identity_for_test(&other, warm_elapsed);
+        assert_eq!(ctrl.state_for_identity(&focused), CaptureState::Active);
+        assert_eq!(ctrl.state_for_identity(&other), CaptureState::Warm);
+
+        // Past COLD_CUTOFF (60s) with no further monitor switches -> Cold.
+        let cold_elapsed = Instant::now() - Duration::from_secs(65);
+        ctrl.backdate_last_event_for_test(cold_elapsed);
+        ctrl.backdate_focus_identity_for_test(&other, cold_elapsed);
+        assert_eq!(ctrl.state_for_identity(&focused), CaptureState::Active);
+        assert_eq!(ctrl.state_for_identity(&other), CaptureState::Cold);
+    }
+
+    #[tokio::test]
+    async fn state_falls_back_to_active_when_quiet_tracker_cannot_resolve() {
+        let focused = MonitorIdentity::new(1, Some("Dell_3840x2160_0,0".to_string()));
+        let other = MonitorIdentity::new(2, Some("Dell_2160x3840_3840,0".to_string()));
+        let tracker = Arc::new(StaticFocusTracker::resolving(focused.clone()));
+        let ctrl = FocusAwareController::new(tracker.clone());
+
+        ctrl.set_focus_identity_for_test(focused.clone());
+        assert_eq!(ctrl.state_for_identity(&other), CaptureState::Cold);
+
+        // Tracker can no longer resolve the cursor and the event stream is stale:
+        // fail open so capture does not freeze on all monitors.
+        *tracker.current.lock().unwrap() = None;
+        ctrl.backdate_last_event_for_test(Instant::now() - Duration::from_secs(60));
+
+        assert_eq!(ctrl.state_for_identity(&focused), CaptureState::Active);
+        assert_eq!(ctrl.state_for_identity(&other), CaptureState::Active);
     }
 
     #[tokio::test]
