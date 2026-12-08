@@ -252,7 +252,14 @@ mod tests {
         let mut mem = TemporalSensitivityMemory::default();
         let policy = ImageRedactionPolicy::default();
         let mut regs = vec![sec([10, 10, 200, 20], 0.25)];
-        let n = mem.apply_and_record(Some("VS Code"), Some("main.rs"), Some(1000), (1920, 1080), &mut regs, &policy);
+        let n = mem.apply_and_record(
+            Some("VS Code"),
+            Some("main.rs"),
+            Some(1000),
+            (1920, 1080),
+            &mut regs,
+            &policy,
+        );
         assert_eq!(n, 0);
         assert_eq!(mem.tracked_windows(), 0);
         assert!((regs[0].score - 0.25).abs() < 1e-6);
@@ -265,13 +272,27 @@ mod tests {
 
         // Frame t=1000 confirms a secret in `.env`
         let mut r1 = vec![sec([500, 300, 260, 18], 0.88)];
-        let n1 = mem.apply_and_record(Some("Cursor"), Some(".env"), Some(1000), (1920, 1080), &mut r1, &policy);
+        let n1 = mem.apply_and_record(
+            Some("Cursor"),
+            Some(".env"),
+            Some(1000),
+            (1920, 1080),
+            &mut r1,
+            &policy,
+        );
         assert_eq!(n1, 0);
         assert_eq!(mem.tracked_windows(), 1);
 
         // Frame t=1012 of the exact same window flickers (model misses the secret)
         let mut r2 = vec![];
-        let n2 = mem.apply_and_record(Some("Cursor"), Some(".env"), Some(1012), (1920, 1080), &mut r2, &policy);
+        let n2 = mem.apply_and_record(
+            Some("Cursor"),
+            Some(".env"),
+            Some(1012),
+            (1920, 1080),
+            &mut r2,
+            &policy,
+        );
         assert_eq!(n2, 1);
         assert_eq!(r2.len(), 1);
         assert_eq!(r2[0].bbox, [500, 300, 260, 18]);
@@ -284,12 +305,26 @@ mod tests {
         let policy = ImageRedactionPolicy::default();
 
         let mut r1 = vec![sec([500, 300, 260, 18], 0.90)];
-        mem.apply_and_record(Some("Cursor"), Some(".env"), Some(1000), (1920, 1080), &mut r1, &policy);
+        mem.apply_and_record(
+            Some("Cursor"),
+            Some(".env"),
+            Some(1000),
+            (1920, 1080),
+            &mut r1,
+            &policy,
+        );
 
         // Different window
         let mut r_other = vec![];
         assert_eq!(
-            mem.apply_and_record(Some("Cursor"), Some("README.md"), Some(1005), (1920, 1080), &mut r_other, &policy),
+            mem.apply_and_record(
+                Some("Cursor"),
+                Some("README.md"),
+                Some(1005),
+                (1920, 1080),
+                &mut r_other,
+                &policy
+            ),
             0
         );
         assert!(r_other.is_empty());
@@ -297,7 +332,14 @@ mod tests {
         // Resized display dimensions
         let mut r_resize = vec![];
         assert_eq!(
-            mem.apply_and_record(Some("Cursor"), Some(".env"), Some(1005), (1280, 720), &mut r_resize, &policy),
+            mem.apply_and_record(
+                Some("Cursor"),
+                Some(".env"),
+                Some(1005),
+                (1280, 720),
+                &mut r_resize,
+                &policy
+            ),
             0
         );
         assert!(r_resize.is_empty());
@@ -305,7 +347,14 @@ mod tests {
         // Expired TTL (> 30s)
         let mut r_expired = vec![];
         assert_eq!(
-            mem.apply_and_record(Some("Cursor"), Some(".env"), Some(1035), (1920, 1080), &mut r_expired, &policy),
+            mem.apply_and_record(
+                Some("Cursor"),
+                Some(".env"),
+                Some(1035),
+                (1920, 1080),
+                &mut r_expired,
+                &policy
+            ),
             0
         );
         assert!(r_expired.is_empty());
@@ -322,11 +371,25 @@ mod tests {
             sec([0, 0, 1000, 1000], 0.92), // >15% of 1920x1080 -> skipped on carry-forward
             sec([100, 100, 220, 20], 0.85),
         ];
-        mem.apply_and_record(Some("Terminal"), Some("zsh"), Some(2000), (1920, 1080), &mut r1, &policy);
+        mem.apply_and_record(
+            Some("Terminal"),
+            Some("zsh"),
+            Some(2000),
+            (1920, 1080),
+            &mut r1,
+            &policy,
+        );
 
         // Next frame has a borderline 0.38 secret at a new position (scrolled)
         let mut r2 = vec![sec([100, 240, 240, 20], 0.38)];
-        let n = mem.apply_and_record(Some("Terminal"), Some("zsh"), Some(2005), (1920, 1080), &mut r2, &policy);
+        let n = mem.apply_and_record(
+            Some("Terminal"),
+            Some("zsh"),
+            Some(2005),
+            (1920, 1080),
+            &mut r2,
+            &policy,
+        );
         // 1 promoted borderline + 1 carried normal box (huge >15% box blocked by area cap!)
         assert_eq!(n, 2);
         assert!((r2[0].score - 0.50).abs() < 1e-6);
@@ -340,9 +403,18 @@ mod tests {
         let policy = ImageRedactionPolicy::default();
         for (i, w) in ["w1", "w2", "w3"].iter().enumerate() {
             let mut r = vec![sec([10, 10, 100, 20], 0.9)];
-            mem.apply_and_record(Some("App"), Some(w), Some(1000 + i as i64), (1000, 1000), &mut r, &policy);
+            mem.apply_and_record(
+                Some("App"),
+                Some(w),
+                Some(1000 + i as i64),
+                (1000, 1000),
+                &mut r,
+                &policy,
+            );
         }
         assert_eq!(mem.tracked_windows(), 2);
-        assert!(!mem.windows.contains_key(&("App".to_string(), "w1".to_string())));
+        assert!(!mem
+            .windows
+            .contains_key(&("App".to_string(), "w1".to_string())));
     }
 }

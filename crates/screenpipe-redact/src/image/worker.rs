@@ -431,9 +431,8 @@ impl ImageWorker {
             .redactor
             .detect_with_a11y(path, ax_nodes.as_deref())
             .await?;
-        let (image_width, image_height) = image::image_dimensions(path).map_err(|e| {
-            anyhow::anyhow!("read image dimensions for {}: {e}", path.display())
-        })?;
+        let (image_width, image_height) = image::image_dimensions(path)
+            .map_err(|e| anyhow::anyhow!("read image dimensions for {}: {e}", path.display()))?;
         if let Some(tree) = accessibility_tree_json.as_deref() {
             // Parse once and add only deterministic high-confidence fields.
             // Generic inputs remain RF-DETR-confirmed. If text redaction ran
