@@ -8363,15 +8363,18 @@ error: InstallFailed extracting tarball"#;
     }
 
     #[tokio::test]
-    async fn test_build_models_json_gemini_disables_store() {
+    async fn test_build_models_json_gemini_uses_native_google_api() {
         let mut pc = make_provider_config("custom", "gemini-3.6-flash");
         pc.url = "https://generativelanguage.googleapis.com/v1beta/openai/".to_string();
         let config = build_models_json(None, Some(&pc)).await;
         let custom = &config["providers"]["custom"];
-        let model = &custom["models"][0];
 
-        assert_eq!(custom["baseUrl"], pc.url);
-        assert_eq!(model["compat"]["supportsStore"], false);
+        assert_eq!(
+            custom["baseUrl"],
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+        assert_eq!(custom["api"], "google-generative-ai");
+        assert_eq!(custom["headers"]["User-Agent"], "screenpipe");
     }
 
     #[tokio::test]
