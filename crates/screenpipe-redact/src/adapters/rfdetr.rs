@@ -78,7 +78,7 @@ use crate::SpanLabel;
 
 const RFDETR_NAME: &str = "rfdetr";
 pub(crate) const RFDETR_VERSION: u32 = 130; // matches rfdetr_v130a.onnx (W16A32 dl36, 768px, V5 surgical class-11 secret bridge)
-pub(crate) const CROP_VERIFIER_VERSION: u32 = 6; // matches pii_crop_verifier_v6.onnx (2.37 MiB gz, zero-OCR native 1:1 Strip-Transformer)
+pub(crate) const CROP_VERIFIER_VERSION: u32 = 8; // matches pii_crop_verifier_v8.onnx (2.37 MiB gz, zero-OCR native 1:1 Strip-Transformer, 0/20 frontier FP)
 
 #[cfg(feature = "onnx-cpu")]
 const NUM_CLASSES: usize = 12;
@@ -168,7 +168,7 @@ pub struct RfdetrConfig {
     /// `ax_nodes` are passed via [`ImageRedactor::detect_with_a11y`], fuses
     /// zero-text OS accessibility structure with vision proposals (~1.4 ms CPU).
     pub role_model_path: Option<PathBuf>,
-    /// Optional path to `pii_crop_verifier_v6.onnx` (`2.37 MiB` gz). When
+    /// Optional path to `pii_crop_verifier_v8.onnx` (`2.37 MiB` gz). When
     /// present, verifies Stage-1 `Secret` proposals and promotes visually
     /// verified `Id`/`Url`/`Repo`/`Handle` secrets from raw native `1:1`
     /// `32×640` pixel strips (zero runtime OCR).
@@ -225,14 +225,14 @@ impl RfdetrConfig {
             .join("pii_role_fusion_v4.onnx")
     }
 
-    /// `~/.screenpipe/models/pii_crop_verifier_v6.onnx` — canonical local cache
+    /// `~/.screenpipe/models/pii_crop_verifier_v8.onnx` — canonical local cache
     /// location for the optional Stage-2 zero-OCR native `1:1` secret verifier (`2.37 MiB` gz).
     pub fn default_crop_verifier_model_path() -> PathBuf {
         dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".screenpipe")
             .join("models")
-            .join("pii_crop_verifier_v6.onnx")
+            .join("pii_crop_verifier_v8.onnx")
     }
 
     /// Immutable public download URL for the canonical `rfdetr_v130a.onnx`
@@ -255,13 +255,13 @@ impl RfdetrConfig {
     pub const ROLE_EXPECTED_SHA256: Option<&'static str> =
         Some("5dec3c65565b1229b40be401fb7246f962a8099694e0cefcf13f04555ca14789");
 
-    /// Pinned public download URL + SHA-256 for `pii_crop_verifier_v6.onnx`
+    /// Pinned public download URL + SHA-256 for `pii_crop_verifier_v8.onnx`
     /// (`2.37 MiB` HTTP gzip; combined vision stack `39.21 MiB < 40 MB`).
     pub const CROP_VERIFIER_HF_DOWNLOAD_URL: Option<&'static str> = Some(
-        "https://raw.githubusercontent.com/screenpipe/privacy-filter/4923da5e3e1cd38e28492818a7e7c0d560895a41/pii_crop_verifier_v6.onnx",
+        "https://raw.githubusercontent.com/screenpipe/privacy-filter/b7bf18c28b98e4ab35990787b7af70cb0c186883/pii_crop_verifier_v8.onnx",
     );
     pub const CROP_VERIFIER_EXPECTED_SHA256: Option<&'static str> =
-        Some("4811e6c9e0d13e66cf227addcc43a1ab29272ca8449e8c24d96b0a0cf9178529");
+        Some("ef6b7ae61489ca6237a28124cd142c51dd9fb7532519000d0f95b25f25cc4258");
 
     /// Make sure the ONNX is present on disk. Idempotent — does
     /// nothing if [`Self::model_path`] already exists with the
@@ -1601,12 +1601,12 @@ mod tests {
             RfdetrConfig::ROLE_EXPECTED_SHA256,
             Some("5dec3c65565b1229b40be401fb7246f962a8099694e0cefcf13f04555ca14789")
         );
-        assert_eq!(CROP_VERIFIER_VERSION, 6);
+        assert_eq!(CROP_VERIFIER_VERSION, 8);
         assert!(RfdetrConfig::default_crop_verifier_model_path()
-            .ends_with(Path::new("pii_crop_verifier_v6.onnx")));
+            .ends_with(Path::new("pii_crop_verifier_v8.onnx")));
         assert_eq!(
             RfdetrConfig::CROP_VERIFIER_EXPECTED_SHA256,
-            Some("4811e6c9e0d13e66cf227addcc43a1ab29272ca8449e8c24d96b0a0cf9178529")
+            Some("ef6b7ae61489ca6237a28124cd142c51dd9fb7532519000d0f95b25f25cc4258")
         );
     }
 
