@@ -89,7 +89,6 @@ pub(super) async fn filter_request(
         }
     }
     drop(body);
-    let metadata_only = super::uses_business_input_metadata(&cfg.license_key);
     if let Some(export) = export {
         export
             .filter(
@@ -97,7 +96,6 @@ pub(super) async fn filter_request(
                     frames: &mut frames,
                     audio: &mut audio,
                     ui: &mut ui,
-                    metadata_only,
                     snapshots: &mut snapshots,
                     memories: &mut memories,
                     parsed: &mut parsed,
@@ -117,10 +115,7 @@ pub(super) async fn filter_request(
             row.context = serde_json::json!({});
         }
     }
-    if metadata_only {
-        super::retain_business_input_events(&mut ui);
-        super::strip_business_input_payload(&mut ui);
-    }
+    super::strip_sensitive_input_text(&mut ui);
     let mut body = screenpipe_telemetry_wire::build_jsonl_with_semantic_streams(
         &cfg.device_id,
         &cfg.device_label,
@@ -163,7 +158,6 @@ pub struct ExportRows<'a> {
     pub frames: &'a mut Vec<FrameRow>,
     pub audio: &'a mut Vec<AudioRow>,
     pub ui: &'a mut Vec<UiEventRow>,
-    pub metadata_only: bool,
     pub snapshots: &'a mut Vec<SnapshotRow>,
     pub memories: &'a mut Vec<MemoryRow>,
     pub parsed: &'a mut Vec<ParsedRow>,
@@ -261,7 +255,6 @@ impl ExportRows<'_> {
             frames: &mut vec![],
             audio: &mut vec![],
             ui: &mut vec![],
-            metadata_only: false,
             snapshots: self.snapshots,
             memories: &mut vec![],
             parsed: &mut vec![],
@@ -301,7 +294,6 @@ impl ExportRows<'_> {
             },
         )
         .await?;
-        let metadata_only = self.metadata_only;
         report.ui = filter_current_rows(
             self.ui,
             PAGE_LIMIT,
@@ -309,7 +301,7 @@ impl ExportRows<'_> {
             |r| r.timestamp.as_str(),
             |since, offset, limit| async move {
                 local
-                    .fetch_ui_events_since(Some(&since), offset, limit, metadata_only)
+                    .fetch_ui_events_since(Some(&since), offset, limit)
                     .await
             },
         )
@@ -722,7 +714,6 @@ mod snapshot_refusal_tests {
                 snapshots: &mut snapshots,
                 audio: &mut vec![],
                 ui: &mut vec![],
-                metadata_only: false,
                 memories: &mut vec![],
                 parsed: &mut vec![],
                 activities: &mut vec![],

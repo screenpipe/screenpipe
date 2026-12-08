@@ -118,22 +118,13 @@ pub const PERSONAL_DEVICE_KEY_PREFIX: &str = "PSW-";
 pub(crate) const BUSINESS_INPUT_EVENTS_HEADER: &str = "x-screenpipe-business-input-events";
 pub(crate) const BUSINESS_INPUT_EVENTS_FORMAT: &str = "metadata-v1";
 
-pub(crate) fn uses_business_input_metadata(license_key: &str) -> bool {
-    license_key.starts_with("RBA-")
-}
-
-pub(super) fn retain_business_input_events(rows: &mut Vec<UiEventRow>) {
-    rows.retain(|row| matches!(row.event_type.as_str(), "click" | "key" | "text" | "clipboard"));
-}
-
-pub(super) fn strip_business_input_payload(rows: &mut [UiEventRow]) {
+/// Omit typed and clipboard values in shared recorder uploads, even when a
+/// protected export refreshes the selected rows immediately before delivery.
+pub(super) fn strip_sensitive_input_text(rows: &mut [UiEventRow]) {
     for row in rows {
-        row.app_name = None;
-        row.window_title = None;
-        row.browser_url = None;
-        row.element_name = None;
-        row.element_role = None;
-        row.text_content = None;
+        if matches!(row.event_type.as_str(), "key" | "text" | "clipboard") {
+            row.text_content = None;
+        }
     }
 }
 
@@ -628,7 +619,6 @@ pub trait LocalApiClient: Send + Sync {
         _since_ts: Option<&str>,
         _boundary_offset: u32,
         _limit: u32,
-        _metadata_only: bool,
     ) -> Result<Vec<UiEventRow>, EnterpriseSyncError> {
         Ok(Vec::new())
     }
@@ -1286,10 +1276,8 @@ async fn post_jsonl_with_identity(
         .header("X-License-Key", license_key)
         .header("Content-Type", "application/x-ndjson")
         .header("X-Screenpipe-Version", env!("CARGO_PKG_VERSION"))
-        .header("X-Screenpipe-Platform", std::env::consts::OS);
-    if uses_business_input_metadata(license_key) {
-        request = request.header(BUSINESS_INPUT_EVENTS_HEADER, BUSINESS_INPUT_EVENTS_FORMAT);
-    }
+        .header("X-Screenpipe-Platform", std::env::consts::OS)
+        .header(BUSINESS_INPUT_EVENTS_HEADER, BUSINESS_INPUT_EVENTS_FORMAT);
     if backfill {
         request = request.header("X-Screenpipe-Backfill", "1");
         if independent_images {
@@ -1659,7 +1647,6 @@ async fn run_one_sync_page(
         streams = request.restrict_streams(streams)?;
     }
 
-    let metadata_only = uses_business_input_metadata(&cfg.license_key);
     let protected = local.privacy_release_required().await?;
     let mut privacy_more = false;
     let mut privacy_next = cursor.privacy.clone();
@@ -1846,12 +1833,7 @@ async fn run_one_sync_page(
         .map_err(|e| EnterpriseSyncError::LocalApi(e.to_string()))?
     } else if streams.ui_events {
         match local
-            .fetch_ui_events_since(
-                cursor.last_ui_ts.as_deref(),
-                cursor.boundary.ui,
-                PAGE_LIMIT,
-                metadata_only,
-            )
+            .fetch_ui_events_since(cursor.last_ui_ts.as_deref(), cursor.boundary.ui, PAGE_LIMIT)
             .await
         {
             Ok(rows) => rows,
@@ -2063,7 +2045,6 @@ async fn run_one_sync_page(
                             frames: &mut frames,
                             audio: &mut audio,
                             ui: &mut ui,
-                            metadata_only,
                             snapshots: &mut snapshots,
                             memories: &mut memories,
                             parsed: &mut parsed,
@@ -2185,7 +2166,6 @@ async fn run_one_sync_page(
                     frames: &mut frames,
                     audio: &mut audio,
                     ui: &mut ui,
-                    metadata_only,
                     snapshots: &mut snapshots,
                     memories: &mut memories,
                     parsed: &mut parsed,
@@ -2214,12 +2194,7 @@ async fn run_one_sync_page(
         ));
     }
 
-    if metadata_only {
-        strip_business_input_payload(&mut ui);
-        if !matches!(cfg.upload_mode, EnterpriseUploadMode::HostedIngest) {
-            retain_business_input_events(&mut ui);
-        }
-    }
+    strip_sensitive_input_text(&mut ui);
     let mut body = screenpipe_telemetry_wire::build_jsonl_with_semantic_streams(
         &cfg.device_id,
         &cfg.device_label,
@@ -3778,7 +3753,7 @@ pub(crate) mod tests {
     pub(super) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
-    fn business_input_metadata_keeps_contextless_target_events_and_strips_payloads() {
+    fn shared_input_metadata_keeps_contextless_events_and_strips_sensitive_text() {
         let mut rows: Vec<_> = ["key", "click", "clipboard", "text", "scroll"]
             .iter()
             .enumerate()
@@ -3791,17 +3766,21 @@ pub(crate) mod tests {
                 browser_url: None,
                 element_name: None,
                 element_role: None,
-                text_content: (*kind != "key").then(|| "synthetic private value".to_owned()),
+                text_content: match *kind {
+                    "text" | "clipboard" => Some("synthetic private value".to_owned()),
+                    "click" => Some("synthetic click context".to_owned()),
+                    _ => None,
+                },
             })
             .collect();
-        strip_business_input_payload(&mut rows);
-        retain_business_input_events(&mut rows);
+        strip_sensitive_input_text(&mut rows);
         assert_eq!(
             rows.iter().map(|row| row.event_type.as_str()).collect::<Vec<_>>(),
-            ["key", "click", "clipboard", "text"]
+            ["key", "click", "clipboard", "text", "scroll"]
         );
         let payload = serde_json::to_string(&rows).unwrap();
         assert!(!payload.contains("synthetic private value"));
+        assert!(payload.contains("synthetic click context"));
     }
 
     #[test]
@@ -8988,7 +8967,6 @@ pub(crate) mod tests {
             _since: Option<&str>,
             _boundary_offset: u32,
             _limit: u32,
-            _metadata_only: bool,
         ) -> Result<Vec<UiEventRow>, EnterpriseSyncError> {
             *self.ui_calls.lock().unwrap() += 1;
             Ok(vec![ui_event(1, "2026-05-07T10:00:00Z", "Arc", "Send")])

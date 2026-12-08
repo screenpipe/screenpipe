@@ -1014,17 +1014,16 @@ mod imp {
             since_ts: Option<&str>,
             boundary_offset: u32,
             limit: u32,
-            metadata_only: bool,
         ) -> Result<Vec<UiEventRow>, EnterpriseSyncError> {
             // Local /search content_type=input returns rows from the
             // `ui_events` table — clicks, keystrokes, focus changes,
             // clipboard. (The DB enum is `Input`, not `UI` — `UiContent`
             // is a separate deprecated content type for AX text snapshots.)
-            // Business needs contextless actions for apps like terminal emulators.
-            // Other workspaces keep the existing context filter.
+            // Terminal emulators can emit input without accessibility context.
+            // Read every row in the page so the cursor can advance across it.
             let mut url = format!(
-                "{}/search?content_type=input&limit={}&offset={}&order=ascending&input_context_only={}",
-                self.api_url_base, limit, boundary_offset, !metadata_only
+                "{}/search?content_type=input&limit={}&offset={}&order=ascending",
+                self.api_url_base, limit, boundary_offset
             );
             if let Some(ts) = since_ts {
                 url.push_str(&format!("&start_time={}", urlencoding::encode(ts)));
@@ -1044,30 +1043,13 @@ mod imp {
             let mut out = Vec::with_capacity(body.data.len());
             for item in body.data {
                 if let LocalSearchItem::Input(i) = item {
-                    if !metadata_only
-                        && i.event_type != "scroll"
-                        && i.element_name.as_deref().unwrap_or("").is_empty()
-                        && i.text_content.as_deref().unwrap_or("").is_empty()
-                    {
-                        continue;
-                    }
-                    // Truncate text_content aggressively — full keylog
-                    // streams blow the token budget. ~200 bytes is enough
-                    // for "what was typed" without leaking essays. Round the
-                    // cut to a UTF-8 char boundary — a raw `&t[..200]` panics
-                    // when byte 200 lands inside a multi-byte char (e.g. Polish
-                    // `ł`), which crashed the sync worker for non-ASCII users.
-                    let text_content = if metadata_only {
-                        None
-                    } else {
-                        i.text_content.map(|t| {
-                            if t.len() > 200 {
-                                format!("{}…", ee_sync::truncate_on_char_boundary(&t, 200))
-                            } else {
-                                t
-                            }
-                        })
-                    };
+                    let text_content = i.text_content.map(|text| {
+                        if text.len() > 200 {
+                            format!("{}…", ee_sync::truncate_on_char_boundary(&text, 200))
+                        } else {
+                            text
+                        }
+                    });
                     out.push(UiEventRow {
                         event_id: i.id,
                         timestamp: i.timestamp.to_rfc3339(),
@@ -3582,7 +3564,6 @@ mod imp {
                     frames: &mut frames,
                     audio: &mut vec![],
                     ui: &mut vec![],
-                    metadata_only: false,
                     snapshots: &mut vec![],
                     memories: &mut vec![],
                     parsed: &mut vec![],
