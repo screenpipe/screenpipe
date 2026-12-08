@@ -39,6 +39,7 @@
 
 pub mod frame_redactor;
 pub mod secret_continuation;
+pub mod temporal_memory;
 pub mod worker;
 
 use std::path::Path;
