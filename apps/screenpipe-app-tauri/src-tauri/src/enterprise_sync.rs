@@ -3582,6 +3582,7 @@ mod imp {
                     frames: &mut frames,
                     audio: &mut vec![],
                     ui: &mut vec![],
+                    metadata_only: false,
                     snapshots: &mut vec![],
                     memories: &mut vec![],
                     parsed: &mut vec![],
