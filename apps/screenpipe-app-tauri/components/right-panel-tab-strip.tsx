@@ -5,20 +5,15 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import { Home, FileText, Globe2, Loader2, Plus, X } from "lucide-react";
+import { Home, FileText, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useGT } from "gt-react";
 
 
-export const BROWSER_RIGHT_PANEL_TAB_ID = "browser";
-
 export type RightPanelTab = {
   id: string;
-  kind: "browser" | "file";
   label: string;
-  title?: string;
-  path?: string;
-  loading?: boolean;
+  path: string;
 };
 
 export function rightPanelFileTabId(path: string): string {
@@ -37,7 +32,6 @@ interface RightPanelTabStripProps {
   activeTabId: string | null;
   onSelect: (tab: RightPanelTab) => void;
   onClose: (tab: RightPanelTab) => void;
-  onNewBrowserTab?: () => void;
 }
 
 export function RightPanelTabStrip({
@@ -47,7 +41,6 @@ export function RightPanelTabStrip({
   activeTabId,
   onSelect,
   onClose,
-  onNewBrowserTab,
 }: RightPanelTabStripProps) {
 
   const ui = useGT();
@@ -98,7 +91,6 @@ export function RightPanelTabStrip({
       >
         {tabs.map((tab, index) => {
           const active = tab.id === activeTabId;
-          const Icon = tab.kind === "browser" ? Globe2 : FileText;
           return (
             <div
               key={tab.id}
@@ -125,20 +117,14 @@ export function RightPanelTabStrip({
                 aria-selected={active}
                 aria-controls="right-panel-active-content"
                 tabIndex={active ? 0 : -1}
-                title={tab.title ?? tab.label}
+                title={tab.path}
                 className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-2 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-foreground/50"
                 data-testid={`right-panel-tab-${tab.id}`}
                 onClick={() => onSelect(tab)}
                 onKeyDown={(event) => handleKeyDown(event, index)}
               >
-                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span className="truncate">{tab.label}</span>
-                {tab.loading ? (
-                  <Loader2
-                    className="h-3 w-3 shrink-0 animate-spin"
-                    aria-label={`${tab.label} loading`}
-                  />
-                ) : null}
               </button>
               <button
                 type="button"
@@ -167,17 +153,6 @@ export function RightPanelTabStrip({
           );
         })}
       </div>
-      {onNewBrowserTab ? (
-        <button
-          type="button"
-          className="flex w-9 shrink-0 items-center justify-center border-l border-border/45 text-muted-foreground transition-colors hover:bg-background/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-          aria-label={ui("New browser tab")}
-          title={ui("New browser tab")}
-          onClick={onNewBrowserTab}
-        >
-          <Plus className="h-3.5 w-3.5" aria-hidden />
-        </button>
-      ) : null}
     </div>
   );
 }

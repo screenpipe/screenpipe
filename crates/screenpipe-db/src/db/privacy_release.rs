@@ -1178,6 +1178,7 @@ impl DatabaseManager {
             }
             if kind == "frames" {
                 for item in items.iter_mut() {
+                    item["focused"] = item["focused"].as_i64().map(|value| value != 0).into();
                     if let Some(tree) = item["accessibility_tree"].as_str() {
                         item["accessibility_tree"] = serde_json::from_str(tree)
                             .map_err(|_| err("invalid accessibility tree"))?;
@@ -1293,7 +1294,7 @@ impl DatabaseManager {
 
 fn export_surface(kind: &str) -> Result<(&'static str, &'static str, &'static str), sqlx::Error> {
     Ok(match kind {
-            "frames"=>("frames","s.id AS frame_id,s.timestamp,s.app_name,s.window_name,s.browser_url,s.accessibility_tree_json AS accessibility_tree,COALESCE(s.full_text,s.accessibility_text,'') AS text","timestamp"),
+            "frames"=>("frames","s.id AS frame_id,s.timestamp,s.app_name,s.window_name,s.browser_url,NULLIF(TRIM(s.device_name),'') AS monitor_name,CAST(s.focused AS INTEGER) AS focused,s.accessibility_tree_json AS accessibility_tree,COALESCE(s.full_text,s.accessibility_text,'') AS text","timestamp"),
             "audio"=>("audio_transcriptions","s.id AS transcription_id,s.timestamp,s.transcription,NULL AS speaker,s.device","timestamp"),
             "input"=>("ui_events","s.id AS event_id,s.timestamp,s.event_type,s.app_name,s.window_title,s.browser_url,s.element_role,s.element_name,s.text_content","timestamp"),
             "memory"=>("memories","s.id AS memory_id,s.created_at,s.updated_at,s.content,s.source,s.tags,s.importance,s.frame_id","created_at"),

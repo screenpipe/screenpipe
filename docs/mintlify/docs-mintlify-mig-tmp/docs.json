@@ -29,6 +29,7 @@
             "group": "Get started",
             "pages": [
               "home",
+              "video-walkthroughs",
               "quickstart",
               "first-useful-result",
               "recording-memory-and-automation",
@@ -123,6 +124,7 @@
             "group": "Enterprise guides",
             "pages": [
               "enterprise-pilot",
+              "team-rollout-and-trust",
               "enterprise-device-coverage",
               "enterprise-security-review"
             ]
@@ -203,6 +205,14 @@
   "navbar": {
     "links": [
       {
+        "label": "Videos",
+        "href": "https://www.youtube.com/@screen_pipe/videos"
+      },
+      {
+        "label": "Templates",
+        "href": "https://screenpipe.com/templates"
+      },
+      {
         "label": "Pricing",
         "href": "https://screenpi.pe/onboarding"
       },
@@ -224,6 +234,7 @@
   "footer": {
     "socials": {
       "github": "https://github.com/screenpipe/screenpipe",
+      "youtube": "https://www.youtube.com/@screen_pipe",
       "x": "https://x.com/screenpipe",
       "discord": "https://discord.gg/screenpipe"
     }

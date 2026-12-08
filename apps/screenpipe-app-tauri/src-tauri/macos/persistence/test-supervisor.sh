@@ -84,7 +84,11 @@ while [ "$#" -gt 0 ]; do
   fi
   case "$1" in
     */api/enterprise/policy)
-      /usr/bin/printf '{"appUpdatePolicy":{"mode":"%s"}}\n' "${SCREENPIPE_TEST_POLICY_MODE:-screenpipe}" > "$output"
+      if [ -n "${SCREENPIPE_TEST_POLICY_JSON:-}" ]; then
+        /usr/bin/printf '%s\n' "$SCREENPIPE_TEST_POLICY_JSON" > "$output"
+      else
+        /usr/bin/printf '{"appUpdatePolicy":{"mode":"%s"}}\n' "${SCREENPIPE_TEST_POLICY_MODE:-screenpipe}" > "$output"
+      fi
       exit 0
       ;;
     */api/app-update/enterprise/*)
@@ -323,14 +327,30 @@ SCREENPIPE_TEST_POLICY_MODE=manual run_update_supervisor
 [ ! -s "${TMP}/installer.log" ]
 [ ! -e "${STATE_DIR}/update-runner" ]
 
-# auto_detect also remains externally managed when install metadata names an
-# MDM update manager, matching the app's macOS route decision.
-: > "${TMP}/installer.log"
-/usr/bin/printf '{"license_key":"test-key","update_manager":"mdm"}\n' > "${TMP}/enterprise.json"
-make_update_request
-SCREENPIPE_TEST_POLICY_MODE=auto_detect run_update_supervisor
-[ ! -s "${TMP}/installer.log" ]
-[ ! -e "${STATE_DIR}/update-runner" ]
+# The workspace policy decides with or without deployment metadata.
+for config in '{"license_key":"test-key"}' '{"license_key":"test-key","update_manager":"jamf"}'; do
+  /usr/bin/printf '%s\n' "$config" > "${TMP}/enterprise.json"
+  for mode in auto_detect mdm manual unknown; do
+    make_update_request
+    (SCREENPIPE_TEST_POLICY_MODE="$mode" run_update_supervisor)
+    [ ! -e "${STATE_DIR}/update-runner" ]
+  done
+  for policy_json in '{}' '{"appUpdatePolicy":{},"lockedSettings":{"app_update_policy":{"mode":"screenpipe"}}}' '{"appUpdatePolicy":[],"lockedSettings":{"app_update_policy":{"mode":"screenpipe"}}}'; do
+    make_update_request
+    (SCREENPIPE_TEST_POLICY_JSON="$policy_json" run_update_supervisor)
+    [ ! -e "${STATE_DIR}/update-runner" ]
+  done
+
+  # The legacy policy response envelope still authorizes the signed package.
+  make_update_request
+  (SCREENPIPE_TEST_POLICY_JSON='{"lockedSettings":{"app_update_policy":{"mode":"screenpipe"}}}' run_update_supervisor)
+  [ -x "${STATE_DIR}/update-runner" ]
+  SCREENPIPE_TEST_APP_PATH="$APP_PATH" \
+  SCREENPIPE_PERSISTENCE_TEST_INSTALL_LOG="${TMP}/installer.log" \
+  SCREENPIPE_PERSISTENCE_TEST_LOG="$LOG" \
+    "${STATE_DIR}/update-runner"
+  /usr/bin/plutil -replace CFBundleShortVersionString -string 2.7.0 "${APP_PATH}/Contents/Info.plist"
+done
 /usr/bin/printf '{"license_key":"test-key"}\n' > "${TMP}/enterprise.json"
 
 # Installer failure exits maintenance and restores the protected launch job.

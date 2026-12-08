@@ -3817,12 +3817,6 @@ pub async fn pi_start_inner(
         apply_local_api_context(&mut cmd, &api);
     }
 
-    // Tag this chat's local API calls with its session id so the owned-browser
-    // sidebar reveals the agent's browser only in the chat that launched it.
-    // `sid` equals the frontend `conversationId`; the bash shim forwards it as
-    // x-screenpipe-session and the navigate handler rides it to the frontend.
-    // If the user switches to another chat mid-run, this agent's later
-    // navigations no longer match the on-screen conversation and stay hidden.
     cmd.env("SCREENPIPE_SESSION_ID", &sid);
 
     // Chat session ID for per-session artifact isolation
@@ -3903,6 +3897,20 @@ pub async fn pi_start_inner(
     // third-party adapter (or to the hidden runtime it can ask to run tools).
     if use_acp {
         cmd.env_remove(screenpipe_core::agents::acp::CLOUD_API_KEY_ENV);
+    }
+
+    // The Business MCP capability is available only to native interactive Chat.
+    cmd.env_remove("SCREENPIPE_DESKTOP_TEAM_KEY");
+    if !use_acp
+        && !session_id.starts_with(TITLE_SESSION_PREFIX)
+        && provider_config
+            .as_ref()
+            .is_none_or(|cfg| cfg.allowed_tools.is_none())
+    {
+        cmd.env(
+            "SCREENPIPE_DESKTOP_TEAM_KEY",
+            screenpipe_engine::routes::data_sync_proxy::desktop_team_key(),
+        );
     }
 
     // Spawn process

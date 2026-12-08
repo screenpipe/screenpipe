@@ -138,7 +138,7 @@ import { SidebarFooter } from "@/components/sidebar-footer";
 import { WorkflowsHelpDialog } from "@/components/workflows/workflows-help-dialog";
 import { navigationProductMode } from "@/lib/workflows/navigation";
 import { IntegratedWorkflows } from "@/components/workflows/integrated-workflows";
-import { EnterpriseProductCard } from "@/components/workflows/enterprise-product-card";
+import { BusinessTeamRecordingCard } from "@/components/workflows/business-team-recording-card";
 import { useWorkflowsRolloutEnabled } from "@/lib/workflows/rollout";
 import { readProductMode, saveProductMode } from "@/lib/workflows/entry-preference";
 import { useGT } from "gt-react";
@@ -1224,6 +1224,11 @@ function HomeContent() {
   const checkRecorder = async () => {
     await Promise.all([fetchHealth(), refreshRecordingDevices()]);
   };
+  const restartRecorder = async () => {
+    const result = await commands.overlayRestartRecording();
+    if (result.status === "error") throw new Error(result.error);
+    await checkRecorder();
+  };
   const openScreenPermission = () => {
     void commands.openPermissionSettings("screenRecording").catch(() =>
       toast({ title: ui("Could not open System Settings"), variant: "destructive" })
@@ -1260,6 +1265,7 @@ function HomeContent() {
       recorderStarting={isServerStarting === true}
       onCheck={checkRecorder}
       onOpenRecording={openRecordingSettings}
+      onRestartRecording={meetingState.active ? undefined : restartRecorder}
       onOpenPermission={openScreenPermission}
       onOpenStorage={openStorageSettings}
     />
@@ -1797,7 +1803,7 @@ function HomeContent() {
 
           {workflowsAvailable && (workflowsActive || workflowsVisited) && <div className={cn("flex-1 min-w-0 h-full", !workflowsActive && "hidden")}><IntegratedWorkflows active={workflowsActive} fullscreen={isFullscreen} onModeChange={changeMode} recordingStatus={<RecordingStatus {...recordingStatusProps} />}
             navigationFooter={({ openKeyboardShortcuts }) => <>
-              {!isManagedDeployment && <EnterpriseProductCard isTranslucent={isTranslucent} />}
+              {!isManagedDeployment && <BusinessTeamRecordingCard isTranslucent={isTranslucent} teamEntry={teamEntry} user={settings.user} />}
               <SidebarFooter isTranslucent={isTranslucent} teamToken={settings.user?.token} teamEntry={teamEntry} onTeam={openTeam} onSettings={() => openSettings()}
                 onHelp={() => { void setActiveSection("help"); }} onKeyboardShortcuts={openKeyboardShortcuts}
                 hideHelp={isSectionHidden("help")} trialActivationLocked={trialActivationLocked} />

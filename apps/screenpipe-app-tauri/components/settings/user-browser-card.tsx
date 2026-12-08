@@ -10,10 +10,6 @@
  * Surfaces the `user-browser` entry from the engine's `BrowserRegistry`.
  * Status comes from `/connections/browsers/user-browser/status`; "ready"
  * means the extension's WebSocket is currently connected.
- *
- * The other registered browser (`owned-default`) has no settings card —
- * the agent drives it directly via the embedded sidebar in the chat
- * layout (`<BrowserSidebar />`).
  */
 
 import React, { useCallback, useEffect, useState } from "react";

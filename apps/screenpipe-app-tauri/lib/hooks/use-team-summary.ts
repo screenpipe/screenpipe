@@ -11,6 +11,7 @@ export type TeamEntry = {
   kind: "team" | "no-team" | "signed-out" | "unavailable" | "enterprise";
   teamId?: string;
   canInvite?: boolean;
+  isBusiness?: boolean;
 };
 type Summary = { id: string; name: string; plan?: string } | null;
 const teamPage = screenpipeWebUrl("/team-dashboard", "https://screenpipe.com");
@@ -113,6 +114,7 @@ export function useTeamSummary({
         kind: "team",
         teamId: result.team.id,
         canInvite: result.role === "admin" && result.team.plan === "team",
+        isBusiness: result.team.plan === "team",
         href: `${teamPage}?team_id=${encodeURIComponent(result.team.id)}`,
       }
     : { label: "Invite your team", href: teamPage, kind: "no-team" };

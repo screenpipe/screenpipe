@@ -7,7 +7,7 @@ members = ["wer-dump-helper", "windows/persistence-supervisor", "release-router-
 
 [package]
 name = "screenpipe-app"
-version = "2.7.199"
+version = "2.7.209"
 description = "24/7 memory for your desktop. 100% local."
 authors = ["you"]
 license = ""
@@ -38,8 +38,6 @@ tauri = { version = "=2.11.2", features = [
   "tray-icon",
   "image-png",
   "image-ico",
-  # Embedded child webview (the agent-controlled browser sidebar) requires
-  # WindowBuilder::add_child, which is currently behind the unstable feature.
   "unstable",
 ] }
 tauri-utils = { version = "=2.9.3", features = [] }
@@ -97,6 +95,13 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 tracing = "0.1.40"
 tracing-subscriber = { version = "0.3.18", features = ["env-filter"] }
 tracing-appender = "0.2.3"
+opentelemetry = { version = "0.33", default-features = false, features = ["logs"], optional = true }
+opentelemetry-appender-tracing = { version = "0.33", default-features = false, optional = true }
+opentelemetry-http = { version = "0.33", default-features = false, optional = true }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["logs", "http-proto", "reqwest-client"], optional = true }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["logs", "internal-logs"], optional = true }
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["logs", "gen-tonic-messages"], optional = true }
+prost = { version = "0.14", optional = true }
 
 
 sha2 = "0.10"
@@ -148,6 +153,7 @@ async-trait = "0.1"
 
 # Cloud sync utilities
 hostname = "0.4"
+redb = { version = "=4.1.0", optional = true }
 
 # Screenpipe core (for sync)
 screenpipe-core = { path = "../../../crates/screenpipe-core", features = ["cloud-sync", "secrets", "acp"] }
@@ -245,9 +251,8 @@ pbkdf2 = "0.12.2"
 sha1 = "0.10"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-proxyres = "=1.5.7"
-hyper-util = { version = "0.1", features = ["client-proxy"] }
-http-v1 = { package = "http", version = "1" }
+# The HTTP plugin uses reqwest 0.12; include Windows roots alongside its bundled roots.
+tauri-plugin-http = { version = "=2.5.7", features = ["rustls-tls-native-roots"] }
 # The native win32 overlay pill. Replaces the WebView2 shortcut-reminder window
 # on windows; linux keeps the webview one.
 screenpipe-overlay-win = { path = "../../../crates/screenpipe-overlay-win" }
@@ -319,7 +324,22 @@ official-build = []
 
 # The standard app includes managed capabilities; account/config selects them
 # at runtime. Keep the legacy package feature for existing MDM installations.
-enterprise-support = ["dep:thiserror", "dep:screenpipe-sync", "dep:aws-lc-rs", "dep:rsa", "dep:zeroize", "screenpipe-core/enterprise-build"]
+enterprise-support = [
+  "dep:opentelemetry",
+  "dep:opentelemetry-appender-tracing",
+  "dep:opentelemetry-http",
+  "dep:opentelemetry-otlp",
+  "dep:opentelemetry_sdk",
+  "dep:opentelemetry-proto",
+  "dep:prost",
+  "dep:thiserror",
+  "dep:screenpipe-sync",
+  "dep:aws-lc-rs",
+  "dep:rsa",
+  "dep:zeroize",
+  "dep:redb",
+  "screenpipe-core/enterprise-build",
+]
 enterprise-build = [
     "enterprise-support",
     "screenpipe-config/enterprise-build",
@@ -374,6 +394,10 @@ whisper-rs = { git = "https://github.com/EzraEllette/whisper-rs.git", rev = "b64
 ignored = ["tauri-utils", "screenpipe-redact", "thiserror", "screenpipe-sync", "screenpipe-telemetry-wire", "eventkit-rs"]
 
 [patch.crates-io]
+proxyres = { path = "../../../third-party/proxyres-1.5.7" }
+# Keep in sync with the root workspace, which has a separate lockfile.
+reqwest-012 = { package = "reqwest", path = "../../../third-party/reqwest-0.12.28" }
+reqwest-013 = { package = "reqwest", path = "../../../third-party/reqwest-0.13.4" }
 # macOS tray menus can outlive the Rust `Menu` that created them while the
 # native menu is open. This fork stores an Rc<MenuChild> on NSMenuItem instead
 # of a raw pointer so stale AppKit items keep their Rust click data alive.

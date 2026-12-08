@@ -657,20 +657,168 @@ fn contains_aggregate(upper: &str) -> bool {
     })
 }
 
+fn sanitize_sql_structure(raw: &str) -> Result<(String, String), String> {
+    let mut cleaned_for_execution = String::with_capacity(raw.len());
+    let mut structure_only = String::with_capacity(raw.len());
+    let chars: Vec<char> = raw.chars().collect();
+    let len = chars.len();
+    let mut i = 0;
+    let mut has_semicolon = false;
+
+    while i < len {
+        // Check for line comment `--`
+        if i + 1 < len && chars[i] == '-' && chars[i + 1] == '-' {
+            i += 2;
+            while i < len && chars[i] != '\n' && chars[i] != '\r' {
+                i += 1;
+            }
+            cleaned_for_execution.push(' ');
+            structure_only.push(' ');
+            continue;
+        }
+
+        // Check for block comment `/* ... */`
+        if i + 1 < len && chars[i] == '/' && chars[i + 1] == '*' {
+            i += 2;
+            let mut closed = false;
+            while i + 1 < len {
+                if chars[i] == '*' && chars[i + 1] == '/' {
+                    i += 2;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return Err("Query rejected: unclosed block comment in SQL.".to_string());
+            }
+            cleaned_for_execution.push(' ');
+            structure_only.push(' ');
+            continue;
+        }
+
+        if has_semicolon && !chars[i].is_whitespace() {
+            return Err("Query rejected: /raw_sql only allows a single statement.".to_string());
+        }
+
+        // Check for single quote `'...'`
+        if chars[i] == '\'' {
+            cleaned_for_execution.push('\'');
+            structure_only.push('\'');
+            structure_only.push('\''); // replace content with empty string literal
+            i += 1;
+            while i < len {
+                if chars[i] == '\'' {
+                    cleaned_for_execution.push('\'');
+                    if i + 1 < len && chars[i + 1] == '\'' {
+                        cleaned_for_execution.push('\'');
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                cleaned_for_execution.push(chars[i]);
+                i += 1;
+            }
+            continue;
+        }
+
+        // Check for double quote `"..."`
+        if chars[i] == '"' {
+            cleaned_for_execution.push('"');
+            structure_only.push('"');
+            structure_only.push('"');
+            i += 1;
+            while i < len {
+                if chars[i] == '"' {
+                    cleaned_for_execution.push('"');
+                    if i + 1 < len && chars[i + 1] == '"' {
+                        cleaned_for_execution.push('"');
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                cleaned_for_execution.push(chars[i]);
+                i += 1;
+            }
+            continue;
+        }
+
+        if chars[i] == ';' {
+            has_semicolon = true;
+            cleaned_for_execution.push(';');
+            structure_only.push(';');
+            i += 1;
+            continue;
+        }
+
+        cleaned_for_execution.push(chars[i]);
+        structure_only.push(chars[i]);
+        i += 1;
+    }
+
+    Ok((cleaned_for_execution, structure_only))
+}
+
+fn contains_forbidden_write_keyword(structure: &str) -> Option<&'static str> {
+    const FORBIDDEN: &[&str] = &[
+        "INSERT",
+        "UPDATE",
+        "DELETE",
+        "DROP",
+        "ALTER",
+        "CREATE",
+        "REPLACE",
+        "TRUNCATE",
+        "ATTACH",
+        "DETACH",
+        "PRAGMA",
+        "VACUUM",
+        "REINDEX",
+        "BEGIN",
+        "COMMIT",
+        "ROLLBACK",
+        "SAVEPOINT",
+        "RELEASE",
+    ];
+
+    let upper = structure.to_uppercase();
+    let words = upper.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    for word in words {
+        for &forbidden in FORBIDDEN {
+            if word == forbidden {
+                return Some(forbidden);
+            }
+        }
+    }
+    None
+}
+
 fn validate_raw_sql(query: &str) -> Result<(), String> {
-    let normalized = query
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.starts_with("--"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let upper = normalized.to_uppercase();
+    let (_cleaned, structure) = sanitize_sql_structure(query)?;
+    let trimmed = structure.trim();
+    if trimmed.is_empty() {
+        return Err("Query rejected: empty SQL query.".to_string());
+    }
+
+    let upper = structure.to_uppercase();
+    let trimmed_upper = upper.trim_start();
+
+    // Check forbidden write keywords
+    if let Some(kw) = contains_forbidden_write_keyword(&structure) {
+        return Err(format!(
+            "Query rejected: /raw_sql only allows read-only queries. '{}' statements are not permitted.",
+            kw
+        ));
+    }
 
     // Only allow read-only queries — block writes via /raw_sql
-    let trimmed = upper.trim_start();
-    if !trimmed.starts_with("SELECT")
-        && !trimmed.starts_with("WITH")
-        && !trimmed.starts_with("EXPLAIN")
+    if !trimmed_upper.starts_with("SELECT")
+        && !trimmed_upper.starts_with("WITH")
+        && !trimmed_upper.starts_with("EXPLAIN")
     {
         return Err(
             "Query rejected: /raw_sql only allows SELECT, WITH, and EXPLAIN queries. \
@@ -684,7 +832,7 @@ fn validate_raw_sql(query: &str) -> Result<(), String> {
     // explicitly told to prefer aggregate queries for counts/stats, and
     // rejecting a bare `SELECT COUNT(*) FROM frames` for a missing LIMIT just
     // burns a turn making it re-issue the same query with a pointless LIMIT.
-    let is_explain = trimmed.starts_with("EXPLAIN");
+    let is_explain = trimmed_upper.starts_with("EXPLAIN");
     let bounded_aggregate = !upper.contains(" GROUP BY ") && contains_aggregate(&upper);
 
     // Check for LIMIT clause on row-returning queries
@@ -699,7 +847,7 @@ fn validate_raw_sql(query: &str) -> Result<(), String> {
     // Extract the LIMIT value and enforce a ceiling
     // Matches "LIMIT <number>" (ignoring OFFSET after it)
     if let Some(pos) = upper.rfind("LIMIT") {
-        let after_limit = &normalized[pos + 5..];
+        let after_limit = &structure[pos + 5..];
         let digits: String = after_limit
             .trim()
             .chars()
@@ -835,6 +983,56 @@ mod raw_sql_validation_tests {
         assert!(validate_raw_sql("DELETE FROM frames").is_err());
         assert!(validate_raw_sql("UPDATE frames SET app_name = 'x' LIMIT 1").is_err());
         assert!(validate_raw_sql("INSERT INTO frames VALUES (1)").is_err());
+        assert!(validate_raw_sql("PRAGMA query_only = OFF").is_err());
+        assert!(validate_raw_sql("ATTACH DATABASE '/tmp/db.sqlite' AS stolen").is_err());
+        assert!(validate_raw_sql("BEGIN TRANSACTION").is_err());
+        assert!(validate_raw_sql("COMMIT").is_err());
+    }
+
+    #[test]
+    fn blocks_write_statements_in_cte() {
+        assert!(validate_raw_sql(
+            "WITH harmless AS (SELECT 1 /* LIMIT 1 */) DELETE FROM frames WHERE id=1 RETURNING id"
+        )
+        .is_err());
+        assert!(validate_raw_sql(
+            "WITH harmless AS (SELECT 1) UPDATE frames SET app_name='pwned' WHERE id=2 LIMIT 1"
+        )
+        .is_err());
+        assert!(validate_raw_sql(
+            "WITH harmless AS (SELECT 1) INSERT INTO memories(content) VALUES('test') RETURNING id"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn allows_read_only_cte() {
+        assert!(validate_raw_sql(
+            "WITH summary AS (SELECT id, app_name FROM frames) SELECT * FROM summary LIMIT 10"
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn rejects_chained_multiple_statements() {
+        assert!(validate_raw_sql("SELECT * FROM frames LIMIT 1; DELETE FROM frames;").is_err());
+        assert!(validate_raw_sql("SELECT 1 LIMIT 1; PRAGMA query_only=OFF;").is_err());
+    }
+
+    #[test]
+    fn allows_semicolon_inside_quotes_or_at_end() {
+        assert!(validate_raw_sql("SELECT 'hello; world' AS greeting LIMIT 1").is_ok());
+        assert!(validate_raw_sql("SELECT * FROM frames LIMIT 10;").is_ok());
+    }
+
+    #[test]
+    fn allows_write_keyword_inside_string_literal() {
+        assert!(
+            validate_raw_sql("SELECT * FROM frames WHERE app_name = 'delete' LIMIT 10").is_ok()
+        );
+        assert!(
+            validate_raw_sql("SELECT * FROM frames WHERE app_name = 'UPDATE' LIMIT 10").is_ok()
+        );
     }
 
     #[test]

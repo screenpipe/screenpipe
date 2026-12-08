@@ -19,7 +19,6 @@ import type {
   ConversationKind,
   PipeContext,
 } from "@/lib/hooks/use-settings";
-import { deleteCachedBrowserState } from "@/lib/browser-state-cache";
 import { commands } from "@/lib/utils/tauri";
 import {
   CHAT_PROCESSING_PLACEHOLDER,
@@ -68,6 +67,8 @@ export interface ConversationListOptions {
   offset?: number;
   /** Preserve hidden rows unless a caller is rendering normal user-facing lists. */
   includeHidden?: boolean;
+  /** Legacy imports remain in History and in explicitly pinned or archived lists. */
+  excludeImportedRecents?: boolean;
   /** Only return hidden rows (for the archived tab). Storage-level filter so
    *  pagination offsets line up — post-filtering in JS would skew the page size. */
   hiddenOnly?: boolean;
@@ -307,7 +308,6 @@ export async function deleteConversationFile(id: string): Promise<void> {
   } catch {
     // ignore
   } finally {
-    deleteCachedBrowserState(id);
   }
 }
 
@@ -531,6 +531,9 @@ function matchesConversationOptions(
   meta: ConversationMeta,
   options: ConversationListOptions
 ): boolean {
+  if (options.excludeImportedRecents && meta.importedFrom && !meta.pinned && !meta.hidden) {
+    return false;
+  }
   if (options.hiddenOnly === true && !meta.hidden) return false;
   if (options.hiddenOnly !== true && options.includeHidden === false && meta.hidden) {
     return false;

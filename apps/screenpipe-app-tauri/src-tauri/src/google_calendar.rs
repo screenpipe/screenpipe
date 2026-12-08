@@ -76,6 +76,7 @@ pub async fn start_google_calendar_publisher(app: AppHandle) {
     loop {
         if let Some((port, api_key)) = local_api_config(&app).await {
             match fetch_accounts(&client, port, api_key.as_deref()).await {
+                _ if crate::enterprise_policy::is_app_ui_hidden() => {}
                 Ok(snapshots) => {
                     interval = if snapshots.is_empty() {
                         NOT_CONNECTED_POLL_INTERVAL
@@ -193,6 +194,9 @@ async fn fetch_accounts(
 async fn local_api_config(app: &AppHandle) -> Option<(u16, Option<String>)> {
     let state = app.try_state::<crate::recording::RecordingState>()?;
     let guard = state.server.lock().await;
+    if crate::enterprise_policy::is_app_ui_hidden() {
+        return None;
+    }
     let core = guard.as_ref()?;
     Some((core.port, core.local_api_key.clone()))
 }

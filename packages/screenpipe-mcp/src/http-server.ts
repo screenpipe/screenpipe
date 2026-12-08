@@ -338,8 +338,14 @@ export function buildHttpServer(config: CliConfig) {
   >();
 
   return createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    // CORS
-    res.setHeader("Access-Control-Allow-Origin", "*");
+    // CORS is for pages served from this machine only. MCP clients (CLI, IDE,
+    // desktop app) send no Origin and need no CORS headers, and a foreign page
+    // is refused by isAuthorized below.
+    res.setHeader("Vary", "Origin");
+    const origin = req.headers.origin;
+    if (origin !== undefined && isTrustedLocalOrigin(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+    }
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",

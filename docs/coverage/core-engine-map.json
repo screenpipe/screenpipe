@@ -327,6 +327,7 @@
         "src/routes/connect_broker.rs",
         "src/routes/content.rs",
         "src/routes/data.rs",
+        "src/routes/data_sync_proxy.rs",
         "src/routes/elements.rs",
         "src/routes/frames.rs",
         "src/routes/health.rs",
@@ -1236,6 +1237,7 @@
         "src/monitor/linux_wayland.rs",
         "src/monitor/macos.rs",
         "src/monitor/windows.rs",
+        "src/screenshot_privacy/gpu/d3d11.rs",
         "src/wgc_capture.rs"
       ],
       "platforms": [
@@ -1438,6 +1440,7 @@
         "src/platform/windows_uia.rs",
         "src/platform/windows_uia_tests.rs",
         "src/tree/windows.rs",
+        "src/tree/windows_uia_deadline.rs",
         "src/tree/windows_lines.rs"
       ],
       "platforms": [

@@ -36,6 +36,9 @@ concurrency:
   # Keep scheduled/manual runs separate via event_name.
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   GIT_LFS_SKIP_SMUDGE: 1
 
@@ -201,12 +204,18 @@ jobs:
             Write-Host "7-Zip already present at $sevenZipDir"
             exit 0
           }
-          $7zipUrl = "https://7-zip.org/a/7z2301-x64.exe"
+          $7zipUrls = @(
+            "https://7-zip.org/a/7z2301-x64.exe",
+            "https://www.7-zip.org/a/7z2301-x64.exe",
+            "https://github.com/ip7z/7zip/releases/download/24.09/7z2409-x64.exe"
+          )
           $7zipInstaller = "7z-installer.exe"
           $downloaded = $false
-          for ($i = 1; $i -le 5; $i++) {
+          for ($i = 1; $i -le 6; $i++) {
+            $url = $7zipUrls[($i - 1) % $7zipUrls.Count]
             try {
-              Invoke-WebRequest -Uri $7zipUrl -OutFile $7zipInstaller -UseBasicParsing -TimeoutSec 60
+              Write-Host "Downloading 7-Zip from $url (attempt $i)..."
+              Invoke-WebRequest -Uri $url -OutFile $7zipInstaller -UseBasicParsing -TimeoutSec 60
               $downloaded = $true
               break
             } catch {
@@ -394,13 +403,9 @@ jobs:
       # pipes_test removed — pipe manager system deleted in #2212
 
   test-macos:
-    # Pinned off `macos-latest`: that label rolled to the Xcode 26.5 image whose
-    # clang toolchain is missing `clang_rt.osx`, so `cargo test`'s debug link
-    # fails with `ld: library 'clang_rt.osx' not found` (green on the 3 prior
-    # commits, then red on the next 2 with no related code change). macos-14
-    # (Sonoma) has a complete toolchain and is proven here — e2e-macos.yml builds
-    # screenpipe-screen on it and passes. Revisit when macos-latest is fixed.
-    runs-on: macos-14
+    # Pin the supported Sequoia image. The hosted Sonoma image was retired,
+    # and the Xcode 26.5 image previously failed to link the Rust tests.
+    runs-on: macos-15
     # A hung test otherwise burns the 6-hour GitHub default and blocks the
     # merge queue.
     timeout-minutes: 90

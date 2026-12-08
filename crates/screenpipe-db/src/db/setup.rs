@@ -1741,12 +1741,13 @@ mod lock_timeout_ordering_tests {
         error
     }
 
-    /// #7801: with equal deadlines the pool gives up first and the lock is
-    /// hidden behind `PoolTimedOut`.
+    /// #7801: when the pool gives up before SQLite, the lock is hidden behind
+    /// `PoolTimedOut`. Equal deadlines race, so give the pool a shorter one.
     #[tokio::test]
-    async fn equal_deadlines_hide_a_locked_database_behind_pool_timeout() {
-        let busy = Duration::from_millis(400);
-        let error = open_pool_on_locked_database(busy, busy).await;
+    async fn shorter_pool_deadline_hides_a_locked_database_behind_pool_timeout() {
+        let busy = Duration::from_millis(600);
+        let acquire = Duration::from_millis(200);
+        let error = open_pool_on_locked_database(busy, acquire).await;
         assert!(
             matches!(error, sqlx::Error::PoolTimedOut),
             "expected the masked error this guards against, got {error:?}"

@@ -50,7 +50,7 @@ vi.mock("@/lib/utils/tauri", () => ({ commands: {
     state.token = token;
     return { status: "ok", data: null };
   },
-  reencryptStore: async () => {}, setBrowserCookieAccessState: async () => {},
+  reencryptStore: async () => {},
 } }));
 
 function deferred() {

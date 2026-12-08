@@ -2288,7 +2288,7 @@ impl DatabaseManager {
 
                 if input_context_only {
                     conditions.push(
-                        "(COALESCE(element_name, '') != '' OR COALESCE(text_content, '') != '')"
+                        "(event_type = 'scroll' OR COALESCE(element_name, '') != '' OR COALESCE(text_content, '') != '')"
                             .to_string(),
                     );
                 }

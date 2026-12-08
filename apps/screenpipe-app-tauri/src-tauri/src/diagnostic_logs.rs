@@ -23,7 +23,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use sysinfo::{System, SystemExt};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::log_files::LogFile;
@@ -57,9 +57,11 @@ pub async fn collect_redacted(app: &AppHandle) -> Result<String, String> {
     let files = crate::log_files::get_log_files(app.clone())
         .await
         .unwrap_or_default();
+    let app_data: Vec<_> = app.path().app_data_dir().ok().into_iter().collect();
     redact_files_with_migration(
         &owned_log_files(files),
         Some(crate::db_relaunch::active_data_dir()),
+        &app_data,
     )
     .await
 }
@@ -77,7 +79,7 @@ pub(crate) async fn collect_redacted_from_dirs_at_root(
     root: std::path::PathBuf,
 ) -> Result<String, String> {
     let files = crate::log_files::collect_log_files(dirs).await;
-    redact_files_with_migration(&owned_log_files(files), Some(root)).await
+    redact_files_with_migration(&owned_log_files(files), Some(root), dirs).await
 }
 
 fn owned_log_files(files: Vec<LogFile>) -> Vec<LogFile> {
@@ -97,10 +99,7 @@ fn owned_log_files(files: Vec<LogFile>) -> Vec<LogFile> {
             0
         } else if is_enterprise_recovery_log(&file.name) {
             1
-        } else if matches!(
-            file.name.as_str(),
-            "enterprise-sync-error.log" | "enterprise-screenshot-delivery.log"
-        ) {
+        } else if file.name == "enterprise-sync-error.log" {
             2
         } else {
             3
@@ -119,7 +118,6 @@ fn is_screenpipe_owned_log_name(name: &str) -> bool {
             name,
             "screenpipe.log"
                 | "enterprise-sync-error.log"
-                | "enterprise-screenshot-delivery.log"
                 | "screenpipe-app.log"
                 | "recover.import.log"
                 | "recover.stderr.log"
@@ -179,12 +177,13 @@ fn is_dated_rolling_log(name: &str, prefix: &str) -> bool {
 
 #[cfg(test)]
 async fn redact_files(files: &[LogFile]) -> Result<String, String> {
-    redact_files_with_migration(files, None).await
+    redact_files_with_migration(files, None, &[]).await
 }
 
 async fn redact_files_with_migration(
     files: &[LogFile],
     data_root: Option<std::path::PathBuf>,
+    _log_dirs: &[std::path::PathBuf],
 ) -> Result<String, String> {
     // Persistent evidence goes first so rolling logs cannot displace it at the
     // existing redacted-bundle boundary. Reuse the manual support reader and
@@ -217,6 +216,22 @@ async fn redact_files_with_migration(
         }
         None => String::new(),
     };
+    #[cfg(feature = "enterprise-support")]
+    {
+        use crate::enterprise::sync::screenshot_delivery::support_diagnostic;
+        use std::fmt::Write as _;
+        for dir in _log_dirs.iter().collect::<std::collections::BTreeSet<_>>() {
+            match support_diagnostic(dir) {
+                Ok(Some(report)) => {
+                    let _ = writeln!(raw, "=== Screenshot delivery diagnostics ===\n{report}");
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = writeln!(raw, "Screenshot delivery diagnostics unavailable: {error}");
+                }
+            }
+        }
+    }
     raw.push_str(&build_bundle(files).await);
     let redacted = tokio::time::timeout(
         REDACTION_TIMEOUT,

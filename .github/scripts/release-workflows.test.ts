@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { enterpriseEditionOffset } from "./stamp-linux-release-edition";
 import { markEnterprisePending, reportEnterprise } from "./enterprise-release.cjs";
@@ -224,15 +224,20 @@ test("an empty result cannot mark enterprise ready", async () => {
   expect(calls[0].args.state).toBe("failure");
 });
 
-test("every platform waits for and downloads one finalized snapshot", () => {
+test("Release App defaults to English and passes the shared inputs to every platform", () => {
   const preparation = app.jobs.localization;
   const action = preparation.steps.find((step: any) => step.id === "localization");
   expect(action.uses).toBe("./.release-workflow/.github/actions/prepare-desktop-localization");
-  expect(action.with["gt-api-key"]).toBe("${{ secrets.GT_API_KEY }}");
+  expect(action.with["localization-mode"]).toBe("off");
+  expect(action.with["gt-api-key"]).toBeUndefined();
+  expect(action.with["gt-project-id"]).toBeUndefined();
   for (const [name, job] of Object.entries(app.jobs) as [string, any][]) {
     if (name !== "publish-tauri" && !name.startsWith("release-enterprise-")) continue;
     expect(job.needs).toContain("localization");
-    expect(job.env.SCREENPIPE_I18N_MODE).toBe("cached");
+    expect(job.env.SCREENPIPE_I18N_MODE).toBe("${{ needs.localization.outputs.mode || 'off' }}");
+    expect(job.env.SCREENPIPE_I18N_SNAPSHOT).toContain("needs.localization.outputs.mode == 'cached'");
+    const config = job.steps.find((step: any) => /^Use (production|enterprise) config/.test(step.name));
+    expect(config.run).toContain('s/"bun run build:production"/"bun run build"/');
     expect(job.env.SCREENPIPE_I18N_SNAPSHOT).toContain(".release-localization/snapshot.json");
     const download = job.steps.find((step: any) => step.name === "Download shared desktop release inputs");
     expect(download.with.name).toContain("desktop-localization-");
@@ -242,9 +247,41 @@ test("every platform waits for and downloads one finalized snapshot", () => {
     expect(JSON.stringify(job)).not.toContain("secrets.GT_API_KEY");
   }
   const prepare = readYaml(".github/actions/prepare-desktop-localization/action.yml");
-  const finalize = prepare.runs.steps.find((step: any) => step.name === "Finalize and validate translations");
-  expect(finalize.env.SCREENPIPE_I18N_MODE).toContain("'cached' || 'generate'");
+  const finalize = prepare.runs.steps.find((step: any) => step.name === "Prepare release snapshot");
+  expect(finalize.env.SCREENPIPE_I18N_MODE).toContain("steps.mode.outputs.value == 'off' && 'off'");
   expect(finalize["continue-on-error"]).toBeUndefined();
+});
+
+test.each([
+  { snapshotMode: undefined, packagingMode: "off" },
+  { snapshotMode: "off", packagingMode: "off" },
+  { snapshotMode: "generate", packagingMode: "cached" },
+])("release packaging mode for original snapshot $snapshotMode", ({ snapshotMode, packagingMode }) => {
+  const action = readYaml(".github/actions/prepare-desktop-localization/action.yml");
+  const step = action.runs.steps.find((step: any) => step.id === "mode");
+  const fixture = mkdtempSync(join(tmpdir(), "screenpipe-release-locale-"));
+  try {
+    if (snapshotMode) {
+      mkdirSync(join(fixture, ".release-localization"));
+      writeFileSync(join(fixture, ".release-localization/snapshot.json"), JSON.stringify({ mode: snapshotMode }));
+    }
+    const output = join(fixture, "output");
+    const result = Bun.spawnSync(["bash", "-c", step.run], {
+      cwd: fixture,
+      env: {
+        ...process.env,
+        PATH: `${dirname(process.execPath)}:${process.env.PATH}`,
+        LOCALIZATION_MODE: "off",
+        SOURCE_RUN_ID: snapshotMode ? "123" : "",
+        GITHUB_OUTPUT: output,
+      },
+    });
+    expect(result.stderr.toString()).toBe("");
+    expect(result.success).toBe(true);
+    expect(readFileSync(output, "utf8").trim()).toBe(`value=${packagingMode}`);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
 });
 
 test("Linux package identity patch requires one marker in a linked ELF", () => {
@@ -342,7 +379,7 @@ test("every desktop target packages the shared export from its pinned release in
   }
 });
 
-test.each(["build", "reuse", "historical", "incomplete"])("shared frontend preparation: %s", (scenario) => {
+test.each(["build", "reuse", "historical", "historical-localized", "incomplete"])("shared frontend preparation: %s", (scenario) => {
   const action = readYaml(".github/actions/prepare-desktop-localization/action.yml");
   const step = action.runs.steps.find((step: any) => step.id === "frontend");
   const root = mkdtempSync(join(tmpdir(), "screenpipe-release-frontend-"));
@@ -355,6 +392,10 @@ test.each(["build", "reuse", "historical", "incomplete"])("shared frontend prepa
     mkdirSync(tools);
     writeFileSync(join(appDir, "scripts/build-frontend.js"),
       scenario === "historical" ? "" : "SCREENPIPE_PREBUILT_FRONTEND");
+    if (scenario === "historical-localized") {
+      writeFileSync(join(appDir, "scripts/build-frontend.js"),
+        "SCREENPIPE_PREBUILT_FRONTEND; shared release frontend requires localization");
+    }
     const output = join(root, "output");
     const shim = join(tools, "bun");
     writeFileSync(shim, [
@@ -371,10 +412,10 @@ test.each(["build", "reuse", "historical", "incomplete"])("shared frontend prepa
     if (scenario === "reuse") writeFileSync(join(artifact, "frontend/index.html"), "consumer frontend");
     const result = Bun.spawnSync(["bash", "-c", step.run], {
       cwd: appDir,
-      env: { ...process.env, PATH: `${tools}:${process.env.PATH}`, GITHUB_OUTPUT: output },
+      env: { ...process.env, PATH: `${tools}:${process.env.PATH}`, GITHUB_OUTPUT: output, SCREENPIPE_I18N_MODE: "off" },
     });
     expect(result.success).toBe(scenario !== "incomplete");
-    if (scenario === "historical" || scenario === "incomplete") {
+    if (scenario === "historical" || scenario === "historical-localized" || scenario === "incomplete") {
       expect(existsSync(output)).toBe(false);
     } else {
       expect(readFileSync(output, "utf8").trim()).toBe("enabled=true");

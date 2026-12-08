@@ -97,9 +97,9 @@ test('localized packaging rejects a missing or English-only snapshot, including 
 	}
 })
 
-test('shared release exports require both an index and the finalized localization revision', async () => {
+test.each(['cached', 'off'])('shared release exports require an index and the finalized snapshot in %s mode', async (mode) => {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), 'screenpipe-prebuilt-frontend-'))
-	const snapshot = { mode: 'cached', revision: 'release-snapshot' }
+	const snapshot = { mode, revision: `release-snapshot-${mode}` }
 	try {
 		await expect(verifyPrebuiltFrontend(root, snapshot)).rejects.toThrow('missing index.html')
 		await fs.writeFile(path.join(root, 'index.html'), '<!doctype html>')
@@ -108,7 +108,7 @@ test('shared release exports require both an index and the finalized localizatio
 		await fs.mkdir(directory, { recursive: true })
 		await fs.writeFile(path.join(directory, 'provider.js'), snapshot.revision)
 		await verifyPrebuiltFrontend(root, snapshot)
-		await expect(verifyPrebuiltFrontend(root, { mode: 'off' })).rejects.toThrow('requires localization')
+		await expect(verifyPrebuiltFrontend(root, { ...snapshot, revision: 'other-snapshot' })).rejects.toThrow('missing from the exported JavaScript')
 	} finally {
 		await fs.rm(root, { recursive: true, force: true })
 	}

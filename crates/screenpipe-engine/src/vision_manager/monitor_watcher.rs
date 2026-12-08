@@ -1246,10 +1246,10 @@ pub async fn start_monitor_watcher(
                 );
             }
 
-            // Wait for the next display reconfiguration event. On macOS the
-            // CG display callback (registered in `sleep_monitor`) fires
-            // instantly on connect/disconnect/resolution changes, so polling
-            // SCK every 5s just adds steady load without adding responsiveness.
+            // Wake for DRM independently of display changes so we can release
+            // ScreenCaptureKit and begin polling for the return to normal focus.
+            // The macOS CG display callback responds to display changes without
+            // polling ScreenCaptureKit every 5s.
             // Backstop:
             //   - 60s when the callback is active (event-driven, rare wake)
             //   -  5s when the callback failed to register (fall back to the
@@ -1266,6 +1266,7 @@ pub async fn start_monitor_watcher(
                 let notify = crate::sleep_monitor::display_reconfig_notify();
                 tokio::select! {
                     _ = notify.notified() => {}
+                    _ = drm_detector::drm_pause_requested() => {}
                     _ = tokio::time::sleep(backstop) => {}
                 }
             }

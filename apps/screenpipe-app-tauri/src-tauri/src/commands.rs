@@ -70,7 +70,8 @@ mod tests {
         persist_recovered_enterprise_device_config, read_enterprise_config_from_path,
         notification_belongs_to_overlay, recovery_anchor_license_key, save_enterprise_team_config,
         scan_chat_entries_by_mtime, shortcut_overlay_hidden_by_choice,
-        should_resume_snoozed_overlay, EnterpriseFileConfig, RecoveredEnterpriseDeviceConfig,
+        should_resume_snoozed_overlay, suppress_shortcut_overlay_for_policy, EnterpriseFileConfig,
+        RecoveredEnterpriseDeviceConfig,
     };
 
     #[test]
@@ -161,6 +162,13 @@ mod tests {
         assert!(shortcut_overlay_hidden_by_choice(true, Some(101), 100));
         assert!(!shortcut_overlay_hidden_by_choice(true, Some(100), 100));
         assert!(!shortcut_overlay_hidden_by_choice(true, None, 100));
+    }
+
+    #[test]
+    fn shortcut_overlay_respects_app_visibility_policy() {
+        assert!(suppress_shortcut_overlay_for_policy(true, false));
+        assert!(!suppress_shortcut_overlay_for_policy(false, false));
+        assert!(!suppress_shortcut_overlay_for_policy(true, true));
     }
 
     #[test]
@@ -3788,6 +3796,17 @@ pub async fn show_shortcut_reminder(
     show_shortcut_reminder_impl(app_handle, true, true).await
 }
 
+fn suppress_shortcut_overlay_for_policy(app_ui_hidden: bool, simplified_ui: bool) -> bool {
+    app_ui_hidden && !simplified_ui
+}
+
+pub(crate) fn shortcut_overlay_suppressed_by_policy() -> bool {
+    suppress_shortcut_overlay_for_policy(
+        crate::enterprise_policy::is_app_ui_hidden(),
+        crate::enterprise_policy::is_simplified_ui(),
+    )
+}
+
 /// Shared body of `show_shortcut_reminder`.
 ///
 /// The recording-health incident path (overlay_health.rs) calls this with both
@@ -3805,6 +3824,10 @@ pub(crate) async fn show_shortcut_reminder_impl(
     // handshake; the webview fallback shows immediately on every platform.
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = wait_for_server;
+
+    if shortcut_overlay_suppressed_by_policy() {
+        return Ok(());
+    }
 
     let label = "shortcut-reminder";
 
@@ -3903,6 +3926,10 @@ pub(crate) async fn show_shortcut_reminder_impl(
                 }
             }
             let native_payload = serde_json::Value::Object(map).to_string();
+            // A managed policy can arrive while the native overlay waits for the engine.
+            if shortcut_overlay_suppressed_by_policy() {
+                return Ok(());
+            }
             if native_shortcut_reminder::show(Some(&native_payload)) {
                 native_actions::track_native_overlay_event(
                     &app_handle,

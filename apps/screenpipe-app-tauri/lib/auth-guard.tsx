@@ -13,11 +13,11 @@ import posthog from "posthog-js";
 import { commands } from "@/lib/utils/tauri";
 import { PROD_WEB_BASE, screenpipeWebBase, screenpipeWebUrl } from "@/lib/web-url";
 
-const CHECK_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
+const CHECK_INTERVAL_MS = 60 * 60 * 1000; // 60 minutes
 const TOAST_COOLDOWN_MS = 5 * 60 * 1000;
 // Debounce window-focus re-verification so rapidly alt-tabbing doesn't spam
 // /api/user. Short enough that returning from a browser checkout feels instant.
-const FOCUS_REVERIFY_COOLDOWN_MS = 30 * 1000;
+const FOCUS_REVERIFY_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 
 let lastToastTime = 0;
 

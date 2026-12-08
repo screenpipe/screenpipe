@@ -77,7 +77,8 @@ use crate::RedactError;
 use crate::SpanLabel;
 
 const RFDETR_NAME: &str = "rfdetr";
-pub(crate) const RFDETR_VERSION: u32 = 114; // matches rfdetr_v114b.onnx (W16A32 dl36, 768px, V5 layer-decoupled spatial/head bridge)
+pub(crate) const RFDETR_VERSION: u32 = 130; // matches rfdetr_v130a.onnx (W16A32 dl36, 768px, V5 surgical class-11 secret bridge)
+pub(crate) const CROP_VERIFIER_VERSION: u32 = 6; // matches pii_crop_verifier_v6.onnx (2.37 MiB gz, zero-OCR native 1:1 Strip-Transformer)
 
 #[cfg(feature = "onnx-cpu")]
 const NUM_CLASSES: usize = 12;
@@ -167,6 +168,11 @@ pub struct RfdetrConfig {
     /// `ax_nodes` are passed via [`ImageRedactor::detect_with_a11y`], fuses
     /// zero-text OS accessibility structure with vision proposals (~1.4 ms CPU).
     pub role_model_path: Option<PathBuf>,
+    /// Optional path to `pii_crop_verifier_v6.onnx` (`2.37 MiB` gz). When
+    /// present, verifies Stage-1 `Secret` proposals and promotes visually
+    /// verified `Id`/`Url`/`Repo`/`Handle` secrets from raw native `1:1`
+    /// `32×640` pixel strips (zero runtime OCR).
+    pub crop_verifier_model_path: Option<PathBuf>,
 }
 
 impl Default for RfdetrConfig {
@@ -187,19 +193,26 @@ impl Default for RfdetrConfig {
                 Some(v) => Some(PathBuf::from(v)),
                 None => Some(Self::default_role_model_path()),
             },
+            crop_verifier_model_path: match std::env::var_os(
+                "SCREENPIPE_PII_CROP_VERIFIER_MODEL_PATH",
+            ) {
+                Some(v) if v.is_empty() => None,
+                Some(v) => Some(PathBuf::from(v)),
+                None => Some(Self::default_crop_verifier_model_path()),
+            },
         }
     }
 }
 
 impl RfdetrConfig {
-    /// `~/.screenpipe/models/rfdetr_v114b.onnx`. Created lazily by
+    /// `~/.screenpipe/models/rfdetr_v130a.onnx`. Created lazily by
     /// [`Self::ensure_model_present`] on first run.
     pub fn default_model_path() -> PathBuf {
         dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".screenpipe")
             .join("models")
-            .join("rfdetr_v114b.onnx")
+            .join("rfdetr_v130a.onnx")
     }
 
     /// `~/.screenpipe/models/pii_role_fusion_v4.onnx` — canonical local cache
@@ -212,25 +225,43 @@ impl RfdetrConfig {
             .join("pii_role_fusion_v4.onnx")
     }
 
-    /// Immutable public download URL for the canonical `rfdetr_v114b.onnx`
+    /// `~/.screenpipe/models/pii_crop_verifier_v6.onnx` — canonical local cache
+    /// location for the optional Stage-2 zero-OCR native `1:1` secret verifier (`2.37 MiB` gz).
+    pub fn default_crop_verifier_model_path() -> PathBuf {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".screenpipe")
+            .join("models")
+            .join("pii_crop_verifier_v6.onnx")
+    }
+
+    /// Immutable public download URL for the canonical `rfdetr_v130a.onnx`
     /// (`35.16 MiB` HTTP gzip), pinned to an exact `models-static` commit so a
     /// model bump goes through a deliberate code change (URL + expected SHA-256
     /// + [`RFDETR_VERSION`] all bumped together).
     pub const HF_DOWNLOAD_URL: &'static str =
-        "https://raw.githubusercontent.com/screenpipe/privacy-filter/de7eb5b344f370b26efdaf6c74471f7431072443/rfdetr_v114b.onnx";
+        "https://raw.githubusercontent.com/screenpipe/privacy-filter/4923da5e3e1cd38e28492818a7e7c0d560895a41/rfdetr_v130a.onnx";
 
-    /// Expected SHA-256 of the canonical `rfdetr_v114b.onnx`. Verified
+    /// Expected SHA-256 of the canonical `rfdetr_v130a.onnx`. Verified
     /// after every download before atomic rename into place.
     pub const EXPECTED_SHA256: &'static str =
-        "edc4a751e2f7dfce0d67f6caa6f0af4d88f1a108f6dcf7400bd0c54b0deb6c43";
+        "32cb076c10bd1371d058cbb88717ba5afc60abb1baf7a862281a3d28f2d80f80";
 
     /// Pinned public download URL + SHA-256 for `pii_role_fusion_v4.onnx`
-    /// (`1.68 MiB` HTTP gzip; combined `36.84 MiB < 40 MB`).
+    /// (`1.68 MiB` HTTP gzip).
     pub const ROLE_HF_DOWNLOAD_URL: Option<&'static str> = Some(
-        "https://raw.githubusercontent.com/screenpipe/privacy-filter/de7eb5b344f370b26efdaf6c74471f7431072443/pii_role_fusion_v4.onnx",
+        "https://raw.githubusercontent.com/screenpipe/privacy-filter/4923da5e3e1cd38e28492818a7e7c0d560895a41/pii_role_fusion_v4.onnx",
     );
     pub const ROLE_EXPECTED_SHA256: Option<&'static str> =
         Some("5dec3c65565b1229b40be401fb7246f962a8099694e0cefcf13f04555ca14789");
+
+    /// Pinned public download URL + SHA-256 for `pii_crop_verifier_v6.onnx`
+    /// (`2.37 MiB` HTTP gzip; combined vision stack `39.21 MiB < 40 MB`).
+    pub const CROP_VERIFIER_HF_DOWNLOAD_URL: Option<&'static str> = Some(
+        "https://raw.githubusercontent.com/screenpipe/privacy-filter/4923da5e3e1cd38e28492818a7e7c0d560895a41/pii_crop_verifier_v6.onnx",
+    );
+    pub const CROP_VERIFIER_EXPECTED_SHA256: Option<&'static str> =
+        Some("4811e6c9e0d13e66cf227addcc43a1ab29272ca8449e8c24d96b0a0cf9178529");
 
     /// Make sure the ONNX is present on disk. Idempotent — does
     /// nothing if [`Self::model_path`] already exists with the
@@ -263,6 +294,24 @@ impl RfdetrConfig {
                         target = %rp.display(),
                         error = %e,
                         "optional V4 role-fusion download failed; continuing with pure vision"
+                    );
+                }
+            }
+        }
+
+        if let (Some(cp), Some(crop_url), Some(crop_sha)) = (
+            self.crop_verifier_model_path.as_deref(),
+            Self::CROP_VERIFIER_HF_DOWNLOAD_URL,
+            Self::CROP_VERIFIER_EXPECTED_SHA256,
+        ) {
+            if cp == Self::default_crop_verifier_model_path() {
+                if let Err(e) =
+                    Self::ensure_file_present(cp, crop_url, crop_sha, "rfdetr-crop-verifier").await
+                {
+                    tracing::warn!(
+                        target = %cp.display(),
+                        error = %e,
+                        "optional Stage-2 crop-verifier download failed; continuing with Stage-1 vision"
                     );
                 }
             }
@@ -366,6 +415,26 @@ mod imp {
     use ort::session::{builder::GraphOptimizationLevel, Session};
     use ort::value::TensorRef;
 
+    /// Returns `true` when the caller opted out of CoreML via
+    /// `SCREENPIPE_RFDETR_DISABLE_COREML=1|true|yes`.
+    ///
+    /// Useful on memory-constrained 8 GB Macs (CPU peak memory footprint is
+    /// ~972 MB vs ~2.40 GB cached CoreML MLProgram) and for A/B diagnostics
+    /// without recompiling.
+    #[cfg(feature = "onnx-coreml")]
+    pub(super) fn parse_disable_coreml_flag(val: Option<&str>) -> bool {
+        matches!(
+            val.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+            Some("1" | "true" | "yes" | "on")
+        )
+    }
+
+    #[cfg(feature = "onnx-coreml")]
+    fn coreml_disabled_by_env() -> bool {
+        let val = std::env::var("SCREENPIPE_RFDETR_DISABLE_COREML").ok();
+        parse_disable_coreml_flag(val.as_deref())
+    }
+
     /// Wrap ORT Session::builder() in panic handling. ONNX Runtime can panic
     /// on initialization if the API fails (e.g. missing drivers, corrupted binary,
     /// ABI mismatch). This converts such panics into proper Err values.
@@ -398,11 +467,29 @@ mod imp {
                 // Offload to Apple Metal GPU (`ComputeUnits::CPUAndGPU`) instead of
                 // `ComputeUnits::All` (ANE). Exported FP16 / W16A32 ONNX ops underflow
                 // on the ANE compiler (measured on v38: detections collapsed 164 -> 13
-                // over 400 real frames). `MLProgram` + `ComputeUnits::CPUAndGPU`
-                // preserves full CPU parity at ~114-201 ms p50 vs ~926 ms CPU fallback.
+                // over 400 real frames).
+                //
+                // Verified 2026-12-04 on `rfdetr_v122a.onnx` (768x768 W16A32, 811 nodes,
+                // 5-window tiled 1080p via `rfdetr_ep_probe` on Apple Silicon):
+                //   - `MLProgram` + `CPUAndGPU` + static shapes + subgraphs (4 partitions,
+                //     799/811 nodes on CoreML): 183 ms/frame cached (125 ms with a11y),
+                //     10.2 s CPU time / 30 frames, 1,592 MB RSS / 2,402 MB peak footprint
+                //     (cold compile: 29.3 s, 1,855 MB RSS).
+                //   - CPU EP (`no arena, 2t`): 2,023 ms/frame (1,287 ms with a11y),
+                //     99.2 s CPU time / 30 frames, 986 MB RSS / 972 MB peak footprint.
+                // CoreML MLProgram is 11.0x faster and uses 9.7x less CPU than CPU EP,
+                // while `SCREENPIPE_RFDETR_DISABLE_COREML=1` preserves a low-RAM CPU
+                // fallback (~972 MB vs ~2.40 GB peak footprint) without recompiling.
                 #[cfg(feature = "onnx-coreml")]
                 #[allow(unused_mut)]
-                let mut builder = {
+                let mut builder = if coreml_disabled_by_env() {
+                    tracing::info!(
+                        "SCREENPIPE_RFDETR_DISABLE_COREML set — using CPU EP for rfdetr"
+                    );
+                    builder.with_execution_providers([ort::ep::CPU::default()
+                        .with_arena_allocator(false)
+                        .build()])?
+                } else {
                     let mut coreml = ort::ep::CoreML::default()
                         .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
                         .with_compute_units(ort::ep::coreml::ComputeUnits::CPUAndGPU)
@@ -453,11 +540,45 @@ mod imp {
         }
     }
 
+    /// CPU-only ORT session helper for small dynamic-batch auxiliary heads
+    /// (`pii_crop_verifier_v6.onnx`, `2.37 MiB` gz) so they avoid CoreML
+    /// static-shape recompilation and add `<30 MB` RSS.
+    fn create_cpu_session_safe(model_path: &std::path::Path) -> Result<Session, RedactError> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || -> Result<Session, ort::Error> {
+                Session::builder()?
+                    .with_optimization_level(GraphOptimizationLevel::Level3)?
+                    .with_intra_op_spinning(false)?
+                    .with_intra_threads(2)?
+                    .with_execution_providers([ort::ep::CPU::default()
+                        .with_arena_allocator(false)
+                        .build()])?
+                    .commit_from_file(model_path)
+            },
+        )) {
+            Ok(Ok(session)) => Ok(session),
+            Ok(Err(e)) => Err(RedactError::Runtime(format!(
+                "ort cpu session creation: {e}"
+            ))),
+            Err(payload) => {
+                let msg = payload
+                    .downcast_ref::<&'static str>()
+                    .map(|s| (*s).to_string())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic".to_string());
+                Err(RedactError::Runtime(format!(
+                    "ort cpu session init panicked: {msg}"
+                )))
+            }
+        }
+    }
+
     pub struct RfdetrRedactor {
         cfg: RfdetrConfig,
         // Mutex because ort::Session::run takes &mut self.
         session: Mutex<Session>,
         role_session: Option<Mutex<Session>>,
+        crop_verifier_session: Option<Mutex<Session>>,
         input_size: u32,
     }
 
@@ -510,6 +631,34 @@ mod imp {
                 None => None,
             };
 
+            let crop_verifier_session = match cfg.crop_verifier_model_path.as_deref() {
+                Some(cp) if cp.exists() => match create_cpu_session_safe(cp) {
+                    Ok(cs) => {
+                        tracing::info!(
+                            path = %cp.display(),
+                            "loaded Stage-2 zero-OCR native 1:1 crop verifier ONNX session"
+                        );
+                        Some(Mutex::new(cs))
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            path = %cp.display(),
+                            error = %e,
+                            "optional Stage-2 crop verifier failed to load; falling back to Stage-1 vision"
+                        );
+                        None
+                    }
+                },
+                Some(cp) => {
+                    tracing::debug!(
+                        path = %cp.display(),
+                        "optional Stage-2 crop verifier not found; continuing with Stage-1 vision"
+                    );
+                    None
+                }
+                None => None,
+            };
+
             let input_size = if cfg.input_size > 0 {
                 cfg.input_size
             } else {
@@ -520,6 +669,7 @@ mod imp {
                 cfg,
                 session: Mutex::new(session),
                 role_session,
+                crop_verifier_session,
                 input_size,
             })
         }
@@ -527,6 +677,11 @@ mod imp {
         /// Whether the optional V4 accessibility role-fusion session is active.
         pub fn has_role_fusion(&self) -> bool {
             self.role_session.is_some()
+        }
+
+        /// Whether the optional Stage-2 zero-OCR native `1:1` crop verifier is active.
+        pub fn has_crop_verifier(&self) -> bool {
+            self.crop_verifier_session.is_some()
         }
 
         fn infer(&self, image_path: &Path) -> Result<Vec<ImageRegion>, RedactError> {
@@ -571,21 +726,37 @@ mod imp {
                     }
                 }
                 let nms_props = crate::role_fusion::suppress_proposal_overlaps(raw_props, 0.55);
-                let fused = self.run_role_fusion(role_mutex, &nms_props, nodes, orig_w, orig_h)?;
+                let mut fused =
+                    self.run_role_fusion(role_mutex, &nms_props, nodes, orig_w, orig_h)?;
+                if let Some(cv_mutex) = self.crop_verifier_session.as_ref() {
+                    fused = self.run_crop_verifier(cv_mutex, &img, fused)?;
+                }
                 return Ok(suppress_overlaps(fused));
             }
 
             // Pure-vision path (or fallback when role ONNX is absent):
+            // When the Stage-2 crop verifier is loaded, mine Stage-1 proposals at the
+            // lower proposal floor (`0.12`) so Stage 2 can both veto clean lookalike FPs
+            // and promote misclassified `id`/`url`/`repo`/`handle` secrets before final
+            // `conf_threshold` filtering.
+            let stage1_floor = if self.crop_verifier_session.is_some() {
+                self.cfg
+                    .conf_threshold
+                    .min(crate::crop_verifier::STAGE1_PROPOSAL_FLOOR)
+            } else {
+                self.cfg.conf_threshold
+            };
             let mut regions = if !self.cfg.tiled_inference || !big {
-                let regions = self.infer_window(&img, 0, 0, orig_w, orig_h)?;
+                let regions =
+                    self.infer_window_at_floor(&img, 0, 0, orig_w, orig_h, stage1_floor)?;
                 self.extend_wrapped_secrets(&img, regions)
             } else if let Some(nodes) = non_empty_ax {
-                let hint_floor = self.cfg.conf_threshold.min(0.04);
+                let hint_floor = stage1_floor.min(0.04);
                 let whole_props =
                     self.infer_window_proposals(&img, 0, 0, orig_w, orig_h, hint_floor)?;
                 let whole_regions: Vec<ImageRegion> = whole_props
                     .iter()
-                    .filter(|p| p.score >= self.cfg.conf_threshold)
+                    .filter(|p| p.score >= stage1_floor)
                     .map(|p| ImageRegion {
                         bbox: p.bbox,
                         label: p.label,
@@ -596,7 +767,7 @@ mod imp {
                 for (x, y, w, h) in
                     select_a11y_tile_windows(orig_w, orig_h, self.input_size, nodes, &whole_props)
                 {
-                    all.extend(self.infer_window(&img, x, y, w, h)?);
+                    all.extend(self.infer_window_at_floor(&img, x, y, w, h, stage1_floor)?);
                 }
                 suppress_overlaps(all)
             } else {
@@ -604,7 +775,7 @@ mod imp {
                 // whole-frame pass, they do not replace it.
                 let mut all: Vec<ImageRegion> = Vec::new();
                 for (i, (x, y, w, h)) in inference_windows(orig_w, orig_h).into_iter().enumerate() {
-                    let regions = self.infer_window(&img, x, y, w, h)?;
+                    let regions = self.infer_window_at_floor(&img, x, y, w, h, stage1_floor)?;
                     if i == 0 {
                         // Guard C: only whole-frame secret detections are eligible
                         // for continuation extension.
@@ -616,6 +787,10 @@ mod imp {
                 suppress_overlaps(all)
             };
 
+            if let Some(cv_mutex) = self.crop_verifier_session.as_ref() {
+                regions = suppress_overlaps(self.run_crop_verifier(cv_mutex, &img, regions)?);
+            }
+
             if let Some(nodes) = non_empty_ax {
                 crate::a11y_context::merge_image_regions(
                     &mut regions,
@@ -623,6 +798,77 @@ mod imp {
                 );
             }
             Ok(regions)
+        }
+
+        fn run_crop_verifier(
+            &self,
+            cv_mutex: &Mutex<Session>,
+            img: &image::RgbImage,
+            regions: Vec<ImageRegion>,
+        ) -> Result<Vec<ImageRegion>, RedactError> {
+            use crate::crop_verifier::{
+                apply_verified_logits, extract_native1x_4ch, is_verifiable_region, CROP_H, CROP_W,
+                DEFAULT_BIAS_SHIFT, MAX_CROPS_PER_FRAME, STAGE1_PROPOSAL_FLOOR,
+            };
+
+            let eligible: Vec<usize> = regions
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| is_verifiable_region(r, STAGE1_PROPOSAL_FLOOR))
+                .map(|(i, _)| i)
+                .take(MAX_CROPS_PER_FRAME)
+                .collect();
+
+            if eligible.is_empty() {
+                return Ok(regions
+                    .into_iter()
+                    .filter(|r| r.score >= self.cfg.conf_threshold)
+                    .collect());
+            }
+
+            let batch = eligible.len();
+            let stride = 4 * CROP_H * CROP_W;
+            let mut flat = Vec::with_capacity(batch * stride);
+            for &idx in &eligible {
+                flat.extend_from_slice(&extract_native1x_4ch(img, regions[idx].bbox));
+            }
+            let input = Array4::<f32>::from_shape_vec((batch, 4, CROP_H, CROP_W), flat)
+                .map_err(rt_err("crop_verifier input shape"))?;
+
+            let mut session = cv_mutex
+                .lock()
+                .map_err(|_| RedactError::Runtime("crop_verifier session mutex poisoned".into()))?;
+            let input_name = session.inputs()[0].name().to_string();
+            let outputs = session
+                .run(
+                    ort::inputs![input_name => TensorRef::from_array_view(input.view())
+                        .map_err(rt_err("crop_verifier tensor view"))?],
+                )
+                .map_err(rt_err("crop_verifier ort run"))?;
+
+            let mut sec_logits: Option<Vec<f32>> = None;
+            for (name, value) in outputs.iter() {
+                if name == "sec_logit" || sec_logits.is_none() {
+                    let arr = value
+                        .try_extract_array::<f32>()
+                        .map_err(rt_err("extract crop_verifier sec_logit"))?;
+                    sec_logits = Some(arr.iter().copied().collect());
+                    if name == "sec_logit" {
+                        break;
+                    }
+                }
+            }
+            let sec_logits = sec_logits.ok_or_else(|| {
+                RedactError::Runtime("missing crop_verifier sec_logit output".into())
+            })?;
+
+            Ok(apply_verified_logits(
+                regions,
+                &eligible,
+                &sec_logits,
+                DEFAULT_BIAS_SHIFT,
+                self.cfg.conf_threshold,
+            ))
         }
 
         fn run_role_fusion(
@@ -731,17 +977,17 @@ mod imp {
         }
 
         /// Run the model over one window of `img` and return regions in
-        /// FULL-FRAME pixel coordinates. `ox`/`oy` is the window's origin.
-        fn infer_window(
+        /// FULL-FRAME pixel coordinates using an explicit score floor.
+        fn infer_window_at_floor(
             &self,
             img: &image::RgbImage,
             ox: u32,
             oy: u32,
             win_w: u32,
             win_h: u32,
+            min_floor: f32,
         ) -> Result<Vec<ImageRegion>, RedactError> {
-            let props =
-                self.infer_window_proposals(img, ox, oy, win_w, win_h, self.cfg.conf_threshold)?;
+            let props = self.infer_window_proposals(img, ox, oy, win_w, win_h, min_floor)?;
             Ok(props
                 .into_iter()
                 .map(|p| ImageRegion {
@@ -1212,6 +1458,7 @@ mod tests {
             tiled_inference: true,
             extend_wrapped_secrets: true,
             role_model_path: None,
+            crop_verifier_model_path: None,
         };
         let res = RfdetrRedactor::load(cfg);
         assert!(matches!(res, Err(RedactError::Unavailable(_))));
@@ -1337,22 +1584,29 @@ mod tests {
 
     #[test]
     fn shipped_model_constants_are_coherent() {
-        assert_eq!(RFDETR_VERSION, 114, "model bump must move the version");
+        assert_eq!(RFDETR_VERSION, 130, "model bump must move the version");
         assert!(
-            RfdetrConfig::default_model_path().ends_with(Path::new("rfdetr_v114b.onnx")),
+            RfdetrConfig::default_model_path().ends_with(Path::new("rfdetr_v130a.onnx")),
             "default filename must track RFDETR_VERSION"
         );
         assert!(
-            RfdetrConfig::HF_DOWNLOAD_URL.ends_with("/rfdetr_v114b.onnx"),
+            RfdetrConfig::HF_DOWNLOAD_URL.ends_with("/rfdetr_v130a.onnx"),
             "download URL must track RFDETR_VERSION"
         );
         assert_eq!(
             RfdetrConfig::EXPECTED_SHA256,
-            "edc4a751e2f7dfce0d67f6caa6f0af4d88f1a108f6dcf7400bd0c54b0deb6c43"
+            "32cb076c10bd1371d058cbb88717ba5afc60abb1baf7a862281a3d28f2d80f80"
         );
         assert_eq!(
             RfdetrConfig::ROLE_EXPECTED_SHA256,
             Some("5dec3c65565b1229b40be401fb7246f962a8099694e0cefcf13f04555ca14789")
+        );
+        assert_eq!(CROP_VERIFIER_VERSION, 6);
+        assert!(RfdetrConfig::default_crop_verifier_model_path()
+            .ends_with(Path::new("pii_crop_verifier_v6.onnx")));
+        assert_eq!(
+            RfdetrConfig::CROP_VERIFIER_EXPECTED_SHA256,
+            Some("4811e6c9e0d13e66cf227addcc43a1ab29272ca8449e8c24d96b0a0cf9178529")
         );
     }
 
@@ -1361,7 +1615,7 @@ mod tests {
         let p = RfdetrConfig::default_model_path();
         let expected_suffix = Path::new(".screenpipe")
             .join("models")
-            .join("rfdetr_v114b.onnx");
+            .join("rfdetr_v130a.onnx");
         assert!(
             p.ends_with(&expected_suffix),
             "default path {} should end with {}",
@@ -1409,6 +1663,7 @@ mod tests {
                 tiled_inference: true,
                 extend_wrapped_secrets: true,
                 role_model_path: None,
+                crop_verifier_model_path: None,
             };
             // This must return Err, not panic.
             let res = RfdetrRedactor::load(cfg);
@@ -1430,7 +1685,7 @@ mod tests {
         // (Real download path is exercised by integration tests off
         // the unit-test harness.)
         let d = tempdir().unwrap();
-        let p = d.path().join("models").join("rfdetr_v114b.onnx");
+        let p = d.path().join("models").join("rfdetr_v130a.onnx");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, b"not the real model").unwrap();
         let cfg = RfdetrConfig {
@@ -1440,6 +1695,7 @@ mod tests {
             tiled_inference: true,
             extend_wrapped_secrets: true,
             role_model_path: None,
+            crop_verifier_model_path: None,
         };
         // Wrong-checksum file → ensure_model_present tries to
         // download. Network may or may not be available in CI, so
@@ -1451,6 +1707,30 @@ mod tests {
             assert!(
                 msg.contains("rfdetr") || msg.contains("checksum") || msg.contains("GET"),
                 "unexpected error variant: {msg}"
+            );
+        }
+    }
+
+    #[cfg(feature = "onnx-coreml")]
+    #[test]
+    fn disable_coreml_env_flag_parses_truthy_and_falsy_values() {
+        for truthy in ["1", "true", "TRUE", "yes", "on", " 1 "] {
+            assert!(
+                imp::parse_disable_coreml_flag(Some(truthy)),
+                "expected truthy for {truthy:?}"
+            );
+        }
+        for falsy in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("no"),
+            Some("off"),
+        ] {
+            assert!(
+                !imp::parse_disable_coreml_flag(falsy),
+                "expected falsy for {falsy:?}"
             );
         }
     }

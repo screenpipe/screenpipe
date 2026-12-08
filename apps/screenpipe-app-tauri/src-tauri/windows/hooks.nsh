@@ -775,12 +775,19 @@
   InitPluginsDir
 
   DetailPrint "Stopping screenpipe processes..."
-  nsExec::ExecToLog 'taskkill /F /T /IM screenpipe.exe'
+  ; Disable WOW64 FS redirection so taskkill resolves to the real 64-bit System32
+  ; and can inspect/terminate 64-bit process trees.
+  ; Resolve taskkill by absolute path, like the PowerShell calls below. A bare
+  ; name is searched in the installer's own directory before System32, so a
+  ; same-named binary dropped next to the installer would run in its place.
+  ${DisableX64FSRedirection}
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM screenpipe.exe'
   Pop $0
   DetailPrint "taskkill screenpipe.exe: $0"
-  nsExec::ExecToLog 'taskkill /F /T /IM screenpipe-app.exe'
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /T /IM screenpipe-app.exe'
   Pop $0
   DetailPrint "taskkill screenpipe-app.exe: $0"
+  ${EnableX64FSRedirection}
 
   ; Stop any remaining process running from this install directory, including
   ; the bundled Bun sidecar. Use CIM ExecutablePath instead of Get-Process.Path:

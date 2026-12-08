@@ -808,7 +808,6 @@ const TOOLS = [
         }
       }
       const visible = enriched
-        .filter((c) => c.id !== "owned-default")
         .map((c) => connectionPayload(c, c.id));
       return JSON.stringify({ connections: visible });
     },

@@ -73,8 +73,8 @@ use crate::{RedactError, RedactionOutput, Redactor};
 /// Same threshold the existing `screenpipe-engine::privacy_filter` uses.
 pub const MIN_FILTER_CHARS: usize = 8;
 
-pub const TINFOIL_REDACTOR_VERSION: u32 = 3;
-pub const TINFOIL_CONFIGURED_MODEL: &str = "v53_multilingual_sensitive_int8";
+pub const TINFOIL_REDACTOR_VERSION: u32 = 4;
+pub const TINFOIL_CONFIGURED_MODEL: &str = "v61_multilingual_sensitive_int8";
 const DEFAULT_ENCLAVE: &str = "pii.screenpipe.containers.tinfoil.dev";
 /// GitHub repo whose Sigstore-attested release measurement must match
 /// the running enclave (Step 2/3 of Tinfoil's verification).

@@ -1761,21 +1761,8 @@ async fn spawn_screenpipe_after_migration(
     // helper in `apps/screenpipe-app-tauri/lib/events/types.ts`).
     let app_for_pipe = app.clone();
     let app_for_chat_destination = app.clone();
-    let app_for_owned = app.clone();
     let app_for_port_conflict = app.clone();
 
-    // Owned-browser: create the connect-side instance and kick off the
-    // webview install in the background. The engine starts immediately;
-    // the handle attaches when the WebviewWindow is ready.
-    //
-    // `spawn_install_when_ready` survives tray-only mode by listening for
-    // `window-focused` events instead of giving up after a fixed budget.
-    let owned_browser = screenpipe_connect::connections::browser::OwnedBrowser::default_instance();
-    crate::owned_browser::spawn_install_when_ready(
-        app_for_owned,
-        recording_config.data_dir.clone(),
-        owned_browser.clone(),
-    );
     let pipe_agent_events = crate::agent_event_emitter::PipeAgentEventEmitter::new(app_for_pipe);
     let on_pipe_output: Option<screenpipe_core::pipes::OnPipeOutputLine> =
         Some(std::sync::Arc::new(
@@ -1844,7 +1831,6 @@ async fn spawn_screenpipe_after_migration(
                     &recording_config,
                     on_pipe_output,
                     chat_destination,
-                    Some(owned_browser),
                     cloud_token_arc.clone(),
                     history_access.clone(),
                     &app_for_capture,

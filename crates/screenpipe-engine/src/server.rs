@@ -224,14 +224,8 @@ pub struct AppState {
     pub manual_meeting: Arc<tokio::sync::RwLock<Option<i64>>>,
     /// Browser extension bridge — relays JS eval requests to the connected extension
     pub browser_bridge: Arc<crate::routes::browser::BrowserBridge>,
-    /// Registry of every browser the agent can drive — user's real browser via
-    /// the extension, the app-managed owned webview, future remote-CDP backends.
-    /// `GET /connections/browsers` lists what's here.
+    /// Registry of browsers available through `GET /connections/browsers`.
     pub browser_registry: Arc<screenpipe_connect::connections::browser::BrowserRegistry>,
-    /// The owned-browser instance (Tauri-managed webview) registered into
-    /// `browser_registry`. Held separately so the desktop shell can attach a
-    /// transport handle after the engine has started.
-    pub owned_browser: Arc<screenpipe_connect::connections::browser::OwnedBrowser>,
     /// When true, non-localhost requests require Authorization: Bearer <api_key>
     pub api_auth: bool,
     /// The API key to validate against (from SCREENPIPE_API_KEY or auth.json)
@@ -287,11 +281,6 @@ pub struct SCServer {
     pub mcp_session_access: Option<screenpipe_core::pipes::mcp_access::McpSessionAccessRegistry>,
     /// Shared manual meeting lock — pass in from binary so persister and server share the same state.
     pub manual_meeting: Option<Arc<tokio::sync::RwLock<Option<i64>>>>,
-    /// Owned browser instance — set by the desktop shell so it can attach an
-    /// OwnedWebviewHandle once the Tauri WebviewWindow is created. If unset,
-    /// the engine creates a default unattached instance and owned-browser
-    /// requests return 503 until a handle is wired up.
-    pub owned_browser: Option<Arc<screenpipe_connect::connections::browser::OwnedBrowser>>,
     /// Require auth for remote API access
     pub api_auth: bool,
     /// API key for remote auth validation
@@ -365,7 +354,8 @@ fn is_api_auth_exempt_path(path: &str) -> bool {
         || path == "/connections/browser/pair/start"
         || path == "/connections/browser/pair/status"
         || path == "/notify"
-        || path.starts_with("/pipes/store")
+        || path == "/pipes/store"
+        || path.starts_with("/pipes/store/")
 }
 
 fn is_api_auth_token_authorized(
@@ -415,7 +405,6 @@ impl SCServer {
             pipe_permissions: Arc::new(DashMap::new()),
             mcp_session_access: None,
             manual_meeting: None,
-            owned_browser: None,
             api_auth: false,
             api_auth_key: None,
             cloud_token: Arc::new(ArcSwap::new(Arc::new(None))),
@@ -920,13 +909,6 @@ impl SCServer {
                 .unwrap_or_else(|| Arc::new(tokio::sync::RwLock::new(None))),
             browser_bridge: crate::routes::browser::BrowserBridge::new(),
             browser_registry: screenpipe_connect::connections::browser::BrowserRegistry::new(),
-            // Reuse the desktop-shell-supplied owned browser if present so its
-            // already-attached OwnedWebviewHandle survives. Otherwise fall back
-            // to a default unattached instance — useful for CLI / tests /
-            // headless deployments.
-            owned_browser: self.owned_browser.clone().unwrap_or_else(
-                screenpipe_connect::connections::browser::OwnedBrowser::default_instance,
-            ),
             api_auth: self.api_auth,
             api_auth_key: self.api_auth_key.clone(),
             cloud_token: self.cloud_token.clone(),
@@ -935,19 +917,10 @@ impl SCServer {
             vision_manager: self.vision_manager.clone(),
         });
 
-        // Populate the registry so /connections/browsers shows both kinds
-        // immediately. The user-browser is wired to the existing bridge;
-        // the owned-browser is a stub until the desktop shell attaches its
-        // OwnedWebviewHandle.
-        {
-            use screenpipe_connect::connections::browser::UserBrowser;
-            let user = UserBrowser::default_instance(app_state.browser_bridge.clone());
-            app_state.browser_registry.register(user).await;
-            app_state
-                .browser_registry
-                .register(app_state.owned_browser.clone())
-                .await;
-        }
+        let user_browser = screenpipe_connect::connections::browser::UserBrowser::default_instance(
+            app_state.browser_bridge.clone(),
+        );
+        app_state.browser_registry.register(user_browser).await;
         spawn_artifact_search_backfill(self.db.clone());
 
         // Restrict CORS to localhost origins (Tauri webview + local development).
@@ -1352,6 +1325,11 @@ impl SCServer {
                 "/data-sync/search",
                 get(crate::routes::data_sync_proxy::search),
             )
+            .route(
+                "/business-team/mcp",
+                axum::routing::post(crate::routes::data_sync_proxy::business_team_mcp)
+                    .layer(axum::extract::DefaultBodyLimit::max(128 * 1024)),
+            )
             // Blocking connect broker for the harness MCP `screenpipe_connect_app`
             // tool: raise the in-chat connect card and wait for the user's answer.
             .route(
@@ -1696,34 +1674,8 @@ impl SCServer {
                             //    an active short-lived pipe token)
                             // 2. screenpipe_auth=<token> cookie (img src, WebSocket)
                             // 3. ?token=<token> query param (fallback)
-                            let header_token = req
-                                .headers()
-                                .get(axum::http::header::AUTHORIZATION)
-                                .and_then(|v| v.to_str().ok())
-                                .and_then(|v| v.strip_prefix("Bearer "))
-                                .map(|s| s.to_string());
-
-                            let cookie_token = req
-                                .headers()
-                                .get(axum::http::header::COOKIE)
-                                .and_then(|v| v.to_str().ok())
-                                .and_then(|cookies| {
-                                    cookies.split(';')
-                                        .map(|c| c.trim())
-                                        .find_map(|c| c.strip_prefix("screenpipe_auth="))
-                                        .map(|s| s.to_string())
-                                });
-
-                            let query_token = req
-                                .uri()
-                                .query()
-                                .and_then(|q| {
-                                    q.split('&')
-                                        .find_map(|pair| pair.strip_prefix("token="))
-                                        .map(|s| s.to_string())
-                                });
-
-                            let token = header_token.or(cookie_token).or(query_token);
+                            let token =
+                                crate::pipe_permissions_middleware::extract_api_token(&req);
                             let authorized = is_api_auth_token_authorized(
                                 auth_key.as_deref(),
                                 &pipe_permissions,
@@ -2047,7 +1999,14 @@ mod tests {
 
     #[test]
     fn pipe_stream_is_not_api_auth_exempt() {
-        assert!(!is_api_auth_exempt_path("/pipes/daily-summary/stream"));
+        for path in [
+            "/pipes/daily-summary/stream",
+            "/pipes/store-assistant",
+            "/pipes/store-assistant/run",
+            "/pipes/store_addon",
+        ] {
+            assert!(!is_api_auth_exempt_path(path));
+        }
     }
 
     #[test]

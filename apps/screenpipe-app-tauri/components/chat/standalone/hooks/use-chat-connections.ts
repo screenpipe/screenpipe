@@ -79,7 +79,7 @@ export function useChatConnections({
     const apiTiles = allConnectionItems
       .filter(
         (connection) =>
-          !hardcodedIds.has(connection.id) && connection.id !== "owned-default",
+          !hardcodedIds.has(connection.id),
       )
       .map((connection) => ({
         ...connection,

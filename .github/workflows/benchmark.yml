@@ -1,3 +1,6 @@
+# screenpipe — AI that knows everything you've seen, said, or heard
+# https://screenpipe.com
+
 name: Rust Benchmark
 
 on:
@@ -6,6 +9,11 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+# analyze_benchmarks pushes results and alerts with the GH_PAGES_TOKEN secret,
+# so GITHUB_TOKEN only ever needs read access here.
+permissions:
+  contents: read
 
 env:
   GIT_LFS_SKIP_SMUDGE: 1

@@ -43,3 +43,37 @@ it.each([
   fireEvent.click(screen.getByRole("button", { name: action }));
   expect(callback).toHaveBeenCalledOnce();
 });
+
+it.each(["screen-stalled", "audio-stalled"] as const)(
+  "restarts a stalled recorder in place and waits for health to clear the notice (%s)",
+  async (state) => {
+    let finishRestart = () => {};
+    const onRestartRecording = vi.fn(() => new Promise<void>((resolve) => {
+      finishRestart = resolve;
+    }));
+    const props = { ...callbacks, onRestartRecording };
+    const { rerender } = render(<MemoryStatusNotice state={state} {...props} />);
+    expect(screen.getByRole("button", { name: "Recording settings" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Restart recording" }));
+    expect(onRestartRecording).toHaveBeenCalledOnce();
+    expect(screen.getByRole("status")).toHaveTextContent("Restarting recording…");
+    expect(screen.queryByRole("button", { name: "Restart recording" })).toBeNull();
+
+    rerender(<MemoryStatusNotice state="connecting" {...props} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Restarting recording…");
+    await act(async () => finishRestart());
+    rerender(<MemoryStatusNotice state={state} {...props} />);
+    expect(screen.getByRole("button", { name: "Restart recording" })).toBeEnabled();
+    rerender(<MemoryStatusNotice state={undefined} {...props} />);
+    expect(screen.queryByRole("status")).toBeNull();
+  },
+);
+
+it("keeps retry and settings available when the restart request fails", async () => {
+  const onRestartRecording = vi.fn(async () => { throw new Error("restart failed"); });
+  render(<MemoryStatusNotice state="screen-stalled" {...callbacks} onRestartRecording={onRestartRecording} />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Restart recording" })));
+  expect(screen.getByRole("status")).toHaveTextContent("Could not restart recording.");
+  expect(screen.getByRole("button", { name: "Restart recording" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Recording settings" })).toBeEnabled();
+});

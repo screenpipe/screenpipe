@@ -29,7 +29,11 @@ import { DeeplinkHandler } from "@/components/deeplink-handler";
 import { registerAppVersionProperty } from "@/lib/analytics/app-version-property";
 import { BackgroundPipeAllowanceNotifier } from "@/components/background-pipe-allowance-notifier";
 import { usePathname } from "next/navigation";
-import { readCachedAnalyticsId, readCachedAnalyticsEnabled } from "@/lib/analytics-id";
+import {
+  readCachedAnalyticsId,
+  readCachedAnalyticsEnabled,
+  getPostHogDesktopConfig,
+} from "@/lib/analytics-id";
 import { resolveTelemetryDisabledByEnv } from "@/lib/telemetry-env";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "@/lib/query-client";
@@ -129,14 +133,14 @@ export const Providers = forwardRef<
       // already-identified Clerk web person ("Cannot merge two identified users"),
       // breaking website download -> desktop app_started attribution.
       const cachedAnalyticsId = readCachedAnalyticsId();
-      posthog.init("phc_z7FZXE8vmXtdTQ78LMy3j1BQWW4zP6PGDUP46rgcdnb", {
-        api_host: "https://us.i.posthog.com",
-        person_profiles: "identified_only",
-        capture_pageview: false,
-        ...(cachedAnalyticsId
-          ? { bootstrap: { distinctID: cachedAnalyticsId, isIdentifiedID: false } }
-          : {}),
-      });
+      // Screenpipe displays personal recorded screen and audio context
+      // (chat titles, window names, OCR text, transcribed conversations).
+      // Disable DOM autocapture and session recording so only explicitly
+      // instrumented product events are emitted to analytics.
+      posthog.init(
+        "phc_z7FZXE8vmXtdTQ78LMy3j1BQWW4zP6PGDUP46rgcdnb",
+        getPostHogDesktopConfig(cachedAnalyticsId),
+      );
       // Webview events carried no app version at all, so no webview funnel
       // could be split by the release that changed it. See the module comment.
       void registerAppVersionProperty(posthog, getVersion);

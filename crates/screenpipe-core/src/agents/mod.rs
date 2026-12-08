@@ -196,10 +196,8 @@ pub trait AgentExecutor: Send + Sync {
         _mcp_server_allowlist: Option<&[String]>,
         // Chat/session that owns this run (e.g. `pipe:<name>`). Exported to the
         // agent subprocess as `SCREENPIPE_SESSION_ID` so its local API calls are
-        // tagged, letting the owned-browser sidebar keep a background pipe's
-        // page out of an unrelated chat. The non-streaming fallback below
-        // doesn't set it; only the pi executor (which spawns the subprocess)
-        // acts on it.
+        // tagged with the originating session. The non-streaming fallback
+        // below does not spawn a subprocess and leaves it unset.
         _session_owner: Option<&str>,
         // Executor-specific preset data. The pipe runtime treats this as an
         // opaque value; adapters such as ACP deserialize their own config.
