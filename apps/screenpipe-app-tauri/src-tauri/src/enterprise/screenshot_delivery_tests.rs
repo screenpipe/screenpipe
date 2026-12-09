@@ -911,6 +911,29 @@ fn legacy_queue_prunes_retry_state_when_another_owner_acknowledges_work() {
     assert_eq!(reopened.retry_at.len(), 1);
 }
 
+#[test]
+fn paged_queue_advances_without_discarding_retries_outside_the_page() {
+    let mut state = State::default();
+    defer(&mut state, 7);
+    defer(&mut state, 9);
+    let pending = serde_json::from_value(serde_json::json!({
+        "page": { "frame_ids": [50, 9, 8], "next_after": [0, 8, 0] }
+    }))
+    .unwrap();
+
+    assert_eq!(
+        select(&mut state, pending, FRAME_BATCH_MAX_ALL),
+        vec![50, 8]
+    );
+    assert_eq!(state.page_after, [0, 8, 0]);
+    assert_eq!(
+        state.retry_at.keys().copied().collect::<Vec<_>>(),
+        vec![7, 9]
+    );
+    let reopened: State = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(reopened.page_after, state.page_after);
+}
+
 #[tokio::test]
 async fn first_ready_jpeg_uploads_before_a_later_local_read_finishes() {
     let _lock = crate::enterprise_policy::sync_streams_test_lock();
@@ -946,6 +969,7 @@ async fn first_ready_jpeg_uploads_before_a_later_local_read_finishes() {
     let (server, pending) = server(vec![3, 4]).await;
     let dir = tempfile::tempdir().unwrap();
     let cfg = cfg(&server, &dir);
+    let delivery_cfg = cfg.clone();
     let (publish, updates) = tokio::sync::watch::channel(cfg.clone());
     let (stop, shutdown) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(run(
@@ -958,15 +982,15 @@ async fn first_ready_jpeg_uploads_before_a_later_local_read_finishes() {
     ));
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if !pending.lock().unwrap().contains(&4) {
+            if load(&delivery_cfg, "").is_ok_and(|state| state.uploaded == 1) {
                 break;
             }
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("ready pixels must not wait for the next pending local read");
-    assert!(pending.lock().unwrap().contains(&3));
+    .expect("the ready image and its acknowledgement must not wait for the next local read");
+    assert_eq!(*pending.lock().unwrap(), BTreeSet::from([3]));
     stop.send(true).unwrap();
     worker.await.unwrap();
 }

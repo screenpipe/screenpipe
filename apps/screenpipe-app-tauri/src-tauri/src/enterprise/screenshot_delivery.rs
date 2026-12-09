@@ -5,10 +5,12 @@
 //! Independent draining of the server-owned screenshot queue. A scheduling
 //! turn never limits accepted work; only durable server acknowledgements count.
 use super::*;
+use futures::future::{maybe_done, BoxFuture, FutureExt, MaybeDone};
 use redb::{Database, ReadableDatabase, TableDefinition, TableError};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::pin::Pin;
 
 const LOG_NAME: &str = "enterprise-screenshot-delivery.log";
 const STATE_DB: &str = "enterprise-screenshot-delivery.redb";
@@ -54,6 +56,8 @@ struct State {
     source_confirmed: bool,
     phase: String,
     rounds: [Round; 3],
+    #[serde(default)]
+    page_after: [i64; 3],
     #[serde(default)]
     retry_at: BTreeMap<i64, i64>,
     uploaded: usize,
@@ -224,9 +228,25 @@ struct Pending {
     #[serde(default)]
     disabled: bool,
     queues: Option<Queues>,
+    page: Option<QueuePage>,
+}
+#[derive(Deserialize)]
+struct QueuePage {
+    frame_ids: Vec<i64>,
+    next_after: [i64; 3],
 }
 fn select(state: &mut State, pending: Pending, budget: usize) -> Vec<i64> {
     let now = chrono::Utc::now().timestamp_millis();
+    if let Some(page) = pending.page {
+        state.page_after = page.next_after;
+        state.retry_at.retain(|_, deadline| *deadline > now);
+        return page
+            .frame_ids
+            .into_iter()
+            .filter(|id| *id > 0 && !state.retry_at.contains_key(id))
+            .take(budget)
+            .collect();
+    }
     let Some(queues) = pending.queues else {
         // Older servers encode priority in the existing list order.
         let queued: BTreeSet<_> = pending.frame_ids.iter().copied().collect();
@@ -414,8 +434,19 @@ async fn turn_with_recovery<R: LicenseKeyRecovery + ?Sized>(
     state.phase = "listing".into();
     save(prepared, &state)?;
     let base = control_plane_base(&prepared.ingest_url).ok_or("invalid screenshot endpoint")?;
+    let page_size = frame_batch_max(crate::enterprise_policy::current_sync_streams().frame_images);
+    if page_size == 0 {
+        return Ok(Turn::default());
+    }
+    let [recovery, history, live] = state.page_after;
+    let after = format!("{recovery},{history},{live}");
     let response = http
         .get(format!("{base}/api/enterprise/frame-requests"))
+        .query(&[
+            ("page", "1"),
+            ("size", &page_size.to_string()),
+            ("after", &after),
+        ])
         .header("X-License-Key", &prepared.license_key)
         .header("X-Device-Id", &prepared.device_id)
         .header("X-Screenpipe-Frame-Queues", "lanes-v1")
@@ -438,15 +469,26 @@ async fn turn_with_recovery<R: LicenseKeyRecovery + ?Sized>(
         .await?;
         return Ok(Turn::default());
     }
-    let ids = select(
-        &mut state,
-        pending,
-        frame_batch_max(crate::enterprise_policy::current_sync_streams().frame_images),
-    );
+    let ids = select(&mut state, pending, page_size);
     let mut result = Turn::default();
     result.report.requested = ids.len();
     let mut entries = Vec::new();
     let mut bytes = 0;
+    type ReadResult = Option<Result<Option<Vec<u8>>, EnterpriseSyncError>>;
+    let queue_read = |id| -> BoxFuture<'_, ReadResult> {
+        async move {
+            if allowed(prepared)
+                && matches!(local.screenshot_capture_disabled(), Ok(false))
+                && identity(prepared, local).await.is_ok()
+            {
+                Some(local.fetch_frame_jpeg(id).await)
+            } else {
+                None
+            }
+        }
+        .boxed()
+    };
+    let mut prefetched: Option<MaybeDone<BoxFuture<'_, ReadResult>>> = None;
     for (index, id) in ids.iter().copied().enumerate() {
         if !allowed(prepared) {
             fail(
@@ -471,7 +513,19 @@ async fn turn_with_recovery<R: LicenseKeyRecovery + ?Sized>(
         if entries.is_empty() {
             save(prepared, &state)?;
         }
-        let entry = match local.fetch_frame_jpeg(id).await {
+        let ready = match prefetched.take() {
+            Some(mut read) => {
+                let mut read = Pin::new(&mut read);
+                read.as_mut().await;
+                read.take_output().flatten()
+            }
+            None => None,
+        };
+        let jpeg = match ready {
+            Some(jpeg) => jpeg,
+            None => local.fetch_frame_jpeg(id).await,
+        };
+        let entry = match jpeg {
             Ok(Some(bytes)) => {
                 match tokio::task::spawn_blocking(move || prepare_frame_jpeg(&bytes)).await {
                     Ok(Ok(jpeg)) => FrameUploadEntry::image(id, &jpeg),
@@ -544,7 +598,24 @@ async fn turn_with_recovery<R: LicenseKeyRecovery + ?Sized>(
                 {
                     return pause_capture(prepared, &mut state, result);
                 }
-                match upload_frame_batch(&upload_cfg, http, &batch).await {
+                let upload = upload_frame_batch(&upload_cfg, http, &batch);
+                // Overlap the outgoing request with one local read. The next
+                // iteration rechecks policy and source before using the JPEG.
+                let response = match (prefetched.is_none(), ids.get(index + 1).copied()) {
+                    (true, Some(next)) => {
+                        let mut read = maybe_done(queue_read(next));
+                        tokio::pin!(upload);
+                        let response = tokio::select! {
+                            biased;
+                            response = &mut upload => response,
+                            () = &mut read => upload.await,
+                        };
+                        prefetched = Some(read);
+                        response
+                    }
+                    _ => upload.await,
+                };
+                match response {
                     Ok(ack) => {
                         for entry in &batch {
                             if entry.image_b64.is_some() && ack.stored.contains(&entry.frame_id) {
