@@ -661,7 +661,8 @@ private func testOverlappingMeetingRows() {
     expect(notification.overlaps.count == 2, "both calendar rows should fit")
     expect(notification.overlaps[0].action == nil, "shared event is context only")
     expect(notification.overlaps[1].action?.meetingProvider == .zoom, "second invite retains its own join action")
-    expectClose(notification.size(scale: 1.5).height, 354, "each overlap reserves scaled panel space")
+    expectClose(notification.size(scale: 1.5).height, 201, "the closed stack shows only its edges")
+    expectClose(notification.size(scale: 1.5, stackExpanded: true).height, 354, "the open stack reserves scaled space")
 }
 
 @main

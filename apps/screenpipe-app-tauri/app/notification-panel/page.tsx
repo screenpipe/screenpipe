@@ -5,6 +5,7 @@
 "use client";
 
 import { useEffect, useState, useCallback, useRef } from "react";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { listen, emit } from "@tauri-apps/api/event";
 import { commands } from "@/lib/utils/tauri";
 import posthog from "posthog-js";
@@ -479,6 +480,10 @@ export default function NotificationPanelPage() {
       scale={payload.overlayScale ?? 1}
       onAction={handleAction} onDismiss={() => void hide("explicit")}
       onOptionsChange={setOptionsExpanded}
+      onStackResize={(width, height) => {
+        void getCurrentWindow().setSize(new LogicalSize(width, height)).catch(error =>
+          console.error("Could not resize meeting stack", error));
+      }}
       onMouseEnter={() => { hoveredRef.current = true; }}
       onMouseLeave={() => { hoveredRef.current = false; }} />;
   }

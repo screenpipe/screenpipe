@@ -248,11 +248,16 @@ struct OverlayNotification: Equatable {
     static let meetingCardWidth: CGFloat = 460
     static let meetingCardHeight: CGFloat = 124
     static let overlapRowHeight: CGFloat = 56
+    static let overlapPeek: CGFloat = 5
+    static let overlapAnimationDuration: Double = 0.22
 
-    func size(scale: CGFloat) -> NSSize {
-        NSSize(
+    var primaryCardHeight: CGFloat { isMeetingCard ? Self.meetingCardHeight : kBaseNotificationH }
+
+    func size(scale: CGFloat, stackExpanded: Bool = false) -> NSSize {
+        let stackHeight = CGFloat(overlaps.count) * (stackExpanded ? Self.overlapRowHeight : Self.overlapPeek)
+        return NSSize(
             width: (isMeetingCard ? Self.meetingCardWidth : kBaseNotificationW) * scale,
-            height: (isMeetingCard ? Self.meetingCardHeight + CGFloat(overlaps.count) * Self.overlapRowHeight : kBaseNotificationH) * scale
+            height: (primaryCardHeight + stackHeight) * scale
         )
     }
 
@@ -1738,8 +1743,14 @@ private struct OverlayNotificationView: View {
     @State private var hoveredMeetingAction: String?
     @State private var hoveringDismiss = false
     @State private var recordingOptionsOpen = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var stackExpanded = false
+    @State private var stackLaidOut = false
+    @State private var collapseTask: Task<Void, Never>?
     let notification: OverlayNotification
     let scale: CGFloat
+    let expandsDown: Bool
+    let onStackResize: (Bool) -> Void
     let onAction: (OverlayNotificationAction) -> Void
     let onDismiss: () -> Void
 
@@ -1754,12 +1765,82 @@ private struct OverlayNotificationView: View {
     }
 
     var body: some View {
-        VStack(spacing: s(6)) {
-            mainCard
-            ForEach(Array(notification.overlaps.enumerated()), id: \.offset) { _, row in
+        let size = notification.size(scale: scale, stackExpanded: stackLaidOut)
+        let align: Alignment = expandsDown ? .top : .bottom
+        ZStack(alignment: align) {
+            ForEach(Array(notification.overlaps.enumerated()), id: \.offset) { index, row in
+                let rowHeight = OverlayNotification.overlapRowHeight
+                let shift = stackExpanded
+                    ? notification.primaryCardHeight + 6 + CGFloat(index) * rowHeight
+                    : notification.primaryCardHeight - (rowHeight - 6) + CGFloat(index + 1) * OverlayNotification.overlapPeek
                 overlapRow(row)
+                    .scaleEffect(x: stackExpanded ? 1 : 1 - 0.045 * CGFloat(index + 1), y: 1)
+                    .offset(y: s(expandsDown ? shift : -shift))
+                    .zIndex(Double(notification.overlaps.count - index))
+                    .allowsHitTesting(stackExpanded)
+                    .accessibilityHidden(!stackExpanded)
+            }
+            mainCard.zIndex(3)
+        }
+        .frame(width: size.width, height: size.height, alignment: align)
+        .onDisappear { collapseTask?.cancel() }
+        .onExitCommand {
+            if recordingOptionsOpen {
+                recordingOptionsOpen = false
+            } else if stackExpanded {
+                toggleStack()
             }
         }
+    }
+
+    private func toggleStack() {
+        collapseTask?.cancel()
+        if !stackExpanded {
+            stackLaidOut = true
+            onStackResize(true)
+            withAnimation(reduceMotion ? nil : .timingCurve(0.2, 0.75, 0.25, 1, duration: OverlayNotification.overlapAnimationDuration)) {
+                stackExpanded = true
+            }
+        } else {
+            withAnimation(reduceMotion ? nil : .timingCurve(0.2, 0.75, 0.25, 1, duration: OverlayNotification.overlapAnimationDuration)) {
+                stackExpanded = false
+            }
+            if reduceMotion {
+                finishCollapse()
+            } else {
+                collapseTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: UInt64(OverlayNotification.overlapAnimationDuration * 1_000_000_000))
+                    guard !Task.isCancelled else { return }
+                    finishCollapse()
+                }
+            }
+        }
+    }
+
+    private func finishCollapse() {
+        stackLaidOut = false
+        onStackResize(false)
+    }
+
+    private var stackToggle: some View {
+        Button(action: toggleStack) {
+            HStack(spacing: s(5)) {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: s(10), weight: .semibold))
+                    .rotationEffect(.degrees(stackExpanded == expandsDown ? 180 : 0))
+                    .accessibilityHidden(true)
+                Text(stackExpanded ? uiText("Hide meetings") :
+                        notification.overlaps.count == 1 ? uiText("1 more meeting") : uiText("2 more meetings"))
+                    .font(Brand.swiftUIMonoFont(size: s(11)))
+                    .lineLimit(1)
+            }
+            .padding(.vertical, s(5))
+            .foregroundColor(.white.opacity(0.75))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(stackExpanded ? uiText("Expanded") : uiText("Collapsed"))
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var mainCard: some View {
@@ -1771,7 +1852,7 @@ private struct OverlayNotificationView: View {
             }
         }
         .frame(width: notification.size(scale: scale).width,
-               height: notification.size(scale: scale).height - s(CGFloat(notification.overlaps.count) * OverlayNotification.overlapRowHeight))
+               height: s(notification.primaryCardHeight))
         .background(Color.black)
         .overlay(alignment: .bottomTrailing) {
             if recordingOptionsOpen, notification.showsJoinOptions, let join = notification.joinAction {
@@ -1815,9 +1896,10 @@ private struct OverlayNotificationView: View {
                 .accessibilityLabel("\(action.label): \(row.title)")
             }
         }
+        .opacity(stackExpanded ? 1 : 0)
         .padding(.horizontal, s(12))
         .frame(width: s(OverlayNotification.meetingCardWidth), height: s(OverlayNotification.overlapRowHeight - 6))
-        .background(RoundedRectangle(cornerRadius: s(8)).fill(Color(white: 0.04)))
+        .background(RoundedRectangle(cornerRadius: s(8)).fill(Color(white: 0.09)))
         .overlay(RoundedRectangle(cornerRadius: s(8)).stroke(Color.white.opacity(0.27), lineWidth: 1))
     }
 
@@ -1847,7 +1929,9 @@ private struct OverlayNotificationView: View {
             }
             .padding(.trailing, recordingOptionsOpen ? s(recordingOptionsWidth + 8) : 0)
             HStack(spacing: s(8)) {
-                if notification.joinAction != nil, let status = joinChoiceStatus {
+                if !notification.overlaps.isEmpty {
+                    stackToggle
+                } else if notification.joinAction != nil, let status = joinChoiceStatus {
                     Text(status)
                         .font(Brand.swiftUIMonoFont(size: s(11)))
                         .foregroundColor(.white.opacity(0.66))
@@ -2240,6 +2324,7 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
     /// Notification currently shown from the pill. Held here rather than on
     /// `metrics` so showing one does not re-render the pill itself.
     private var activeNotification: OverlayNotification?
+    private var notificationStackExpandsDown = true
     private var notificationPresentation = 0
 
     override init() {
@@ -3641,6 +3726,7 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
             notificationDismissWorkItem?.cancel()
             notificationDismissWorkItem = nil
             activeNotification = parsed
+            notificationStackExpandsDown = metrics.disclosureDown
             notificationPresentation &+= 1
             ensureNotificationPanel()
             updateNotificationContent()
@@ -3732,9 +3818,17 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
               let notification = activeNotification else { return }
         // The same panel is reused for compact alerts and larger join cards.
         notificationPanel?.setContentSize(notification.size(scale: gOverlayScale))
+        let presentation = notificationPresentation
         let view = OverlayNotificationView(
             notification: notification,
             scale: gOverlayScale,
+            expandsDown: notificationStackExpandsDown,
+            onStackResize: { [weak self] expanded in
+                guard let self, self.notificationPresentation == presentation,
+                      self.activeNotification != nil else { return }
+                self.notificationPanel?.setContentSize(notification.size(scale: gOverlayScale, stackExpanded: expanded))
+                self.positionNotificationPanel()
+            },
             onAction: { [weak self] action in
                 self?.dismissOverlayNotification()
                 self?.sendAction("notification_action:\(action.payload)")
@@ -3785,7 +3879,7 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
             height: height,
             gap: margin,
             stacked: transcriptStackHeight(),
-            disclosureDown: metrics.disclosureDown,
+            disclosureDown: activeNotification?.overlaps.isEmpty == false ? notificationStackExpandsDown : metrics.disclosureDown,
             visible: visible,
             edgeInset: margin
         )

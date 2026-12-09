@@ -4366,7 +4366,7 @@ pub(crate) fn notification_belongs_to_overlay(notification_type: Option<&str>) -
 /// Join and open-note cards share the same logical bounds on every surface.
 const MEETING_CARD_WIDTH: f64 = 460.0;
 const MEETING_CARD_HEIGHT: f64 = 124.0;
-const MEETING_OVERLAP_ROW_HEIGHT: f64 = 56.0;
+const MEETING_OVERLAP_PEEK: f64 = 5.0;
 
 fn shortcut_overlay_scale(size: &str) -> f64 {
     match size {
@@ -4379,7 +4379,7 @@ fn shortcut_overlay_scale(size: &str) -> f64 {
 fn meeting_notification_card_size(scale: f64, overlap_count: usize) -> (f64, f64) {
     (
         MEETING_CARD_WIDTH * scale,
-        (MEETING_CARD_HEIGHT + MEETING_OVERLAP_ROW_HEIGHT * overlap_count as f64) * scale,
+        (MEETING_CARD_HEIGHT + MEETING_OVERLAP_PEEK * overlap_count as f64) * scale,
     )
 }
 
@@ -4474,6 +4474,10 @@ mod meeting_join_notification_tests {
         for (size, width, height) in expected {
             let scale = super::shortcut_overlay_scale(size);
             assert_eq!(super::meeting_join_notification_size(scale), (width, height));
+            assert_eq!(
+                super::meeting_notification_card_size(scale, 2),
+                (width, height + 10.0 * scale)
+            );
             let payload = super::meeting_join_notification_payload(
                 r#"{"id":"meeting","actions":[]}"#,
                 scale,
