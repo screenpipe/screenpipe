@@ -4,7 +4,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Check, ChevronDown, Video, X } from "lucide-react";
+import { Calendar, Check, ChevronDown, Video, X } from "lucide-react";
 import { useGT } from "gt-react";
 import type { NotificationAction } from "@/lib/notifications/actions";
 import {
@@ -18,6 +18,7 @@ import {
 
 const MEETING_JOIN_CARD_WIDTH = 460;
 const MEETING_JOIN_CARD_HEIGHT = 124;
+const OVERLAP_ROW_HEIGHT = 56;
 const RECORDING_OPTIONS_WIDTH = 276;
 
 interface Props {
@@ -51,6 +52,10 @@ export function MeetingJoinNotification(props: Props) {
   };
   const joinChoices = meetingJoinChoices(props.actions);
   const openNoteChoices = joinChoices ? null : meetingOpenNoteChoices(props.actions);
+  const rows = joinChoices?.join.overlappingMeetings;
+  const overlaps = Array.isArray(rows)
+    ? rows.filter(row => row && typeof row.title === "string" && typeof row.detail === "string").slice(0, 2)
+    : [];
   if (!joinChoices && !openNoteChoices) return null;
   const mode = normalizeMeetingJoinMode(props.meetingJoinMode);
   const prefersHD = mode === "always-hd" || (mode === "remember" && props.meetingJoinLastChoice === "hd");
@@ -92,7 +97,7 @@ export function MeetingJoinNotification(props: Props) {
     flex: index === 0 && actionChoices.length > 1 ? "1 1 0" : "0 1 auto",
   });
   return (
-    <div style={{ width: MEETING_JOIN_CARD_WIDTH, height: MEETING_JOIN_CARD_HEIGHT,
+    <div style={{ width: MEETING_JOIN_CARD_WIDTH, height: MEETING_JOIN_CARD_HEIGHT + overlaps.length * OVERLAP_ROW_HEIGHT,
       transform: `scale(${scale})`, transformOrigin: "top left" }}>
     <section aria-label={joinChoices ? ui("Meeting starting") : ui("Meeting detected")} aria-busy={pending}
       onMouseEnter={props.onMouseEnter} onMouseLeave={props.onMouseLeave}
@@ -195,6 +200,29 @@ export function MeetingJoinNotification(props: Props) {
         )}
       </div>
     </section>
+    {overlaps.map((row, index) => {
+      const action = row.action;
+      return (
+        <section key={index} aria-label={row.title} style={{
+          boxSizing: "border-box", height: OVERLAP_ROW_HEIGHT - 6, marginTop: 6,
+          display: "flex", alignItems: "center", gap: 10, padding: "0 12px",
+          border: "1px solid #464646", borderRadius: 8, background: "#0a0a0a",
+          color: "#f2f2f2", fontFamily: '"IBM Plex Mono", monospace',
+        }}>
+          <Calendar size={18} color="#bfbfbf" aria-hidden="true" style={{ flexShrink: 0 }} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div title={row.title} style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>{row.title}</div>
+            <div title={row.detail} style={{ fontSize: 11, color: "#b0b0b0", overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>{row.detail}</div>
+          </div>
+          {action && (action.type === "meeting_join" || action.type === "link") && action.url && (
+            <button type="button" disabled={pending} aria-label={`${action.label}: ${row.title}`}
+              className="meeting-join-action"
+              style={{ ...buttonStyle, height: 30, background: "#ebebeb", borderRadius: 5, flexShrink: 0 }}
+              onClick={() => void join(action)}>{action.label}</button>
+          )}
+        </section>
+      );
+    })}
     </div>
   );
 }

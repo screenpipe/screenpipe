@@ -224,6 +224,13 @@ struct OverlayNotification: Equatable {
     let isMeetingCard: Bool
     let meetingJoinMode: String?
     let meetingJoinLastChoice: String?
+    let overlaps: [Overlap]
+
+    struct Overlap: Equatable {
+        let title: String
+        let detail: String
+        let action: OverlayNotificationAction?
+    }
 
     var joinAction: OverlayNotificationAction? {
         actions.first { $0.isMeetingJoin }
@@ -240,11 +247,12 @@ struct OverlayNotification: Equatable {
 
     static let meetingCardWidth: CGFloat = 460
     static let meetingCardHeight: CGFloat = 124
+    static let overlapRowHeight: CGFloat = 56
 
     func size(scale: CGFloat) -> NSSize {
         NSSize(
             width: (isMeetingCard ? Self.meetingCardWidth : kBaseNotificationW) * scale,
-            height: (isMeetingCard ? Self.meetingCardHeight : kBaseNotificationH) * scale
+            height: (isMeetingCard ? Self.meetingCardHeight + CGFloat(overlaps.count) * Self.overlapRowHeight : kBaseNotificationH) * scale
         )
     }
 
@@ -288,6 +296,37 @@ struct OverlayNotification: Equatable {
         )
     }
 
+    private static func parseAction(_ action: [String: Any]) -> OverlayNotificationAction? {
+        guard let label = action["label"] as? String, !label.isEmpty else { return nil }
+        let actionId = (action["id"] as? String)
+            ?? (action["action"] as? String)
+            ?? label
+        guard let payloadData = try? JSONSerialization.data(withJSONObject: action),
+              let payload = String(data: payloadData, encoding: .utf8)
+        else { return nil }
+        let screenDetailBody: String?
+        if action["type"] as? String == "api",
+           action["url"] as? String == "/capture/hd/start",
+           action["method"] as? String == "POST",
+           let body = action["body"] as? [String: Any],
+           let encoded = try? JSONSerialization.data(withJSONObject: body) {
+            screenDetailBody = String(data: encoded, encoding: .utf8)
+        } else {
+            screenDetailBody = nil
+        }
+        return OverlayNotificationAction(
+            id: actionId,
+            label: label,
+            primary: (action["primary"] as? Bool) ?? false,
+            payload: payload,
+            isMeetingJoin: action["type"] as? String == "meeting_join",
+            meetingProvider: action["type"] as? String == "meeting_join"
+                ? MeetingJoinProvider.from(url: action["url"] as? String ?? "")
+                : nil,
+            screenDetailBody: screenDetailBody
+        )
+    }
+
     static func parse(_ json: String) -> OverlayNotification? {
         guard let data = json.data(using: .utf8),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -296,35 +335,21 @@ struct OverlayNotification: Equatable {
         else { return nil }
 
         let rawActions = (root["actions"] as? [[String: Any]]) ?? []
-        let actions: [OverlayNotificationAction] = rawActions.compactMap { action in
-            guard let label = action["label"] as? String, !label.isEmpty else { return nil }
-            let actionId = (action["id"] as? String)
-                ?? (action["action"] as? String)
-                ?? label
-            guard let payloadData = try? JSONSerialization.data(withJSONObject: action),
-                  let payload = String(data: payloadData, encoding: .utf8)
+        let actions = rawActions.compactMap(parseAction)
+        let join = rawActions.first { $0["type"] as? String == "meeting_join" }
+        let rows = join?["overlappingMeetings"] as? [Any] ?? []
+        let overlaps = rows.compactMap { raw -> Overlap? in
+            guard let row = raw as? [String: Any],
+                  let title = row["title"] as? String, let detail = row["detail"] as? String
             else { return nil }
-            let screenDetailBody: String?
-            if action["type"] as? String == "api",
-               action["url"] as? String == "/capture/hd/start",
-               action["method"] as? String == "POST",
-               let body = action["body"] as? [String: Any],
-               let encoded = try? JSONSerialization.data(withJSONObject: body) {
-                screenDetailBody = String(data: encoded, encoding: .utf8)
-            } else {
-                screenDetailBody = nil
+            var action: OverlayNotificationAction?
+            if let rawAction = row["action"] as? [String: Any],
+               let type = rawAction["type"] as? String,
+               type == "meeting_join" || type == "link",
+               let url = rawAction["url"] as? String, !url.isEmpty {
+                action = parseAction(rawAction)
             }
-            return OverlayNotificationAction(
-                id: actionId,
-                label: label,
-                primary: (action["primary"] as? Bool) ?? false,
-                payload: payload,
-                isMeetingJoin: action["type"] as? String == "meeting_join",
-                meetingProvider: action["type"] as? String == "meeting_join"
-                    ? MeetingJoinProvider.from(url: action["url"] as? String ?? "")
-                    : nil,
-                screenDetailBody: screenDetailBody
-            )
+            return Overlap(title: title, detail: detail, action: action)
         }
 
         // Two buttons is the most this row can show. Rather than silently drop
@@ -349,7 +374,8 @@ struct OverlayNotification: Equatable {
                     && (action["url"] as? String)?.hasPrefix("screenpipe://meeting") == true
             },
             meetingJoinMode: root["meetingJoinMode"] as? String,
-            meetingJoinLastChoice: root["meetingJoinLastChoice"] as? String
+            meetingJoinLastChoice: root["meetingJoinLastChoice"] as? String,
+            overlaps: Array(overlaps.prefix(2))
         )
     }
 }
@@ -1728,6 +1754,15 @@ private struct OverlayNotificationView: View {
     }
 
     var body: some View {
+        VStack(spacing: s(6)) {
+            mainCard
+            ForEach(Array(notification.overlaps.enumerated()), id: \.offset) { _, row in
+                overlapRow(row)
+            }
+        }
+    }
+
+    private var mainCard: some View {
         Group {
             if notification.isMeetingCard {
                 meetingCardContent
@@ -1735,7 +1770,8 @@ private struct OverlayNotificationView: View {
                 compactContent
             }
         }
-        .frame(width: notification.size(scale: scale).width, height: notification.size(scale: scale).height)
+        .frame(width: notification.size(scale: scale).width,
+               height: notification.size(scale: scale).height - s(CGFloat(notification.overlaps.count) * OverlayNotification.overlapRowHeight))
         .background(Color.black)
         .overlay(alignment: .bottomTrailing) {
             if recordingOptionsOpen, notification.showsJoinOptions, let join = notification.joinAction {
@@ -1744,6 +1780,45 @@ private struct OverlayNotificationView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: s(8)))
         .overlay(RoundedRectangle(cornerRadius: s(8)).stroke(Color.white.opacity(0.42), lineWidth: 1))
+    }
+
+    private func overlapRow(_ row: OverlayNotification.Overlap) -> some View {
+        HStack(spacing: s(10)) {
+            Image(systemName: "calendar")
+                .font(.system(size: s(16)))
+                .foregroundColor(.white.opacity(0.75))
+                .frame(width: s(18))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: s(3)) {
+                Text(row.title)
+                    .font(Brand.swiftUIMonoFont(size: s(13), weight: .semibold))
+                    .foregroundColor(.white.opacity(0.95))
+                Text(row.detail)
+                    .font(Brand.swiftUIMonoFont(size: s(11)))
+                    .foregroundColor(.white.opacity(0.69))
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let action = row.action {
+                Button { onAction(action) } label: {
+                    Text(action.label)
+                        .font(Brand.swiftUIMonoFont(size: s(13), weight: .medium))
+                        .lineLimit(1)
+                        .padding(.horizontal, s(10))
+                        .frame(height: s(30))
+                        .foregroundColor(.black)
+                        .background(Color.white.opacity(0.92))
+                        .clipShape(RoundedRectangle(cornerRadius: s(5)))
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("\(action.label): \(row.title)")
+            }
+        }
+        .padding(.horizontal, s(12))
+        .frame(width: s(OverlayNotification.meetingCardWidth), height: s(OverlayNotification.overlapRowHeight - 6))
+        .background(RoundedRectangle(cornerRadius: s(8)).fill(Color(white: 0.04)))
+        .overlay(RoundedRectangle(cornerRadius: s(8)).stroke(Color.white.opacity(0.27), lineWidth: 1))
     }
 
     private var meetingCardContent: some View {

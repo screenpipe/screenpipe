@@ -4366,6 +4366,7 @@ pub(crate) fn notification_belongs_to_overlay(notification_type: Option<&str>) -
 /// Join and open-note cards share the same logical bounds on every surface.
 const MEETING_CARD_WIDTH: f64 = 460.0;
 const MEETING_CARD_HEIGHT: f64 = 124.0;
+const MEETING_OVERLAP_ROW_HEIGHT: f64 = 56.0;
 
 fn shortcut_overlay_scale(size: &str) -> f64 {
     match size {
@@ -4375,16 +4376,16 @@ fn shortcut_overlay_scale(size: &str) -> f64 {
     }
 }
 
-fn meeting_notification_card_size(scale: f64) -> (f64, f64) {
+fn meeting_notification_card_size(scale: f64, overlap_count: usize) -> (f64, f64) {
     (
         MEETING_CARD_WIDTH * scale,
-        MEETING_CARD_HEIGHT * scale,
+        (MEETING_CARD_HEIGHT + MEETING_OVERLAP_ROW_HEIGHT * overlap_count as f64) * scale,
     )
 }
 
 #[cfg(test)]
 fn meeting_join_notification_size(scale: f64) -> (f64, f64) {
-    meeting_notification_card_size(scale)
+    meeting_notification_card_size(scale, 0)
 }
 
 fn meeting_notification_card_payload(payload: &str, scale: f64) -> String {
@@ -4400,6 +4401,19 @@ fn meeting_notification_card_payload(payload: &str, scale: f64) -> String {
 #[cfg(test)]
 fn meeting_join_notification_payload(payload: &str, scale: f64) -> String {
     meeting_notification_card_payload(payload, scale)
+}
+
+fn meeting_overlap_count(payload: &str) -> usize {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return 0;
+    };
+    value["actions"].as_array()
+        .and_then(|actions| actions.iter().find(|action| action["type"] == "meeting_join" && action["url"].as_str().is_some_and(|url| !url.is_empty())))
+        .and_then(|join| join["overlappingMeetings"].as_array())
+        .map_or(0, |rows| rows.iter()
+            .filter(|row| row["title"].is_string() && row["detail"].is_string())
+            .take(2)
+            .count())
 }
 
 fn notification_is_meeting_join(payload: &str) -> bool {
@@ -4653,7 +4667,7 @@ pub(crate) async fn deliver_notification_panel(
         1.0
     };
     let (window_width, window_height) = if meeting_card {
-        meeting_notification_card_size(overlay_scale)
+        meeting_notification_card_size(overlay_scale, meeting_overlap_count(&payload))
     } else {
         (340.0, 380.0)
     };
