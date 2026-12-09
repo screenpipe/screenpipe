@@ -222,7 +222,20 @@ jobs:
         Invoke-WebRequest -Uri $url -OutFile $zipFile
         if (Test-Path $extractDir) { Remove-Item $extractDir -Recurse -Force }
         7z x $zipFile -o"apps/screenpipe-app-tauri/src-tauri/" -y
-        Write-Host "ONNX Runtime extracted to $extractDir"
+        if ($LASTEXITCODE -ne 0) { throw "Failed to extract Windows x64 ONNX Runtime (7-Zip exit $LASTEXITCODE)" }
+        $libDir = (Resolve-Path (Join-Path $extractDir "lib")).Path
+        foreach ($name in @("onnxruntime.dll", "onnxruntime.lib")) {
+          $file = Join-Path $libDir $name
+          if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+            throw "Missing or empty Windows x64 ONNX Runtime file $file"
+          }
+        }
+        # Use the official import library and make its runtime available to
+        # both the integration test binaries and the recorder.
+        "ORT_LIB_LOCATION=$libDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "ORT_PREFER_DYNAMIC_LINK=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "SCREENPIPE_SKIP_ONNX_DOWNLOAD=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        $libDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
     - name: Setup OpenBLAS
       shell: pwsh
@@ -234,12 +247,6 @@ jobs:
     - name: Build CLI
       env:
         RUSTFLAGS: ""  # LTCG removed: aligns CI test codegen with release builds (LTCG could emit AVX-512 on Xeon runners)
-        # Link ONNX Runtime via ort's download-binaries (pyke prebuilt), same as the
-        # green release-app.yml. Setting ORT_LIB_LOCATION forces ort-sys into system
-        # static-linking, which needs onnxruntime_common.lib + the static _deps tree
-        # the dynamic MS prebuilt doesn't ship -> "ort-sys could not link" (#4173
-        # fallout, after Windows x86_64 moved off load-dynamic). The MS zip staged
-        # above still provides the runtime DLL.
         OPENBLAS_PATH: ${{ github.workspace }}/apps/screenpipe-app-tauri/src-tauri/openblas
         # Use prebuilt NASM objects on Windows: https://aws.github.io/aws-lc-rs/requirements/windows.html#prebuilt-nasm-objects
         AWS_LC_SYS_PREBUILT_NASM: "1"
@@ -250,12 +257,6 @@ jobs:
       timeout-minutes: 10
       env:
         RUSTFLAGS: ""  # LTCG removed: aligns CI test codegen with release builds (LTCG could emit AVX-512 on Xeon runners)
-        # Link ONNX Runtime via ort's download-binaries (pyke prebuilt), same as the
-        # green release-app.yml. Setting ORT_LIB_LOCATION forces ort-sys into system
-        # static-linking, which needs onnxruntime_common.lib + the static _deps tree
-        # the dynamic MS prebuilt doesn't ship -> "ort-sys could not link" (#4173
-        # fallout, after Windows x86_64 moved off load-dynamic). The MS zip staged
-        # above still provides the runtime DLL.
         OPENBLAS_PATH: ${{ github.workspace }}/apps/screenpipe-app-tauri/src-tauri/openblas
         AWS_LC_SYS_PREBUILT_NASM: "1"
       run: |
