@@ -593,7 +593,10 @@ fn clipboard_snapshot(capture_content: bool, apply_pii: bool) -> Option<(i64, Op
             None
         }
     })?;
-    Some((generation, content.map(|text| prepare_clipboard_text(text, apply_pii))))
+    Some((
+        generation,
+        content.map(|text| prepare_clipboard_text(text, apply_pii)),
+    ))
 }
 
 fn prepare_clipboard_text(text: String, apply_pii: bool) -> String {
@@ -3726,7 +3729,10 @@ mod tests {
     fn clipboard_capture_preserves_text_past_the_old_cap() {
         let full = "注文 ✓ ".repeat(1500);
         assert_eq!(prepare_clipboard_text(full.clone(), false), full);
-        assert_eq!(prepare_clipboard_text(full.clone(), true), remove_pii(&full));
+        assert_eq!(
+            prepare_clipboard_text(full.clone(), true),
+            remove_pii(&full)
+        );
     }
 
     #[test]
