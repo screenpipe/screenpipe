@@ -41,7 +41,10 @@ mkdir -p "$FIXTURES" "$AUDIO_DIR" "$RTTM_DIR"
 
 if [ ! -f "$SANITY_FILE" ]; then
     echo "==> downloading audio (1.9 GB) from KAIST..."
-    curl -L --fail "${CURL_RETRY_FLAGS[@]}" --progress-bar -o "$FIXTURES/audio.zip" "$AUDIO_URL"
+    # The archive is large enough for a connection to close mid-transfer.
+    # Wget resumes from the received offset and retains the existing retry count.
+    wget --continue --tries=9 --waitretry=20 --connect-timeout=30 --no-verbose \
+        -O "$FIXTURES/audio.zip" "$AUDIO_URL"
     downloaded_md5="$(openssl dgst -md5 -r "$FIXTURES/audio.zip" | cut -d ' ' -f 1)"
     if [ "$downloaded_md5" != "$AUDIO_MD5" ]; then
         echo "ERROR: VoxConverse dev archive checksum $downloaded_md5 did not match $AUDIO_MD5" >&2
