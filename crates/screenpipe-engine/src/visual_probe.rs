@@ -307,7 +307,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "windows_privacy_native",
-            use_pii_removal: false,
+            pii_removal_scope: false.into(),
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
