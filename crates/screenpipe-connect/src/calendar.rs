@@ -88,15 +88,21 @@ fn reminder_participation(
     if organizer.is_some_and(|participant| participant.is_current_user) {
         return CalendarParticipation::Accepted;
     }
-    if let Some(current) = attendees.iter().find(|participant| participant.is_current_user) {
+    if let Some(current) = attendees
+        .iter()
+        .find(|participant| participant.is_current_user)
+    {
         return if current.status == eventkit::ParticipantStatus::Accepted {
             CalendarParticipation::Accepted
         } else {
             CalendarParticipation::Invited
         };
     }
-    if organizer.is_some() && !attendees.is_empty()
-        && attendees.iter().all(|participant| participant.URL.is_some())
+    if organizer.is_some()
+        && !attendees.is_empty()
+        && attendees
+            .iter()
+            .all(|participant| participant.URL.is_some())
     {
         CalendarParticipation::NotInvited
     } else {
@@ -273,7 +279,8 @@ impl ScreenpipeCalendar {
                             .map(|email| email.into_owned())
                     });
 
-                let reminder_participation = reminder_participation(event.organizer.as_ref(), &event.attendees);
+                let reminder_participation =
+                    reminder_participation(event.organizer.as_ref(), &event.attendees);
                 CalendarEvent {
                     id: event.identifier,
                     title: event.title,

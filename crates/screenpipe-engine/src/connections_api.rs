@@ -1424,7 +1424,8 @@ async fn gcal_fetch_pages(
         .filter(google_calendar_event_is_available)
         .map(|item| {
             let mut event = google_calendar_event_json(&item, calendar_label);
-            event["reminderParticipation"] = json!(google_reminder_participation(&item, account_email));
+            event["reminderParticipation"] =
+                json!(google_reminder_participation(&item, account_email));
             event
         })
         .collect())
@@ -1490,7 +1491,9 @@ fn google_reminder_participation(item: &Value, account_email: Option<&str>) -> &
     };
     let attendees = item["attendees"].as_array();
     if let Some(attendee) = attendees.and_then(|people| {
-        people.iter().find(|person| matches_account(person) && person["resource"] != true)
+        people
+            .iter()
+            .find(|person| matches_account(person) && person["resource"] != true)
     }) {
         return match attendee["responseStatus"].as_str() {
             Some("declined") => "declined",
@@ -1504,11 +1507,16 @@ fn google_reminder_participation(item: &Value, account_email: Option<&str>) -> &
     if item["attendeesOmitted"] == true
         || item["guestsCanSeeOtherGuests"] == false
         || !attendees.is_some_and(|people| {
-            !people.is_empty() && people.iter().all(|person| {
-                person["email"].as_str().is_some_and(|email| !email.is_empty())
-            })
+            !people.is_empty()
+                && people.iter().all(|person| {
+                    person["email"]
+                        .as_str()
+                        .is_some_and(|email| !email.is_empty())
+                })
         })
-        || !item["organizer"]["email"].as_str().is_some_and(|email| !email.is_empty())
+        || !item["organizer"]["email"]
+            .as_str()
+            .is_some_and(|email| !email.is_empty())
     {
         return "unknown";
     }
@@ -4419,15 +4427,31 @@ mod tests {
             "attendees": [{"email": "coworker@example.test", "self": true, "responseStatus": "accepted"}]
         });
         let account = Some("user@example.test");
-        assert_eq!(google_reminder_participation(&shared, account), "notInvited");
+        assert_eq!(
+            google_reminder_participation(&shared, account),
+            "notInvited"
+        );
         let mut incomplete = shared.clone();
         incomplete["attendeesOmitted"] = json!(true);
-        assert_eq!(google_reminder_participation(&incomplete, account), "unknown");
-        incomplete["attendees"][0] = json!({"email": "User@example.test", "responseStatus": "tentative"});
-        assert_eq!(google_reminder_participation(&incomplete, account), "invited");
+        assert_eq!(
+            google_reminder_participation(&incomplete, account),
+            "unknown"
+        );
+        incomplete["attendees"][0] =
+            json!({"email": "User@example.test", "responseStatus": "tentative"});
+        assert_eq!(
+            google_reminder_participation(&incomplete, account),
+            "invited"
+        );
         incomplete["attendees"][0]["responseStatus"] = json!("declined");
-        assert_eq!(google_reminder_participation(&incomplete, account), "declined");
-        assert_eq!(google_reminder_participation(&shared, Some("organizer@example.test")), "accepted");
+        assert_eq!(
+            google_reminder_participation(&incomplete, account),
+            "declined"
+        );
+        assert_eq!(
+            google_reminder_participation(&shared, Some("organizer@example.test")),
+            "accepted"
+        );
     }
 
     #[test]
