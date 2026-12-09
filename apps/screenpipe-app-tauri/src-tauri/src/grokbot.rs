@@ -35,15 +35,13 @@ async fn run_bridge(
 }
 
 async fn run_bridge_input(bun: &Path, input: &Value) -> Result<Value, String> {
-    let mut command = tokio::process::Command::new(bun);
+    let mut command = screenpipe_core::no_window_command_async(bun);
     command
         .args(["-e", INSTALLER, "--", "--screenpipe-grokbot-installer"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    #[cfg(target_os = "windows")]
-    command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     let mut child = command
         .spawn()
         .map_err(|_| "Could not start Grok Bot setup.")?;
