@@ -376,24 +376,30 @@ pub fn compute(state: &OverlayState) -> Layout {
                 {
                     let notification = state.notification.as_ref().unwrap();
                     let actions = &notification.overlapping_meetings[index].actions;
-                    if notification.split_join_control(actions) {
+                    if notification.shows_recording_options(actions) {
                         let (main, chevron) = split_join_rects(*row, s);
-                        layout.hit.push((
-                            match (index, notification.prefers_hd()) {
-                                (0, false) => Control::MeetingOverlapAction0,
-                                (0, true) => Control::MeetingOverlapAction1,
-                                (1, false) => Control::MeetingOverlapAction2,
-                                _ => Control::MeetingOverlapAction3,
-                            },
-                            main,
-                        ));
+                        if !notification.asks_for_recording_choice() {
+                            layout.hit.push((
+                                match (index, notification.prefers_hd()) {
+                                    (0, false) => Control::MeetingOverlapAction0,
+                                    (0, true) => Control::MeetingOverlapAction1,
+                                    (1, false) => Control::MeetingOverlapAction2,
+                                    _ => Control::MeetingOverlapAction3,
+                                },
+                                main,
+                            ));
+                        }
                         layout.hit.push((
                             if index == 0 {
                                 Control::MeetingOverlap0JoinOptions
                             } else {
                                 Control::MeetingOverlap1JoinOptions
                             },
-                            chevron,
+                            if notification.asks_for_recording_choice() {
+                                recording_control_rect(main, chevron)
+                            } else {
+                                chevron
+                            },
                         ));
                     } else {
                         layout.hit.extend(
@@ -568,8 +574,14 @@ pub fn notification_action_rects(state: &OverlayState, r: Rect, s: f32) -> Vec<(
     };
     if n.is_meeting_card {
         let ordered = n.ordered_actions();
-        if n.split_join_control(&n.actions) {
+        if n.shows_recording_options(&n.actions) {
             let (main, chevron) = split_join_rects(r, s);
+            if n.asks_for_recording_choice() {
+                return vec![(
+                    Control::NotificationJoinOptions,
+                    recording_control_rect(main, chevron),
+                )];
+            }
             return vec![
                 (
                     if n.prefers_hd() {
@@ -674,6 +686,10 @@ pub fn split_join_rects(r: Rect, s: f32) -> (Rect, Rect) {
         Rect::new(right - group_w, y, group_w - chevron_w, h),
         Rect::new(right - chevron_w, y, chevron_w, h),
     )
+}
+
+pub fn recording_control_rect(main: Rect, chevron: Rect) -> Rect {
+    Rect::new(main.x, main.y, chevron.right() - main.x, main.h)
 }
 
 pub fn join_menu_rect(card: Rect, s: f32) -> Rect {
@@ -1239,7 +1255,7 @@ mod tests {
     }
 
     #[test]
-    fn ask_mode_keeps_explicit_choices_and_no_hd_offer_has_no_chevron() {
+    fn ask_mode_opens_the_dropdown_and_no_hd_offer_has_no_chevron() {
         let meeting = |suffix: &str| {
             parse(&format!(r#"{{"id":"join","title":"meeting"{suffix},"actions":[{{"type":"meeting_join","label":"Join","url":"https://meet.example/primary","primary":true}},{{"type":"api","label":"+ HD","url":"/capture/hd/start","method":"POST","body":{{}}}}]}}"#)).unwrap()
         };
@@ -1252,10 +1268,7 @@ mod tests {
                 .into_iter()
                 .map(|(c, _)| c)
                 .collect();
-        assert_eq!(
-            ask_controls,
-            vec![Control::NotificationAction0, Control::NotificationAction1]
-        );
+        assert_eq!(ask_controls, vec![Control::NotificationJoinOptions]);
 
         let no_hd = OverlayState { notification: parse(r#"{"id":"join","title":"meeting","actions":[{"type":"meeting_join","label":"Join","url":"https://meet.example/primary","primary":true}]}"#).ok(), ..Default::default() };
         let controls: Vec<_> =
