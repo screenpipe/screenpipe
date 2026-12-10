@@ -65,7 +65,8 @@ export function MeetingJoinNotification(props: Props) {
   const overlaps = Array.isArray(rows)
     ? rows.filter(row => row && typeof row.title === "string" && typeof row.detail === "string").slice(0, 2)
     : [];
-  if (!joinChoices && !openNoteChoices) return null;
+  const standardAction = joinChoices?.join ?? openNoteChoices?.openNote;
+  if (!standardAction) return null;
   const compactHeight = MEETING_JOIN_CARD_HEIGHT + overlaps.length * STACK_PEEK;
   const expandedHeight = MEETING_JOIN_CARD_HEIGHT + overlaps.length * OVERLAP_ROW_HEIGHT;
   function updateStack() {
@@ -82,25 +83,18 @@ export function MeetingJoinNotification(props: Props) {
     }
   }
   const mode = normalizeMeetingJoinMode(props.meetingJoinMode);
-  const prefersHD = mode === "always-hd" || (mode === "remember" && props.meetingJoinLastChoice === "hd");
-  const hdSelected = Boolean(joinChoices?.hd && prefersHD);
-  const canChoose = Boolean(joinChoices?.hd && mode !== "ask");
-  const standardLabel = joinChoices?.join.label || ui("join and take notes");
-  const hdLabel = ui("Join with HD");
+  const hdAction = joinChoices?.hd ?? openNoteChoices?.hd;
+  const prefersHD = Boolean(joinChoices) &&
+    (mode === "always-hd" || (mode === "remember" && props.meetingJoinLastChoice === "hd"));
+  const hdSelected = Boolean(hdAction && prefersHD);
+  const ask = Boolean(hdAction && joinChoices && mode === "ask");
+  const standardLabel = standardAction.label || (joinChoices ? ui("join and take notes") : ui("open note"));
+  const hdLabel = joinChoices ? ui("Join with HD") : hdAction?.label || ui("open note + HD");
   const hdHelp = ui("Smoother replay · more storage");
   const provider = joinChoices && meetingProvider(joinChoices.join.url!);
   const providerIcon = provider
     ? <img src={`/images/meeting-providers/${provider}.png`} width={18} height={18} alt="" />
     : <Video size={18} fill="currentColor" aria-hidden="true" />;
-  const actionChoices = joinChoices
-    ? [
-        { action: joinChoices.join, label: standardLabel, provider },
-        ...(joinChoices.hd ? [{ action: joinChoices.hd, label: hdLabel, provider: null }] : []),
-      ]
-    : [
-        { action: openNoteChoices!.openNote, label: openNoteChoices!.openNote.label || ui("open note"), provider: null },
-        ...(openNoteChoices!.hd ? [{ action: openNoteChoices!.hd, label: openNoteChoices!.hd.label || ui("open note + HD"), provider: null }] : []),
-      ];
   const join = async (action: NotificationAction) => {
     if (busy.current) return;
     busy.current = true;
@@ -115,11 +109,6 @@ export function MeetingJoinNotification(props: Props) {
     cursor: pending ? "wait" : "pointer", display: "flex", alignItems: "center", gap: 7,
     whiteSpace: "nowrap" as const,
   };
-  const actionButtonStyle = (index: number) => ({
-    ...buttonStyle,
-    minWidth: 0,
-    flex: index === 0 && actionChoices.length > 1 ? "1 1 0" : "0 1 auto",
-  });
   return (
     <div style={{ position: "relative", width: MEETING_JOIN_CARD_WIDTH, height: stackExpanded ? expandedHeight : compactHeight,
       transform: `scale(${scale})`, transformOrigin: "top left" }}
@@ -189,64 +178,56 @@ export function MeetingJoinNotification(props: Props) {
               : null}
           </span>
         )}
-        {canChoose && joinChoices ? (
-          <div className="meeting-join-controls"
-            onBlur={(event) => {
-              if (optionsOpen && !event.currentTarget.contains(event.relatedTarget)) setOptions(false);
+        <div className="meeting-join-controls"
+          onBlur={(event) => {
+            if (optionsOpen && !event.currentTarget.contains(event.relatedTarget)) setOptions(false);
+          }}
+          onKeyDown={(event) => {
+            if (optionsOpen && event.key === "Escape") {
+              event.stopPropagation();
+              optionsButton.current?.focus();
+              setOptions(false);
+            }
+          }}
+          style={{ marginLeft: "auto", display: "flex", alignItems: "center", borderRadius: 6, background: "#ebebeb", position: "relative", minWidth: 0, maxWidth: "100%" }}>
+          {!ask && <button type="button" className="meeting-join-action" disabled={pending}
+            style={{ ...buttonStyle, minWidth: 0, borderRadius: hdAction ? "6px 0 0 6px" : 6 }}
+            onClick={() => void join(hdSelected && hdAction ? hdAction : standardAction)}>
+            {providerIcon}
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{hdSelected ? hdLabel : standardLabel}</span>
+          </button>}
+          {hdAction && <button type="button" ref={optionsButton} className="meeting-join-action" disabled={pending}
+            aria-label={ask ? undefined : ui("Recording options")} aria-expanded={optionsOpen} aria-controls={optionsOpen ? optionsId : undefined}
+            style={ask ? { ...buttonStyle, borderRadius: 6 } : {
+              ...buttonStyle, width: 36, flexShrink: 0, justifyContent: "center", padding: 0,
+              borderLeft: "1px solid #00000026", borderRadius: "0 6px 6px 0",
             }}
-            onKeyDown={(event) => {
-              if (optionsOpen && event.key === "Escape") {
-                event.stopPropagation();
-                optionsButton.current?.focus();
-                setOptions(false);
-              }
-            }}
-            style={{ marginLeft: "auto", display: "flex", alignItems: "center", borderRadius: 6, background: "#ebebeb", position: "relative", minWidth: 0, maxWidth: "100%" }}>
-            <button type="button" className="meeting-join-action" disabled={pending}
-              style={{ ...buttonStyle, minWidth: 0, borderRadius: "6px 0 0 6px" }}
-              onClick={() => void join(hdSelected ? joinChoices.hd! : joinChoices.join)}>
-              {providerIcon}
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{hdSelected ? hdLabel : standardLabel}</span>
-            </button>
-            <button type="button" ref={optionsButton} className="meeting-join-action" disabled={pending}
-              aria-label={ui("Recording options")} aria-expanded={optionsOpen} aria-controls={optionsOpen ? optionsId : undefined}
-              style={{ ...buttonStyle, width: 36, flexShrink: 0, justifyContent: "center", padding: 0, borderLeft: "1px solid #00000026", borderRadius: "0 6px 6px 0" }}
-              onClick={() => setOptions(!optionsOpen)}><ChevronDown size={15} aria-hidden="true" /></button>
-            {optionsOpen && (
-              <div id={optionsId} role="group" aria-label={ui("Recording options")}
-                style={{ position: "absolute", bottom: "calc(100% + 4px)", right: 0, width: RECORDING_OPTIONS_WIDTH, zIndex: 1, background: "#161616", border: "1px solid #555", borderRadius: 6, padding: 3, display: "grid" }}>
-                <button ref={firstOption} type="button" className="meeting-join-option" aria-pressed={!hdSelected}
-                  onClick={() => void join(joinChoices.join)}>
-                  <span aria-hidden="true" style={{ flex: "0 0 14px" }}>{!hdSelected && <Check size={14} />}</span>
-                  <span style={{ fontSize: 12, minWidth: 0, whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden" }}>
-                    {mode === "always-hd" ? ui("Join without HD") : standardLabel}
-                    <span style={{ display: "block", color: "#aaa", fontSize: 10 }}>{ui("Standard screen capture")}</span>
-                  </span>
-                </button>
-                <button type="button" className="meeting-join-option" aria-pressed={hdSelected}
-                  onClick={() => void join(joinChoices.hd!)}>
-                  <span aria-hidden="true" style={{ flex: "0 0 14px" }}>{hdSelected && <Check size={14} />}</span>
-                  <span style={{ fontSize: 12, minWidth: 0, whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden" }}>
-                    {hdLabel}
-                    <span style={{ display: "block", color: "#aaa", fontSize: 10, textOverflow: "ellipsis", overflow: "hidden" }} title={hdHelp}>{hdHelp}</span>
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
-        ) : (
-      <div className="meeting-join-controls" style={{ marginLeft: "auto", display: "flex", alignItems: "center", borderRadius: 6, background: "#ebebeb", maxWidth: "100%", minWidth: 0 }}>
-        {actionChoices.map(({ action, label, provider }, index) => <div key={action.id || action.action || index} style={{ display: "contents" }}>
-          {index > 0 && <span aria-hidden="true" style={{ width: 1, height: 20, flexShrink: 0, background: "#00000026" }} />}
-          <button type="button" className="meeting-join-action" disabled={pending} onClick={() => void join(action)} style={actionButtonStyle(index)}
-            aria-label={joinChoices && index === 1 ? ui("Join and take notes with HD screen recording") : undefined}
-            title={joinChoices && index === 1 ? ui("Join and take notes with HD screen recording: more frequent screenshots for smoother replay. Uses more storage.") : label}>
-            {index === 0 && (provider ? <img src={`/images/meeting-providers/${provider}.png`} width={18} height={18} alt="" /> : <Video size={18} fill="currentColor" aria-hidden="true" />)}
-            <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
-          </button>
-        </div>)}
-      </div>
-        )}
+            onClick={() => setOptions(!optionsOpen)}>
+            {ask && <>{providerIcon}{ui("Recording options")}</>}
+            <ChevronDown size={15} aria-hidden="true" />
+          </button>}
+          {optionsOpen && hdAction && (
+            <div id={optionsId} role="group" aria-label={ui("Recording options")}
+              style={{ position: "absolute", bottom: "calc(100% + 4px)", right: 0, width: RECORDING_OPTIONS_WIDTH, zIndex: 1, background: "#161616", border: "1px solid #555", borderRadius: 6, padding: 3, display: "grid" }}>
+              <button ref={firstOption} type="button" className="meeting-join-option" aria-pressed={ask ? undefined : !hdSelected}
+                onClick={() => void join(standardAction)}>
+                <span aria-hidden="true" style={{ flex: "0 0 14px" }}>{!ask && !hdSelected && <Check size={14} />}</span>
+                <span style={{ fontSize: 12, minWidth: 0, whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden" }}>
+                  {joinChoices && mode === "always-hd" ? ui("Join without HD") : standardLabel}
+                  <span style={{ display: "block", color: "#aaa", fontSize: 10 }}>{ui("Standard screen capture")}</span>
+                </span>
+              </button>
+              <button type="button" className="meeting-join-option" aria-pressed={ask ? undefined : hdSelected}
+                onClick={() => void join(hdAction)}>
+                <span aria-hidden="true" style={{ flex: "0 0 14px" }}>{hdSelected && <Check size={14} />}</span>
+                <span style={{ fontSize: 12, minWidth: 0, whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden" }}>
+                  {hdLabel}
+                  <span style={{ display: "block", color: "#aaa", fontSize: 10, textOverflow: "ellipsis", overflow: "hidden" }} title={hdHelp}>{hdHelp}</span>
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </section>
     <div aria-hidden={!stackExpanded} style={{ pointerEvents: stackExpanded ? undefined : "none" }}>

@@ -32,7 +32,7 @@ pub struct NotificationAction {
     pub label: String,
     pub primary: bool,
     #[serde(default)]
-    is_hd_join: bool,
+    is_hd_option: bool,
     /// The original action object, re-serialised. Opaque here; handed back to
     /// rust untouched so the pill reuses the panel's dispatch.
     pub payload: String,
@@ -123,40 +123,22 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+    let has_join = raw_actions.iter().any(is_join_action);
     let meeting_join_mode = match obj.get("meetingJoinMode").and_then(|v| v.as_str()) {
-        Some("ask") => "ask",
-        Some("always-hd") => "always-hd",
+        Some("ask") if has_join => "ask",
+        Some("always-hd") if has_join => "always-hd",
         _ => "remember",
     }
     .to_string();
     let meeting_join_last_choice = obj
         .get("meetingJoinLastChoice")
         .and_then(|v| v.as_str())
-        .filter(|v| matches!(*v, "standard" | "hd"))
+        .filter(|v| has_join && matches!(*v, "standard" | "hd"))
         .map(str::to_string);
 
-    let is_meeting_card = raw_actions.iter().any(|action| {
-        let kind = action.get("type").and_then(|v| v.as_str());
-        if kind == Some("meeting_join") {
-            return action
-                .get("url")
-                .and_then(|v| v.as_str())
-                .is_some_and(|url| !url.is_empty());
-        }
-        let action_id = action
-            .get("id")
-            .or_else(|| action.get("action"))
-            .and_then(|v| v.as_str());
-        kind == Some("deeplink")
-            && action_id == Some("open-live-notes")
-            && action
-                .get("url")
-                .and_then(|v| v.as_str())
-                .is_some_and(|url| url.starts_with("screenpipe://meeting"))
-    });
-
+    let has_open_note = raw_actions.iter().any(is_open_note_action);
+    let is_meeting_card = has_join || has_open_note;
     let hd_offer = raw_actions.iter().find_map(valid_hd_offer);
-    let has_join = raw_actions.iter().any(is_join_action);
     let mut actions = Vec::with_capacity(raw_actions.len());
     for raw in &raw_actions {
         // A meeting card renders the production HD API offer as a compound
@@ -189,7 +171,7 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
                 .get("primary")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
-            is_hd_join: false,
+            is_hd_option: has_open_note && !has_join && valid_hd_offer(raw).is_some(),
             payload: serde_json::to_string(raw).map_err(|_| Refusal::UnusableAction)?,
         });
         if is_join_action(raw) {
@@ -201,6 +183,10 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
 
     if actions.len() > MAX_ACTIONS {
         return Err(Refusal::TooManyActions);
+    }
+
+    if has_open_note && !has_join {
+        actions.sort_by_key(|action| action.is_hd_option);
     }
 
     let overlapping_meetings = raw_actions
@@ -254,6 +240,17 @@ fn is_join_action(value: &serde_json::Value) -> bool {
             .is_some_and(|url| !url.is_empty())
 }
 
+fn is_open_note_action(value: &serde_json::Value) -> bool {
+    value.get("type").and_then(|v| v.as_str()) == Some("deeplink")
+        && ["id", "action"]
+            .into_iter()
+            .any(|key| value[key].as_str() == Some("open-live-notes"))
+        && value
+            .get("url")
+            .and_then(|v| v.as_str())
+            .is_some_and(|url| url.starts_with("screenpipe://meeting"))
+}
+
 fn valid_hd_offer(value: &serde_json::Value) -> Option<&serde_json::Value> {
     (value.get("type").and_then(|v| v.as_str()) == Some("api")
         && value.get("url").and_then(|v| v.as_str()) == Some("/capture/hd/start")
@@ -281,7 +278,7 @@ fn compound_hd_action(
         id,
         label: "Join with HD".to_string(),
         primary: false,
-        is_hd_join: true,
+        is_hd_option: true,
         payload: serde_json::to_string(&payload).map_err(|_| Refusal::UnusableAction)?,
     })
 }
@@ -321,7 +318,7 @@ fn parse_overlap(
                     .to_string(),
                 label: label.to_string(),
                 primary: true,
-                is_hd_join: false,
+                is_hd_option: false,
                 payload: serde_json::to_string(&payload).ok()?,
             })
         });
@@ -346,8 +343,12 @@ impl Notification {
                 && self.meeting_join_last_choice.as_deref() == Some("hd"))
     }
 
-    pub fn split_join_control(&self, actions: &[NotificationAction]) -> bool {
-        self.meeting_join_mode != "ask" && matches!(actions, [_, hd] if hd.is_hd_join)
+    pub fn shows_recording_options(&self, actions: &[NotificationAction]) -> bool {
+        matches!(actions, [_, hd] if hd.is_hd_option)
+    }
+
+    pub fn asks_for_recording_choice(&self) -> bool {
+        self.meeting_join_mode == "ask"
     }
 
     /// Buttons in paint order: primary first, drawn rightmost, where the pointer
@@ -537,17 +538,42 @@ mod tests {
     }
 
     #[test]
-    fn live_note_actions_do_not_use_the_join_dropdown() {
+    fn live_note_actions_use_the_recording_dropdown_and_keep_their_payloads() {
+        use crate::actions::{action_for, NOTIFICATION_ACTION_PREFIX};
+        use crate::state::{Control, OverlayState};
+
         let notification = parse(r#"{
-            "id":"live","title":"Meeting started",
+            "id":"live","title":"Meeting detected",
             "actions":[
-                {"id":"open-live-notes","type":"deeplink","label":"Open note","url":"screenpipe://meeting/1","primary":true},
-                {"type":"api","label":"Open note + HD","url":"/capture/hd/start","method":"POST","body":{"meetingId":1}}
+                {"type":"api","label":"Open note + HD","url":"/capture/hd/start","method":"POST","body":{"meetingId":1},"deeplinkUrl":"screenpipe://meeting/1"},
+                {"id":"open-live-notes","type":"deeplink","label":"Open note","url":"screenpipe://meeting/1","primary":true}
             ]
         }"#).unwrap();
         assert!(notification.is_meeting_card);
-        assert!(!notification.split_join_control(&notification.actions));
+        assert!(notification.shows_recording_options(&notification.actions));
+        assert_eq!(notification.actions[0].label, "Open note");
         assert_eq!(notification.actions[1].label, "Open note + HD");
+
+        let state = OverlayState {
+            notification: Some(notification),
+            ..Default::default()
+        };
+        assert!(action_for(&state, Control::NotificationJoinOptions).is_none());
+        for control in [
+            Control::NotificationAction0,
+            Control::NotificationJoinStandard,
+        ] {
+            let action = action_for(&state, control).unwrap();
+            let payload: serde_json::Value =
+                serde_json::from_str(&action[NOTIFICATION_ACTION_PREFIX.len()..]).unwrap();
+            assert_eq!(payload["url"], "screenpipe://meeting/1");
+        }
+        let action = action_for(&state, Control::NotificationJoinHd).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(&action[NOTIFICATION_ACTION_PREFIX.len()..]).unwrap();
+        assert_eq!(payload["url"], "/capture/hd/start");
+        assert_eq!(payload["body"]["meetingId"], 1);
+        assert_eq!(payload["deeplinkUrl"], "screenpipe://meeting/1");
     }
 
     #[test]

@@ -43,8 +43,8 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
 use crate::anim::{Equalizer, BAR_COUNT};
 use crate::layout::{
-    join_menu_option_rects, meeting_action_rects, notification_action_rects, split_join_rects,
-    Layout, Rect, RESTING_OPACITY,
+    join_menu_option_rects, meeting_action_rects, notification_action_rects,
+    recording_control_rect, split_join_rects, Layout, Rect, RESTING_OPACITY,
 };
 use crate::state::{Control, Health, OverlayState};
 use crate::text::{disclosure_hint, display_speaker, ellipsize};
@@ -884,15 +884,23 @@ impl Renderer {
         }
 
         let actions = notification_action_rects(state, r, s);
-        if n.split_join_control(&n.actions) {
+        if n.shows_recording_options(&n.actions) {
             let (main, chevron) = split_join_rects(r, s);
             self.draw_split_join(
                 rt,
                 state,
                 main,
                 chevron,
-                n.prefers_hd(),
-                actions[0].0,
+                if n.prefers_hd() {
+                    &n.actions[1].label
+                } else {
+                    &n.actions[0].label
+                },
+                if n.asks_for_recording_choice() {
+                    None
+                } else {
+                    Some(actions[0].0)
+                },
                 Control::NotificationJoinOptions,
                 s,
             );
@@ -991,13 +999,13 @@ impl Renderer {
                 Rect::new(text.x, r.y + 25.0 * s, text.w, 16.0 * s),
                 white(0.68),
             );
-            if state
+            if let Some(notification) = state
                 .notification
                 .as_ref()
-                .is_some_and(|n| n.split_join_control(&row.actions))
+                .filter(|n| n.shows_recording_options(&row.actions))
             {
                 let (main, chevron) = split_join_rects(r, s);
-                let hd = state.notification.as_ref().is_some_and(|n| n.prefers_hd());
+                let hd = notification.prefers_hd();
                 let main_control = match (index, hd) {
                     (0, false) => Control::MeetingOverlapAction0,
                     (0, true) => Control::MeetingOverlapAction1,
@@ -1014,8 +1022,12 @@ impl Renderer {
                     state,
                     main,
                     chevron,
-                    hd,
-                    main_control,
+                    if hd {
+                        &row.actions[1].label
+                    } else {
+                        &row.actions[0].label
+                    },
+                    (!notification.asks_for_recording_choice()).then_some(main_control),
                     options_control,
                     s,
                 );
@@ -1070,18 +1082,26 @@ impl Renderer {
         state: &OverlayState,
         main: Rect,
         chevron: Rect,
-        hd: bool,
-        main_control: Control,
+        label: &str,
+        main_control: Option<Control>,
         options_control: Control,
         s: f32,
     ) {
-        let bar = Rect::new(main.x, main.y, chevron.right() - main.x, main.h);
+        let bar = recording_control_rect(main, chevron);
         self.fill_round(rt, bar, 6.0 * s, white(0.92));
-        if state.hovered_control == Some(main_control) {
-            self.fill_round(rt, main, 5.0 * s, black(0.08));
+        if let Some(control) = main_control {
+            if state.hovered_control == Some(control) {
+                self.fill_round(rt, main, 5.0 * s, black(0.08));
+            }
+            self.fill(
+                rt,
+                Rect::new(chevron.x, chevron.y + 8.0 * s, 1.0, chevron.h - 16.0 * s),
+                black(0.15),
+            );
         }
         if state.hovered_control == Some(options_control) {
-            self.fill_round(rt, chevron, 5.0 * s, black(0.08));
+            let hover = if main_control.is_some() { chevron } else { bar };
+            self.fill_round(rt, hover, 5.0 * s, black(0.08));
         }
         self.icon(
             rt,
@@ -1092,17 +1112,19 @@ impl Renderer {
         );
         self.mono_text(
             rt,
-            if hd { "Join with HD" } else { "Join" },
+            &ellipsize(
+                if main_control.is_some() {
+                    label
+                } else {
+                    "Recording options"
+                },
+                fits(main.w - 25.0 * s, 13.0 * s),
+            ),
             13.0 * s,
             DWRITE_FONT_WEIGHT_NORMAL,
             Align::Center,
             Rect::new(main.x + 25.0 * s, main.y, main.w - 25.0 * s, main.h),
             black(1.0),
-        );
-        self.fill(
-            rt,
-            Rect::new(chevron.x, chevron.y + 8.0 * s, 1.0, chevron.h - 16.0 * s),
-            black(0.15),
         );
         self.mono_text(
             rt,
@@ -1139,29 +1161,40 @@ impl Renderer {
                 self.fill_round(rt, rect, 4.0 * s, white(0.12));
             }
         }
-        let selected_hd = state.notification.as_ref().is_some_and(|n| n.prefers_hd());
-        self.icon(
-            rt,
-            ICON_CHECK,
-            11.0 * s,
-            Rect::new(standard.x + 6.0 * s, standard.y, 14.0 * s, standard.h),
-            white(if selected_hd { 0.0 } else { 1.0 }),
-        );
-        self.icon(
-            rt,
-            ICON_CHECK,
-            11.0 * s,
-            Rect::new(hd.x + 6.0 * s, hd.y, 14.0 * s, hd.h),
-            white(if selected_hd { 1.0 } else { 0.0 }),
-        );
-        let standard_label = if state
-            .notification
-            .as_ref()
-            .is_some_and(|n| n.meeting_join_mode == "always-hd")
+        let Some(notification) = state.notification.as_ref() else {
+            return;
+        };
+        let actions = if owner == 0 {
+            &notification.actions
+        } else if let Some(row) = notification
+            .overlapping_meetings
+            .get(usize::from(owner - 1))
         {
+            &row.actions
+        } else {
+            return;
+        };
+        let [standard_action, hd_action] = actions.as_slice() else {
+            return;
+        };
+        if !notification.asks_for_recording_choice() {
+            let selected = if notification.prefers_hd() {
+                hd
+            } else {
+                standard
+            };
+            self.icon(
+                rt,
+                ICON_CHECK,
+                11.0 * s,
+                Rect::new(selected.x + 6.0 * s, selected.y, 14.0 * s, selected.h),
+                white(1.0),
+            );
+        }
+        let standard_label = if notification.meeting_join_mode == "always-hd" {
             "Join without HD"
         } else {
-            "Join"
+            &standard_action.label
         };
         self.mono_text(
             rt,
@@ -1193,7 +1226,7 @@ impl Renderer {
         );
         self.mono_text(
             rt,
-            "Join with HD",
+            &hd_action.label,
             12.0 * s,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             Align::Leading,
