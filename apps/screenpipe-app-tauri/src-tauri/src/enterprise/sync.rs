@@ -2745,8 +2745,7 @@ async fn upload_ticketed_frame_batch(
     url: &str,
     batch: &[FrameUploadEntry],
 ) -> Result<FrameUploadAck, EnterpriseSyncError> {
-    use base64::Engine as _;
-    use futures::{stream, StreamExt};
+    use futures::{stream::FuturesUnordered, StreamExt};
     use reqwest::header::HeaderMap;
     use screenpipe_sync::pipeline::{TicketedConfig, TicketedPipeline};
 
@@ -2794,58 +2793,66 @@ async fn upload_ticketed_frame_batch(
         response
     };
 
-    let mut uploads =
-        stream::iter(images)
-            .map(|entry| {
-                let pipeline = &pipeline;
-                async move {
-                    let frame_id = entry.frame_id;
-                    let Some(bytes) = entry.image_b64.as_deref().and_then(|image| {
-                        base64::engine::general_purpose::STANDARD.decode(image).ok()
-                    }) else {
-                        return (frame_id, Err("screenshot_processing_failed"));
-                    };
-                    let ticket = serde_json::json!({
-                        "action": "ticket",
-                        "frame_id": frame_id,
-                        "content_length": bytes.len(),
-                        "sha256": screenpipe_core::sync::crypto::compute_checksum(&bytes),
-                    });
-                    let mut complete = ticket.clone();
-                    complete["action"] = serde_json::json!("complete");
-                    let result = pipeline
-                        .upload(&bytes, "image/jpeg", &ticket, &complete)
-                        .await
-                        .map(|_| ())
-                        .map_err(|error| {
-                            // Storage errors can include the presigned URL or its response body.
-                            let detail = match error {
-                                screenpipe_sync::SyncError::StorageRejected(_) => {
-                                    "storage rejected the screenshot upload".to_owned()
-                                }
-                                screenpipe_sync::SyncError::StorageTransient(_) => {
-                                    "screenshot storage temporarily unavailable".to_owned()
-                                }
-                                error => error.to_string(),
-                            };
-                            warn!(frame_id, bytes = bytes.len(), error = %detail,
-                            "full-quality screenshot upload failed; screenshot remains pending");
-                            "screenshot_upload_failed"
-                        });
-                    (frame_id, result)
-                }
-            })
-            .buffer_unordered(FRAME_DIRECT_UPLOAD_CONCURRENCY);
-    while let Some((frame_id, result)) = uploads.next().await {
-        match result {
-            Ok(()) => ack.stored.push(frame_id),
-            Err(reason) => ack.failed.push(FrameUploadFailure {
-                frame_id: Some(frame_id),
-                reason: reason.into(),
-            }),
+    for window in images.chunks(FRAME_DIRECT_UPLOAD_CONCURRENCY) {
+        let mut uploads = FuturesUnordered::new();
+        for entry in window {
+            uploads.push(upload_ticketed_frame(&pipeline, entry));
+        }
+        while let Some((frame_id, result)) = uploads.next().await {
+            match result {
+                Ok(()) => ack.stored.push(frame_id),
+                Err(reason) => ack.failed.push(FrameUploadFailure {
+                    frame_id: Some(frame_id),
+                    reason: reason.into(),
+                }),
+            }
         }
     }
     Ok(ack)
+}
+
+async fn upload_ticketed_frame(
+    pipeline: &screenpipe_sync::pipeline::TicketedPipeline,
+    entry: &FrameUploadEntry,
+) -> (i64, Result<(), &'static str>) {
+    use base64::Engine as _;
+
+    let frame_id = entry.frame_id;
+    let Some(bytes) = entry
+        .image_b64
+        .as_deref()
+        .and_then(|image| base64::engine::general_purpose::STANDARD.decode(image).ok())
+    else {
+        return (frame_id, Err("screenshot_processing_failed"));
+    };
+    let ticket = serde_json::json!({
+        "action": "ticket",
+        "frame_id": frame_id,
+        "content_length": bytes.len(),
+        "sha256": screenpipe_core::sync::crypto::compute_checksum(&bytes),
+    });
+    let mut complete = ticket.clone();
+    complete["action"] = serde_json::json!("complete");
+    let result = pipeline
+        .upload(&bytes, "image/jpeg", &ticket, &complete)
+        .await
+        .map(|_| ())
+        .map_err(|error| {
+            // Storage errors can include the presigned URL or its response body.
+            let detail = match error {
+                screenpipe_sync::SyncError::StorageRejected(_) => {
+                    "storage rejected the screenshot upload".to_owned()
+                }
+                screenpipe_sync::SyncError::StorageTransient(_) => {
+                    "screenshot storage temporarily unavailable".to_owned()
+                }
+                error => error.to_string(),
+            };
+            warn!(frame_id, bytes = bytes.len(), error = %detail,
+                "full-quality screenshot upload failed; screenshot remains pending");
+            "screenshot_upload_failed"
+        });
+    (frame_id, result)
 }
 
 async fn post_frame_acknowledgements(
