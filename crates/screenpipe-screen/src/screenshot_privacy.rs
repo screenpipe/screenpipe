@@ -175,9 +175,8 @@ struct CapturedPixels {
 
 #[cfg(target_os = "windows")]
 pub fn uses_positive_selection(_filters: &WindowFilters) -> bool {
-    // Windows always has applicable shell/unknown-surface exclusions. Ordinary
-    // recording therefore crosses the same fail-closed sanitizer even when the
-    // user has not configured a window-name rule.
+    // Windows still needs the display sanitizer for built-in exclusions and
+    // other exclusion sources when there are no user window-name rules.
     true
 }
 
