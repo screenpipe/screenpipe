@@ -31,6 +31,8 @@ pub struct NotificationAction {
     pub id: String,
     pub label: String,
     pub primary: bool,
+    #[serde(default)]
+    is_hd_join: bool,
     /// The original action object, re-serialised. Opaque here; handed back to
     /// rust untouched so the pill reuses the panel's dispatch.
     pub payload: String,
@@ -187,6 +189,7 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
                 .get("primary")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            is_hd_join: false,
             payload: serde_json::to_string(raw).map_err(|_| Refusal::UnusableAction)?,
         });
         if is_join_action(raw) {
@@ -202,20 +205,20 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
 
     let overlapping_meetings = raw_actions
         .iter()
-        .find(|action| {
-            action.get("type").and_then(|v| v.as_str()) == Some("meeting_join")
-                && action
-                    .get("url")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|url| !url.is_empty())
+        .find(|action| is_join_action(action))
+        .and_then(|join| {
+            let remember_choice = join["remember_meeting_join_choice"].as_bool() == Some(true)
+                && meeting_join_mode == "remember";
+            Some(
+                join.get("overlappingMeetings")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|row| parse_overlap(row, hd_offer, remember_choice))
+                    .take(2)
+                    .collect(),
+            )
         })
-        .and_then(|join| join.get("overlappingMeetings"))
-        .and_then(|rows| rows.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|row| parse_overlap(row, hd_offer))
-        .take(2)
-        .collect();
+        .unwrap_or_default();
 
     // Accept both a bare number and a numeric string; the notification store has
     // shipped both shapes.
@@ -278,6 +281,7 @@ fn compound_hd_action(
         id,
         label: "Join with HD".to_string(),
         primary: false,
+        is_hd_join: true,
         payload: serde_json::to_string(&payload).map_err(|_| Refusal::UnusableAction)?,
     })
 }
@@ -285,6 +289,7 @@ fn compound_hd_action(
 fn parse_overlap(
     raw: &serde_json::Value,
     hd_offer: Option<&serde_json::Value>,
+    remember_choice: bool,
 ) -> Option<MeetingOverlap> {
     let title = raw.get("title")?.as_str()?.to_string();
     let detail = raw.get("detail")?.as_str()?.to_string();
@@ -301,6 +306,12 @@ fn parse_overlap(
             {
                 return None;
             }
+            let mut payload = value.clone();
+            let object = payload.as_object_mut()?;
+            object.remove("remember_meeting_join_choice");
+            if remember_choice && hd_offer.is_some() && kind == Some("meeting_join") {
+                object.insert("remember_meeting_join_choice".into(), true.into());
+            }
             Some(NotificationAction {
                 id: value
                     .get("id")
@@ -310,7 +321,8 @@ fn parse_overlap(
                     .to_string(),
                 label: label.to_string(),
                 primary: true,
-                payload: serde_json::to_string(value).ok()?,
+                is_hd_join: false,
+                payload: serde_json::to_string(&payload).ok()?,
             })
         });
     let mut actions = action.into_iter().collect::<Vec<_>>();
@@ -335,7 +347,7 @@ impl Notification {
     }
 
     pub fn split_join_control(&self, actions: &[NotificationAction]) -> bool {
-        self.meeting_join_mode != "ask" && actions.len() == 2
+        self.meeting_join_mode != "ask" && matches!(actions, [_, hd] if hd.is_hd_join)
     }
 
     /// Buttons in paint order: primary first, drawn rightmost, where the pointer
@@ -522,5 +534,48 @@ mod tests {
         let n = parse(r#"{"id":"join","title":"meeting","actions":[{"type":"meeting_join","label":"Join","url":"https://meet.example/primary","overlappingMeetings":[{"title":"Ezra’s support call","detail":"You’re not invited"}]}]}"#).unwrap();
         assert_eq!(n.actions.len(), 1);
         assert!(n.overlapping_meetings[0].actions.is_empty());
+    }
+
+    #[test]
+    fn live_note_actions_do_not_use_the_join_dropdown() {
+        let notification = parse(r#"{
+            "id":"live","title":"Meeting started",
+            "actions":[
+                {"id":"open-live-notes","type":"deeplink","label":"Open note","url":"screenpipe://meeting/1","primary":true},
+                {"type":"api","label":"Open note + HD","url":"/capture/hd/start","method":"POST","body":{"meetingId":1}}
+            ]
+        }"#).unwrap();
+        assert!(notification.is_meeting_card);
+        assert!(!notification.split_join_control(&notification.actions));
+        assert_eq!(notification.actions[1].label, "Open note + HD");
+    }
+
+    #[test]
+    fn secondary_choices_carry_the_primary_remember_policy() {
+        let fixture = r#"{
+            "id":"join","title":"Meeting","meetingJoinMode":"remember",
+            "actions":[
+                {"type":"meeting_join","label":"Join","url":"https://meet.example/primary",
+                 "remember_meeting_join_choice":true,
+                 "overlappingMeetings":[{"title":"Second","detail":"Invited","action":{"type":"meeting_join","label":"Join","url":"https://zoom.example/second"}}]},
+                {"type":"api","label":"+ HD","url":"/capture/hd/start","method":"POST","body":{"boundTo":"prewarm_pending"}}
+            ]
+        }"#;
+        for (payload, remembers) in [
+            (fixture.to_string(), true),
+            (fixture.replace(r#""remember""#, r#""ask""#), false),
+        ] {
+            let notification = parse(&payload).unwrap();
+            let actions = &notification.overlapping_meetings[0].actions;
+            assert_eq!(actions.len(), 2);
+            for action in actions {
+                let data: serde_json::Value = serde_json::from_str(&action.payload).unwrap();
+                assert_eq!(data["url"], "https://zoom.example/second");
+                assert_eq!(
+                    data["remember_meeting_join_choice"].as_bool(),
+                    remembers.then_some(true)
+                );
+            }
+        }
     }
 }
