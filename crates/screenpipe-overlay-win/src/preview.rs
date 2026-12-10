@@ -436,6 +436,8 @@ const MEETING_TOAST: &str = r#"{
     "id": "meeting-join-preview",
     "title": "Product planning starts soon",
     "body": "3:00 PM · synthetic calendar fixture",
+    "meetingJoinMode": "remember",
+    "meetingJoinLastChoice": "hd",
     "actions": [
         {"id":"join-primary", "type":"meeting_join", "label":"Join",
          "url":"https://meet.example/primary", "primary":true,

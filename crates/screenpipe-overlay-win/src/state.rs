@@ -198,6 +198,9 @@ pub struct OverlayState {
     pub meeting_stack_expanded: bool,
     /// Eased geometry progress; 0 is tucked and 1 is fully revealed.
     pub meeting_stack_progress: f32,
+    /// Which meeting card owns the open recording-options menu: 0 is the
+    /// primary card and 1/2 are invited overlap rows.
+    pub meeting_join_menu: Option<u8>,
     pub transcript: Vec<TranscriptItem>,
     /// Lines between the rendered viewport and the newest transcript item.
     /// Owned by the native window; caller state replacement must not reset it.
@@ -235,6 +238,15 @@ pub enum Control {
     MeetingOverlapAction1,
     MeetingOverlapAction2,
     MeetingOverlapAction3,
+    NotificationJoinOptions,
+    NotificationJoinStandard,
+    NotificationJoinHd,
+    MeetingOverlap0JoinOptions,
+    MeetingOverlap0JoinStandard,
+    MeetingOverlap0JoinHd,
+    MeetingOverlap1JoinOptions,
+    MeetingOverlap1JoinStandard,
+    MeetingOverlap1JoinHd,
     TranscriptPin,
     TranscriptOpenNote,
 }

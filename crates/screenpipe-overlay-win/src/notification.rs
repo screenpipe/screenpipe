@@ -55,8 +55,16 @@ pub struct Notification {
     /// Other occurrences attached to the primary `meeting_join` action.
     #[serde(default)]
     pub overlapping_meetings: Vec<MeetingOverlap>,
+    #[serde(default = "default_join_mode")]
+    pub meeting_join_mode: String,
+    #[serde(default)]
+    pub meeting_join_last_choice: Option<String>,
     /// Dismiss itself after this many ms. `None` means it waits for the user.
     pub auto_dismiss_ms: Option<u32>,
+}
+
+fn default_join_mode() -> String {
+    "remember".into()
 }
 
 /// Why a payload was refused. Returned rather than a bare `None` so the caller
@@ -113,6 +121,17 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
+    let meeting_join_mode = match obj.get("meetingJoinMode").and_then(|v| v.as_str()) {
+        Some("ask") => "ask",
+        Some("always-hd") => "always-hd",
+        _ => "remember",
+    }
+    .to_string();
+    let meeting_join_last_choice = obj
+        .get("meetingJoinLastChoice")
+        .and_then(|v| v.as_str())
+        .filter(|v| matches!(*v, "standard" | "hd"))
+        .map(str::to_string);
 
     let is_meeting_card = raw_actions.iter().any(|action| {
         let kind = action.get("type").and_then(|v| v.as_str());
@@ -218,6 +237,8 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
         actions,
         is_meeting_card,
         overlapping_meetings,
+        meeting_join_mode,
+        meeting_join_last_choice,
         auto_dismiss_ms,
     })
 }
@@ -307,6 +328,16 @@ fn parse_overlap(
 }
 
 impl Notification {
+    pub fn prefers_hd(&self) -> bool {
+        self.meeting_join_mode == "always-hd"
+            || (self.meeting_join_mode == "remember"
+                && self.meeting_join_last_choice.as_deref() == Some("hd"))
+    }
+
+    pub fn split_join_control(&self, actions: &[NotificationAction]) -> bool {
+        self.meeting_join_mode != "ask" && actions.len() == 2
+    }
+
     /// Buttons in paint order: primary first, drawn rightmost, where the pointer
     /// already is after reading the title.
     pub fn ordered_actions(&self) -> Vec<&NotificationAction> {

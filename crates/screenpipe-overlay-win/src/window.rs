@@ -1078,6 +1078,7 @@ fn end_hover(hwnd: HWND) {
         let Some(ctx) = ctx_of(hwnd) else { return };
         ctx.state.hovering = false;
         ctx.state.meeting_stack_expanded = false;
+        ctx.state.meeting_join_menu = None;
         ctx.meeting_stack.target = 0.0;
         if !ctx.animations_enabled {
             ctx.meeting_stack.value = 0.0;
@@ -1157,6 +1158,7 @@ fn drain_commands(hwnd: HWND) -> (bool, bool) {
                 s.hovering = ctx.state.hovering;
                 s.meeting_stack_expanded = ctx.state.meeting_stack_expanded;
                 s.meeting_stack_progress = ctx.state.meeting_stack_progress;
+                s.meeting_join_menu = ctx.state.meeting_join_menu;
                 s.hovered_control = ctx.state.hovered_control;
                 s.pressed_control = ctx.state.pressed_control;
                 s.dragging = ctx.state.dragging;
@@ -1194,6 +1196,7 @@ fn drain_commands(hwnd: HWND) -> (bool, bool) {
             }
             Cmd::Notify(n) => {
                 ctx.state.notification = Some(*n);
+                ctx.state.meeting_join_menu = None;
                 ctx.state.meeting_stack_expanded = false;
                 ctx.state.meeting_stack_progress = 0.0;
                 ctx.meeting_stack = Tween::default();
@@ -1201,12 +1204,14 @@ fn drain_commands(hwnd: HWND) -> (bool, bool) {
                 rearm_dismiss = true;
             }
             Cmd::DismissNotification => {
+                ctx.state.meeting_join_menu = None;
                 if ctx.state.notification.take().is_some() {
                     dirty = true;
                     rearm_dismiss = true;
                 }
             }
             Cmd::Show => {
+                ctx.state.meeting_join_menu = None;
                 if show_resets_transcript(ctx.visible.load(Ordering::SeqCst)) {
                     ctx.transcript_scroll.reset();
                     ctx.state.transcript = ctx.transcript_scroll.display().to_vec();
@@ -1229,6 +1234,7 @@ fn drain_commands(hwnd: HWND) -> (bool, bool) {
                 ctx.state.hovered_control = None;
                 ctx.state.pressed_control = None;
                 ctx.state.notification = None;
+                ctx.state.meeting_join_menu = None;
                 ctx.transcript_scroll.reset();
                 ctx.state.transcript = ctx.transcript_scroll.display().to_vec();
                 ctx.state.transcript_scroll_from_latest = 0;
@@ -1476,6 +1482,28 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_LBUTTONDOWN => {
                 let (x, y) = mouse_dip(hwnd, lparam);
                 if let Some(ctx) = ctx_of(hwnd) {
+                    if ctx.state.meeting_join_menu.is_some() {
+                        let hit = ctx.layout.hit_test(x, y);
+                        let belongs_to_menu = hit.is_some_and(|control| {
+                            matches!(
+                                control,
+                                Control::NotificationJoinStandard
+                                    | Control::NotificationJoinHd
+                                    | Control::MeetingOverlap0JoinStandard
+                                    | Control::MeetingOverlap0JoinHd
+                                    | Control::MeetingOverlap1JoinStandard
+                                    | Control::MeetingOverlap1JoinHd
+                                    | Control::NotificationJoinOptions
+                                    | Control::MeetingOverlap0JoinOptions
+                                    | Control::MeetingOverlap1JoinOptions
+                            )
+                        });
+                        if !belongs_to_menu {
+                            ctx.state.meeting_join_menu = None;
+                            apply_state(hwnd);
+                            return LRESULT(0);
+                        }
+                    }
                     ctx.press_origin = Some((x, y));
                     ctx.press_can_drag = ctx.layout.press_can_drag(x, y);
                     ctx.state.pressed_control = ctx.layout.hit_test(x, y);
@@ -1504,7 +1532,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         // Only fire when the release lands on the same control
                         // the press did — dragging off a button cancels it.
                         if ctx.layout.hit_test(x, y) == Some(pressed) {
-                            action = action_for(&ctx.state, pressed);
+                            if matches!(
+                                pressed,
+                                Control::NotificationJoinOptions
+                                    | Control::MeetingOverlap0JoinOptions
+                                    | Control::MeetingOverlap1JoinOptions
+                            ) {
+                                let owner = match pressed {
+                                    Control::NotificationJoinOptions => 0,
+                                    Control::MeetingOverlap0JoinOptions => 1,
+                                    _ => 2,
+                                };
+                                ctx.state.meeting_join_menu =
+                                    (ctx.state.meeting_join_menu != Some(owner)).then_some(owner);
+                            } else {
+                                action = action_for(&ctx.state, pressed);
+                            }
                             // Pinning is the overlay's own state, so it is applied
                             // here rather than reported and echoed back.
                             if pressed == Control::TranscriptPin {
@@ -1520,9 +1563,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                                     | Control::MeetingOverlapAction1
                                     | Control::MeetingOverlapAction2
                                     | Control::MeetingOverlapAction3
+                                    | Control::NotificationJoinStandard
+                                    | Control::NotificationJoinHd
+                                    | Control::MeetingOverlap0JoinStandard
+                                    | Control::MeetingOverlap0JoinHd
+                                    | Control::MeetingOverlap1JoinStandard
+                                    | Control::MeetingOverlap1JoinHd
                                     | Control::NotificationDismiss
                             ) {
                                 ctx.state.notification = None;
+                                ctx.state.meeting_join_menu = None;
                             }
                         }
                     }

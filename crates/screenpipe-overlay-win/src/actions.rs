@@ -49,7 +49,11 @@ pub fn action_for(state: &OverlayState, control: Control) -> Option<String> {
         Control::Audio => return None,
         // Pinning and dismissing are the overlay's own business. Reporting them
         // would invent vocabulary the app does not implement.
-        Control::TranscriptPin | Control::NotificationDismiss => return None,
+        Control::TranscriptPin
+        | Control::NotificationDismiss
+        | Control::NotificationJoinOptions
+        | Control::MeetingOverlap0JoinOptions
+        | Control::MeetingOverlap1JoinOptions => return None,
         Control::TranscriptOpenNote => {
             // The app routes by meeting id; without one there is no note to open.
             let id = state.meeting_id?;
@@ -86,6 +90,39 @@ pub fn action_for(state: &OverlayState, control: Control) -> Option<String> {
             };
             let row = flat_index / 2;
             let action = flat_index % 2;
+            let payload = state
+                .notification
+                .as_ref()?
+                .overlapping_meetings
+                .get(row)?
+                .actions
+                .get(action)?
+                .payload
+                .clone();
+            return Some(format!("{NOTIFICATION_ACTION_PREFIX}{payload}"));
+        }
+        Control::NotificationJoinStandard | Control::NotificationJoinHd => {
+            let index = usize::from(control == Control::NotificationJoinHd);
+            let payload = state
+                .notification
+                .as_ref()?
+                .actions
+                .get(index)?
+                .payload
+                .clone();
+            return Some(format!("{NOTIFICATION_ACTION_PREFIX}{payload}"));
+        }
+        Control::MeetingOverlap0JoinStandard
+        | Control::MeetingOverlap0JoinHd
+        | Control::MeetingOverlap1JoinStandard
+        | Control::MeetingOverlap1JoinHd => {
+            let (row, action) = match control {
+                Control::MeetingOverlap0JoinStandard => (0, 0),
+                Control::MeetingOverlap0JoinHd => (0, 1),
+                Control::MeetingOverlap1JoinStandard => (1, 0),
+                Control::MeetingOverlap1JoinHd => (1, 1),
+                _ => unreachable!(),
+            };
             let payload = state
                 .notification
                 .as_ref()?
