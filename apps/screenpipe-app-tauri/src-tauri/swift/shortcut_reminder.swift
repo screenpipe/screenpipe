@@ -1783,36 +1783,30 @@ private struct OverlayNotificationView: View {
             mainCard.zIndex(3)
         }
         .frame(width: size.width, height: size.height, alignment: align)
+        .contentShape(Rectangle())
+        .onHover(perform: setStackExpanded)
         .onDisappear { collapseTask?.cancel() }
-        .onExitCommand {
-            if recordingOptionsOpen {
-                recordingOptionsOpen = false
-            } else if stackExpanded {
-                toggleStack()
-            }
-        }
     }
 
-    private func toggleStack() {
+    private func setStackExpanded(_ expanded: Bool) {
+        guard !notification.overlaps.isEmpty, expanded != stackExpanded else { return }
         collapseTask?.cancel()
-        if !stackExpanded {
+        let duration = OverlayNotification.overlapAnimationDuration
+        if expanded {
             stackLaidOut = true
             onStackResize(true)
-            withAnimation(reduceMotion ? nil : .timingCurve(0.2, 0.75, 0.25, 1, duration: OverlayNotification.overlapAnimationDuration)) {
-                stackExpanded = true
-            }
+        }
+        withAnimation(reduceMotion ? nil : .timingCurve(0.2, 0.75, 0.25, 1, duration: duration)) {
+            stackExpanded = expanded
+        }
+        guard !expanded else { return }
+        if reduceMotion {
+            finishCollapse()
         } else {
-            withAnimation(reduceMotion ? nil : .timingCurve(0.2, 0.75, 0.25, 1, duration: OverlayNotification.overlapAnimationDuration)) {
-                stackExpanded = false
-            }
-            if reduceMotion {
+            collapseTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+                guard !Task.isCancelled else { return }
                 finishCollapse()
-            } else {
-                collapseTask = Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: UInt64(OverlayNotification.overlapAnimationDuration * 1_000_000_000))
-                    guard !Task.isCancelled else { return }
-                    finishCollapse()
-                }
             }
         }
     }
@@ -1820,27 +1814,6 @@ private struct OverlayNotificationView: View {
     private func finishCollapse() {
         stackLaidOut = false
         onStackResize(false)
-    }
-
-    private var stackToggle: some View {
-        Button(action: toggleStack) {
-            HStack(spacing: s(5)) {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: s(10), weight: .semibold))
-                    .rotationEffect(.degrees(stackExpanded == expandsDown ? 180 : 0))
-                    .accessibilityHidden(true)
-                Text(stackExpanded ? uiText("Hide meetings") :
-                        notification.overlaps.count == 1 ? uiText("1 more meeting") : uiText("2 more meetings"))
-                    .font(Brand.swiftUIMonoFont(size: s(11)))
-                    .lineLimit(1)
-            }
-            .padding(.vertical, s(5))
-            .foregroundColor(.white.opacity(0.75))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(stackExpanded ? uiText("Expanded") : uiText("Collapsed"))
-        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var mainCard: some View {
@@ -1929,9 +1902,7 @@ private struct OverlayNotificationView: View {
             }
             .padding(.trailing, recordingOptionsOpen ? s(recordingOptionsWidth + 8) : 0)
             HStack(spacing: s(8)) {
-                if !notification.overlaps.isEmpty {
-                    stackToggle
-                } else if notification.joinAction != nil, let status = joinChoiceStatus {
+                if notification.joinAction != nil, let status = joinChoiceStatus {
                     Text(status)
                         .font(Brand.swiftUIMonoFont(size: s(11)))
                         .foregroundColor(.white.opacity(0.66))

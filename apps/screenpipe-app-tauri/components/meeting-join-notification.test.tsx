@@ -43,12 +43,11 @@ describe("shared desktop join card", () => {
         { title: "Support call", detail: "3:00 PM · You’re not invited" },
         { title: "Product feedback", detail: "3:00 PM · You’re invited", action: other },
       ] }, actions[1]]} onAction={onAction} />);
-    const disclosure = screen.getByRole("button", { name: "2 more meetings" });
-    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    const stack = container.firstElementChild!;
+    expect(screen.queryByRole("button", { name: /more meetings|hide meetings/i })).toBeNull();
     expect(screen.queryByRole("region", { name: "Support call" })).toBeNull();
-    expect(container.firstElementChild).toHaveStyle({ height: "134px" });
-    fireEvent.click(disclosure);
-    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(stack).toHaveStyle({ height: "134px" });
+    fireEvent.mouseEnter(stack);
     expect(onStackResize).toHaveBeenCalledWith(460, 236);
     const shared = screen.getByRole("region", { name: "Support call" });
     expect(shared.querySelector("button")).toBeNull();
@@ -56,9 +55,7 @@ describe("shared desktop join card", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Join: Product feedback" })));
     expect(onAction).toHaveBeenCalledTimes(1);
     expect(onAction).toHaveBeenCalledWith(other);
-    fireEvent.keyDown(screen.getByRole("button", { name: "Join: Product feedback" }), { key: "Escape" });
-    expect(disclosure).toHaveFocus();
-    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    fireEvent.mouseLeave(stack);
     expect(screen.queryByRole("button", { name: "Join: Product feedback" })).toBeNull();
     expect(container.firstElementChild).toHaveStyle({ height: "134px" });
   });

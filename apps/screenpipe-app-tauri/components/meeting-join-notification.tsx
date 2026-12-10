@@ -46,9 +46,10 @@ export function MeetingJoinNotification(props: Props) {
   const [pending, setPending] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const optionsId = useId();
-  const stackId = useId();
   const [stackExpanded, setStackExpanded] = useState(false);
-  const stackButton = useRef<HTMLButtonElement>(null);
+  const pointerOverStack = useRef(false);
+  const keyboardInStack = useRef(false);
+  const stackOpen = useRef(false);
   const collapseTimer = useRef<ReturnType<typeof setTimeout> | undefined>();
   useEffect(() => () => clearTimeout(collapseTimer.current), []);
   const optionsButton = useRef<HTMLButtonElement>(null);
@@ -67,7 +68,10 @@ export function MeetingJoinNotification(props: Props) {
   if (!joinChoices && !openNoteChoices) return null;
   const compactHeight = MEETING_JOIN_CARD_HEIGHT + overlaps.length * STACK_PEEK;
   const expandedHeight = MEETING_JOIN_CARD_HEIGHT + overlaps.length * OVERLAP_ROW_HEIGHT;
-  function toggleStack(expanded: boolean) {
+  function updateStack() {
+    const expanded = overlaps.length > 0 && (pointerOverStack.current || keyboardInStack.current);
+    if (expanded === stackOpen.current) return;
+    stackOpen.current = expanded;
     clearTimeout(collapseTimer.current);
     setStackExpanded(expanded);
     const resize = (height: number) => props.onStackResize?.(MEETING_JOIN_CARD_WIDTH * scale, height * scale);
@@ -119,14 +123,28 @@ export function MeetingJoinNotification(props: Props) {
   return (
     <div style={{ position: "relative", width: MEETING_JOIN_CARD_WIDTH, height: stackExpanded ? expandedHeight : compactHeight,
       transform: `scale(${scale})`, transformOrigin: "top left" }}
-      onKeyDown={event => {
-        if (event.key === "Escape" && stackExpanded && !optionsOpen) {
-          event.stopPropagation();
-          toggleStack(false);
-          stackButton.current?.focus();
+      onMouseEnter={() => {
+        pointerOverStack.current = true;
+        updateStack();
+        props.onMouseEnter?.();
+      }}
+      onMouseLeave={() => {
+        pointerOverStack.current = false;
+        updateStack();
+        props.onMouseLeave?.();
+      }}
+      onFocus={event => {
+        if (keyboardInStack.current || event.target.matches(":focus-visible")) {
+          keyboardInStack.current = true;
+          updateStack();
         }
       }}
-      onMouseEnter={props.onMouseEnter} onMouseLeave={props.onMouseLeave}>
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          keyboardInStack.current = false;
+          updateStack();
+        }
+      }}>
     <section aria-label={joinChoices ? ui("Meeting starting") : ui("Meeting detected")} aria-busy={pending}
       style={{ position: "relative", zIndex: 3, boxSizing: "border-box", width: MEETING_JOIN_CARD_WIDTH, height: MEETING_JOIN_CARD_HEIGHT,
         background: "#000", color: "#f2f2f2", border: "1px solid #6b6b6b", borderRadius: 8,
@@ -147,7 +165,6 @@ export function MeetingJoinNotification(props: Props) {
         .meeting-join-dismiss:focus-visible { outline: 2px solid #f2f2f2; outline-offset: -2px; border-radius: 5px; }
         .meeting-overlap-row { transition: transform ${STACK_MOTION_MS}ms cubic-bezier(.2,.75,.25,1); }
         .meeting-overlap-content { transition: opacity 150ms ease; }
-        .meeting-overlap-toggle:hover, .meeting-overlap-toggle:focus-visible { color: #f2f2f2 !important; }
         @media (prefers-reduced-motion: reduce) {
           .meeting-join-action, .meeting-join-dismiss, .meeting-overlap-row, .meeting-overlap-content { transition: none; }
         }
@@ -164,16 +181,7 @@ export function MeetingJoinNotification(props: Props) {
           style={{ background: "transparent", border: 0, color: "#999", padding: 4, cursor: "pointer", borderRadius: 5 }}><X size={16} /></button>}
       </div>
       <div style={{ marginTop: "auto", display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-        {overlaps.length > 0 && (
-          <button type="button" ref={stackButton} className="meeting-overlap-toggle"
-            aria-expanded={stackExpanded} aria-controls={stackId} onClick={() => toggleStack(!stackExpanded)}
-            style={{ display: "flex", alignItems: "center", gap: 5, padding: "5px 0", border: 0,
-              background: "transparent", color: "#bfbfbf", cursor: "pointer", font: "inherit", fontSize: 11 }}>
-            <ChevronDown size={13} aria-hidden="true" style={{ transform: stackExpanded ? "rotate(180deg)" : undefined }} />
-            {stackExpanded ? ui("Hide meetings") : overlaps.length === 1 ? ui("1 more meeting") : ui("2 more meetings")}
-          </button>
-        )}
-        {overlaps.length === 0 && joinChoices && mode !== "ask" && (
+        {joinChoices && mode !== "ask" && (
           <span style={{ fontSize: 11, color: "#a8a8a8", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             {!joinChoices.hd && prefersHD ? ui("HD unavailable")
               : mode === "remember" && props.meetingJoinLastChoice === "hd" ? ui("Last used: HD")
@@ -241,7 +249,7 @@ export function MeetingJoinNotification(props: Props) {
         )}
       </div>
     </section>
-    <div id={stackId} aria-hidden={!stackExpanded} style={{ pointerEvents: stackExpanded ? undefined : "none" }}>
+    <div aria-hidden={!stackExpanded} style={{ pointerEvents: stackExpanded ? undefined : "none" }}>
       {overlaps.map((row, index) => {
         const action = row.action;
         const y = stackExpanded
