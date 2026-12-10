@@ -35,6 +35,13 @@ pub struct NotificationAction {
     pub payload: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeetingOverlap {
+    pub title: String,
+    pub detail: String,
+    pub action: Option<NotificationAction>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Notification {
     pub id: String,
@@ -44,6 +51,9 @@ pub struct Notification {
     /// Meeting alerts use the shared 460×124 card rather than the compact row.
     #[serde(default)]
     pub is_meeting_card: bool,
+    /// Other occurrences attached to the primary `meeting_join` action.
+    #[serde(default)]
+    pub overlapping_meetings: Vec<MeetingOverlap>,
     /// Dismiss itself after this many ms. `None` means it waits for the user.
     pub auto_dismiss_ms: Option<u32>,
 }
@@ -158,6 +168,23 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
         return Err(Refusal::TooManyActions);
     }
 
+    let overlapping_meetings = raw_actions
+        .iter()
+        .find(|action| {
+            action.get("type").and_then(|v| v.as_str()) == Some("meeting_join")
+                && action
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|url| !url.is_empty())
+        })
+        .and_then(|join| join.get("overlappingMeetings"))
+        .and_then(|rows| rows.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(parse_overlap)
+        .take(2)
+        .collect();
+
     // Accept both a bare number and a numeric string; the notification store has
     // shipped both shapes.
     let auto_dismiss_ms = obj.get("autoDismissMs").and_then(|v| {
@@ -177,7 +204,43 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
             .to_string(),
         actions,
         is_meeting_card,
+        overlapping_meetings,
         auto_dismiss_ms,
+    })
+}
+
+fn parse_overlap(raw: &serde_json::Value) -> Option<MeetingOverlap> {
+    let title = raw.get("title")?.as_str()?.to_string();
+    let detail = raw.get("detail")?.as_str()?.to_string();
+    let action = raw
+        .get("action")
+        .filter(|value| value.is_object())
+        .and_then(|value| {
+            let label = value.get("label")?.as_str()?.trim();
+            let kind = value.get("type").and_then(|v| v.as_str());
+            let url = value.get("url").and_then(|v| v.as_str());
+            if label.is_empty()
+                || !matches!(kind, Some("meeting_join" | "link"))
+                || !url.is_some_and(|url| !url.is_empty())
+            {
+                return None;
+            }
+            Some(NotificationAction {
+                id: value
+                    .get("id")
+                    .or_else(|| value.get("action"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(label)
+                    .to_string(),
+                label: label.to_string(),
+                primary: true,
+                payload: serde_json::to_string(value).ok()?,
+            })
+        });
+    Some(MeetingOverlap {
+        title,
+        detail,
+        action,
     })
 }
 
@@ -303,5 +366,23 @@ mod tests {
     fn label_is_the_last_resort_id() {
         let n = parse(r#"{"id":"x","title":"t","actions":[{"label":"snooze"}]}"#).unwrap();
         assert_eq!(n.actions[0].id, "snooze");
+    }
+
+    #[test]
+    fn meeting_join_keeps_context_rows_and_their_selected_urls() {
+        let n = parse(r#"{
+          "id":"join","title":"meeting starting","actions":[{
+            "type":"meeting_join","label":"Join","url":"https://meet.example/primary",
+            "overlappingMeetings":[
+              {"title":"Shared event","detail":"Not invited"},
+              {"title":"Confirmed invite","detail":"Accepted","action":{"type":"meeting_join","label":"Join","url":"https://zoom.example/second"}}
+            ]
+          }] }"#).unwrap();
+        assert_eq!(n.overlapping_meetings.len(), 2);
+        assert!(n.overlapping_meetings[0].action.is_none());
+        let payload: serde_json::Value =
+            serde_json::from_str(&n.overlapping_meetings[1].action.as_ref().unwrap().payload)
+                .unwrap();
+        assert_eq!(payload["url"], "https://zoom.example/second");
     }
 }

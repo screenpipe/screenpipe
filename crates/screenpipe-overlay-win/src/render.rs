@@ -42,7 +42,9 @@ use windows::Win32::Graphics::Imaging::{
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
 use crate::anim::{Equalizer, BAR_COUNT};
-use crate::layout::{notification_action_rects, Layout, Rect, RESTING_OPACITY};
+use crate::layout::{
+    notification_action_rects, overlap_action_rect, Layout, Rect, RESTING_OPACITY,
+};
 use crate::state::{Control, Health, OverlayState};
 use crate::text::{disclosure_hint, display_speaker, ellipsize};
 
@@ -394,6 +396,9 @@ impl Renderer {
             self.draw_transcript(rt, state, t, s);
         }
         if let Some(n) = layout.notification {
+            for (index, row) in layout.meeting_overlaps.iter().enumerate().rev() {
+                self.draw_meeting_overlap(rt, state, *row, index, s);
+            }
             self.draw_notification(rt, state, n, s);
         }
         if let Some(d) = layout.disclosure {
@@ -919,6 +924,89 @@ impl Renderer {
             ),
         );
         self.stroke_round(rt, r, 8.0 * s, 1.0, white(0.42));
+    }
+
+    fn draw_meeting_overlap(
+        &self,
+        rt: &ID2D1RenderTarget,
+        state: &OverlayState,
+        r: Rect,
+        index: usize,
+        s: f32,
+    ) {
+        let Some(row) = state
+            .notification
+            .as_ref()
+            .and_then(|n| n.overlapping_meetings.get(index))
+        else {
+            return;
+        };
+        self.shadow(rt, r, 8.0 * s, 0.55);
+        self.fill_round(rt, r, 8.0 * s, black(0.98));
+        if state.meeting_stack_expanded {
+            self.icon(
+                rt,
+                ICON_TIMELINE,
+                16.0 * s,
+                Rect::new(r.x + 12.0 * s, r.y, 22.0 * s, r.h),
+                white(0.75),
+            );
+            let action_left = row.action.as_ref().map_or(r.right() - 12.0 * s, |_| {
+                overlap_action_rect(r, s).x - 8.0 * s
+            });
+            let text = Rect::new(
+                r.x + 42.0 * s,
+                r.y + 7.0 * s,
+                (action_left - r.x - 42.0 * s).max(20.0),
+                18.0 * s,
+            );
+            self.mono_text(
+                rt,
+                &ellipsize(&row.title, fits(text.w, 13.0 * s)),
+                13.0 * s,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                Align::Leading,
+                text,
+                white(0.95),
+            );
+            self.mono_text(
+                rt,
+                &ellipsize(&row.detail, fits(text.w, 11.0 * s)),
+                11.0 * s,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                Align::Leading,
+                Rect::new(text.x, r.y + 25.0 * s, text.w, 16.0 * s),
+                white(0.68),
+            );
+            if let Some(action) = row.action.as_ref() {
+                let button = overlap_action_rect(r, s);
+                let control = if index == 0 {
+                    Control::MeetingOverlapAction0
+                } else {
+                    Control::MeetingOverlapAction1
+                };
+                self.fill_round(
+                    rt,
+                    button,
+                    5.0 * s,
+                    white(if state.hovered_control == Some(control) {
+                        1.0
+                    } else {
+                        0.92
+                    }),
+                );
+                self.mono_text(
+                    rt,
+                    &ellipsize(&action.label, fits(button.w - 12.0 * s, 12.0 * s)),
+                    12.0 * s,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    Align::Center,
+                    button,
+                    black(1.0),
+                );
+            }
+        }
+        self.stroke_round(rt, r, 8.0 * s, 1.0, white(0.34));
     }
 
     // MARK: live meeting transcript

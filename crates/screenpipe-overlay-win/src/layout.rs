@@ -65,6 +65,9 @@ pub const BASE_NOTIFICATION_W: f32 = 340.0;
 pub const BASE_NOTIFICATION_H: f32 = 34.0;
 pub const BASE_MEETING_CARD_W: f32 = 460.0;
 pub const BASE_MEETING_CARD_H: f32 = 124.0;
+pub const BASE_MEETING_ROW_H: f32 = 50.0;
+pub const BASE_MEETING_ROW_STEP: f32 = 56.0;
+pub const BASE_MEETING_STACK_PEEK: f32 = 5.0;
 pub const RESTING_OPACITY: f32 = 0.50;
 
 /// Room around the content for the drop shadow. Layered windows composite the
@@ -92,6 +95,7 @@ pub struct Layout {
     pub disclosure: Option<Rect>,
     pub transcript: Option<Rect>,
     pub notification: Option<Rect>,
+    pub meeting_overlaps: Vec<Rect>,
     /// Everything clickable, ordered topmost-first for hit-testing.
     pub hit: Vec<(Control, Rect)>,
     pub scale: f32,
@@ -118,6 +122,7 @@ impl Layout {
             disclosure: self.disclosure.map(m),
             transcript: self.transcript.map(m),
             notification: self.notification.map(m),
+            meeting_overlaps: self.meeting_overlaps.iter().map(|r| m(*r)).collect(),
             hit: self.hit.iter().map(|(c, r)| (*c, m(*r))).collect(),
             scale: self.scale,
         }
@@ -155,6 +160,10 @@ impl Layout {
         .into_iter()
         .flatten()
         .any(|r| with_slack(r).contains(px, py))
+            || self
+                .meeting_overlaps
+                .iter()
+                .any(|r| with_slack(*r).contains(px, py))
     }
 
     /// True when the point is anywhere inside the overlay's own box, painted or
@@ -181,6 +190,10 @@ impl Layout {
     pub fn is_notification_at(&self, px: f32, py: f32) -> bool {
         self.notification
             .is_some_and(|r| with_slack(r).contains(px, py))
+            || self
+                .meeting_overlaps
+                .iter()
+                .any(|r| with_slack(*r).contains(px, py))
     }
 }
 
@@ -246,12 +259,18 @@ pub fn compute(state: &OverlayState) -> Layout {
         ));
     }
     if state.notification.is_some() {
-        let (notification_w, notification_h) = state
+        let (notification_w, mut notification_h) = state
             .notification
             .as_ref()
             .filter(|n| n.is_meeting_card)
             .map(|_| (BASE_MEETING_CARD_W * s, BASE_MEETING_CARD_H * s))
             .unwrap_or((BASE_NOTIFICATION_W * s, BASE_NOTIFICATION_H * s));
+        if let Some(notification) = state.notification.as_ref().filter(|n| n.is_meeting_card) {
+            let step = BASE_MEETING_STACK_PEEK
+                + (BASE_MEETING_ROW_STEP - BASE_MEETING_STACK_PEEK)
+                    * state.meeting_stack_progress.clamp(0.0, 1.0);
+            notification_h += notification.overlapping_meetings.len() as f32 * step * s;
+        }
         blocks.push((Block::Notification, notification_w, notification_h));
     }
 
@@ -292,14 +311,59 @@ pub fn compute(state: &OverlayState) -> Layout {
         disclosure: find(Block::Disclosure),
         transcript: find(Block::Transcript),
         notification: find(Block::Notification),
+        meeting_overlaps: Vec::new(),
         hit: Vec::new(),
         scale: s,
     };
 
     // Topmost-first: attachments sit above the pill in z-order because they
     // overlap it during the open/close animation.
-    if let Some(n) = layout.notification {
+    if let Some(mut n) = layout.notification {
+        if state
+            .notification
+            .as_ref()
+            .is_some_and(|notification| notification.is_meeting_card)
+        {
+            n.h = BASE_MEETING_CARD_H * s;
+            layout.notification = Some(n);
+            let count = state
+                .notification
+                .as_ref()
+                .map_or(0, |notification| notification.overlapping_meetings.len());
+            for index in 0..count {
+                let progress = state.meeting_stack_progress.clamp(0.0, 1.0);
+                let tucked_y = n.bottom() - (BASE_MEETING_ROW_H - 6.0) * s
+                    + (index + 1) as f32 * BASE_MEETING_STACK_PEEK * s;
+                let open_y = n.bottom() + (6.0 + index as f32 * BASE_MEETING_ROW_STEP) * s;
+                let y = tucked_y + (open_y - tucked_y) * progress;
+                let inset = 10.0 * (index + 1) as f32 * s * (1.0 - progress);
+                layout.meeting_overlaps.push(Rect::new(
+                    n.x + inset,
+                    y,
+                    n.w - inset * 2.0,
+                    BASE_MEETING_ROW_H * s,
+                ));
+            }
+        }
         layout.hit.extend(notification_hits(state, n, s));
+        if state.meeting_stack_expanded {
+            for (index, row) in layout.meeting_overlaps.iter().enumerate() {
+                if state
+                    .notification
+                    .as_ref()
+                    .and_then(|notification| notification.overlapping_meetings.get(index))
+                    .and_then(|overlap| overlap.action.as_ref())
+                    .is_some()
+                {
+                    let control = if index == 0 {
+                        Control::MeetingOverlapAction0
+                    } else {
+                        Control::MeetingOverlapAction1
+                    };
+                    layout.hit.push((control, overlap_action_rect(*row, s)));
+                }
+            }
+        }
     }
     if let Some(t) = layout.transcript {
         layout.hit.extend(transcript_hits(t, s));
@@ -473,6 +537,10 @@ pub fn notification_action_rects(state: &OverlayState, r: Rect, s: f32) -> Vec<(
         right -= w + 6.0 * s;
     }
     out
+}
+
+pub fn overlap_action_rect(r: Rect, s: f32) -> Rect {
+    Rect::new(r.right() - 76.0 * s, r.y + 10.0 * s, 64.0 * s, 30.0 * s)
 }
 
 fn notification_hits(state: &OverlayState, r: Rect, s: f32) -> Vec<(Control, Rect)> {
@@ -898,6 +966,37 @@ mod tests {
         assert!(l.is_in_corridor(0.5, 0.5), "but it is not an exit either");
         assert!(!l.is_in_corridor(-1.0, gap_y), "outside the box is an exit");
         assert!(!l.is_in_corridor(gap_x, l.window.bottom() + 1.0));
+    }
+
+    #[test]
+    fn meeting_rows_tuck_then_expand_with_only_real_actions_hittable() {
+        let mut state = OverlayState {
+            notification: parse(r#"{"id":"join","title":"meeting","actions":[{"type":"meeting_join","label":"Join","url":"https://meet.example/a","overlappingMeetings":[{"title":"Context","detail":"Not invited"},{"title":"Invite","detail":"Accepted","action":{"type":"meeting_join","label":"Join","url":"https://zoom.example/b"}}]}]}"#).ok(),
+            ..Default::default()
+        };
+        let tucked = compute(&state);
+        assert_eq!(tucked.meeting_overlaps.len(), 2);
+        assert!(tucked.meeting_overlaps[0].y < tucked.notification.unwrap().bottom());
+        assert!(!tucked.hit.iter().any(|(control, _)| matches!(
+            control,
+            Control::MeetingOverlapAction0 | Control::MeetingOverlapAction1
+        )));
+
+        state.meeting_stack_expanded = true;
+        state.meeting_stack_progress = 1.0;
+        let open = compute(&state);
+        assert!(open.meeting_overlaps[0].y >= open.notification.unwrap().bottom());
+        assert!(open.window.h > tucked.window.h);
+        assert_eq!(
+            open.hit
+                .iter()
+                .filter(|(control, _)| matches!(
+                    control,
+                    Control::MeetingOverlapAction0 | Control::MeetingOverlapAction1
+                ))
+                .count(),
+            1
+        );
     }
 }
 

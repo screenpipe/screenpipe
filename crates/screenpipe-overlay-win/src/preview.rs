@@ -433,13 +433,20 @@ fn parse_anchor(s: &str) -> Option<Anchor> {
 /// the pill has (dock, disclosure, card, toast) could not be clicked through in
 /// the preview at all until now.
 const MEETING_TOAST: &str = r#"{
-    "id": "meeting-started-42",
-    "title": "meeting detected",
-    "body": "google meet — product sync",
+    "id": "meeting-join-preview",
+    "title": "Product planning starts soon",
+    "body": "3:00 PM · synthetic calendar fixture",
     "actions": [
-        {"label": "open note + HD", "action": "record-hd"},
-        {"label": "open note", "action": "deeplink",
-         "url": "screenpipe://meeting/42", "primary": true}
+        {"id":"join-primary", "type":"meeting_join", "label":"Join and take notes",
+         "url":"https://meet.example/primary", "primary":true,
+         "overlappingMeetings":[
+           {"title":"Shared team event", "detail":"3:00 PM · You’re not invited"},
+           {"title":"Customer feedback", "detail":"3:00 PM · Accepted",
+            "action":{"id":"join-second", "type":"meeting_join", "label":"Join",
+                      "url":"https://zoom.example/second"}}
+         ]},
+        {"id":"join-hd", "type":"meeting_join_hd", "label":"Join with HD",
+         "url":"https://meet.example/primary"}
     ]
 }"#;
 

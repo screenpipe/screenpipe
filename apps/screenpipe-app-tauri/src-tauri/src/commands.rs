@@ -4619,10 +4619,7 @@ pub(crate) async fn deliver_notification_panel(
     #[cfg(target_os = "windows")]
     {
         native_actions::install_shortcut_action_callback(&app_handle);
-        // Use the shared web card for joins; the Win32 pill only supports a
-        // compact row and cannot render the provider/split-control layout.
-        if !meeting_join
-            && notification_belongs_to_overlay(notification_type.as_deref())
+        if notification_belongs_to_overlay(notification_type.as_deref())
             && native_shortcut_reminder::show_notification(&payload)
         {
             info!("meeting notification rendered from the shortcut overlay");

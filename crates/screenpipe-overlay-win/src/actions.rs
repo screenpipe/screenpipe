@@ -73,6 +73,19 @@ pub fn action_for(state: &OverlayState, control: Control) -> Option<String> {
                 .clone();
             return Some(format!("{NOTIFICATION_ACTION_PREFIX}{payload}"));
         }
+        Control::MeetingOverlapAction0 | Control::MeetingOverlapAction1 => {
+            let index = usize::from(control == Control::MeetingOverlapAction1);
+            let payload = state
+                .notification
+                .as_ref()?
+                .overlapping_meetings
+                .get(index)?
+                .action
+                .as_ref()?
+                .payload
+                .clone();
+            return Some(format!("{NOTIFICATION_ACTION_PREFIX}{payload}"));
+        }
     };
     Some(fixed.to_string())
 }
@@ -219,6 +232,19 @@ mod tests {
             let json = serde_json::to_string(&anchor).unwrap();
             assert_eq!(json.trim_matches('"'), anchor_slug(anchor));
         }
+    }
+
+    #[test]
+    fn second_confirmed_invite_dispatches_its_own_url() {
+        let state = OverlayState {
+            notification: parse(r#"{"id":"join","title":"meeting","actions":[{"type":"meeting_join","label":"Join","url":"https://meet.example/a","overlappingMeetings":[{"title":"Context","detail":"Shared"},{"title":"Confirmed","detail":"Accepted","action":{"type":"meeting_join","label":"Join","url":"https://zoom.example/second"}}]}]}"#).ok(),
+            ..Default::default()
+        };
+        assert_eq!(action_for(&state, Control::MeetingOverlapAction0), None);
+        let fired = action_for(&state, Control::MeetingOverlapAction1).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(&fired[NOTIFICATION_ACTION_PREFIX.len()..]).unwrap();
+        assert_eq!(payload["url"], "https://zoom.example/second");
     }
 }
 

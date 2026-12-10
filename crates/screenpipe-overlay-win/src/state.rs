@@ -194,6 +194,10 @@ pub struct OverlayState {
     pub shortcut_overlay: String,
 
     pub notification: Option<Notification>,
+    /// Hovering any part of a meeting reminder reveals its tucked occurrences.
+    pub meeting_stack_expanded: bool,
+    /// Eased geometry progress; 0 is tucked and 1 is fully revealed.
+    pub meeting_stack_progress: f32,
     pub transcript: Vec<TranscriptItem>,
     /// Lines between the rendered viewport and the newest transcript item.
     /// Owned by the native window; caller state replacement must not reset it.
@@ -227,6 +231,8 @@ pub enum Control {
     NotificationAction0,
     NotificationAction1,
     NotificationDismiss,
+    MeetingOverlapAction0,
+    MeetingOverlapAction1,
     TranscriptPin,
     TranscriptOpenNote,
 }
