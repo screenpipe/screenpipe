@@ -437,16 +437,17 @@ const MEETING_TOAST: &str = r#"{
     "title": "Product planning starts soon",
     "body": "3:00 PM · synthetic calendar fixture",
     "actions": [
-        {"id":"join-primary", "type":"meeting_join", "label":"Join and take notes",
+        {"id":"join-primary", "type":"meeting_join", "label":"Join",
          "url":"https://meet.example/primary", "primary":true,
          "overlappingMeetings":[
-           {"title":"Shared team event", "detail":"3:00 PM · You’re not invited"},
-           {"title":"Customer feedback", "detail":"3:00 PM · Accepted",
+           {"title":"Ezra’s support call", "detail":"3:00 PM · You’re not invited"},
+           {"title":"Customer feedback", "detail":"3:00 PM · You’re invited",
             "action":{"id":"join-second", "type":"meeting_join", "label":"Join",
                       "url":"https://zoom.example/second"}}
          ]},
-        {"id":"join-hd", "type":"meeting_join_hd", "label":"Join with HD",
-         "url":"https://meet.example/primary"}
+        {"id":"record-hd", "type":"api", "label":"+ HD",
+         "url":"/capture/hd/start", "method":"POST",
+         "body":{"boundTo":"prewarm_pending","source":"windows-native-preview"}}
     ]
 }"#;
 

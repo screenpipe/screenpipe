@@ -1518,6 +1518,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                                     | Control::NotificationAction1
                                     | Control::MeetingOverlapAction0
                                     | Control::MeetingOverlapAction1
+                                    | Control::MeetingOverlapAction2
+                                    | Control::MeetingOverlapAction3
                                     | Control::NotificationDismiss
                             ) {
                                 ctx.state.notification = None;

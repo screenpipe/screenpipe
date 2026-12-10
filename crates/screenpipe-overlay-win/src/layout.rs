@@ -65,8 +65,9 @@ pub const BASE_NOTIFICATION_W: f32 = 340.0;
 pub const BASE_NOTIFICATION_H: f32 = 34.0;
 pub const BASE_MEETING_CARD_W: f32 = 460.0;
 pub const BASE_MEETING_CARD_H: f32 = 124.0;
-pub const BASE_MEETING_ROW_H: f32 = 50.0;
-pub const BASE_MEETING_ROW_STEP: f32 = 56.0;
+pub const BASE_MEETING_CONTEXT_ROW_H: f32 = 50.0;
+pub const BASE_MEETING_INVITE_ROW_H: f32 = 94.0;
+pub const BASE_MEETING_ROW_GAP: f32 = 6.0;
 pub const BASE_MEETING_STACK_PEEK: f32 = 5.0;
 pub const RESTING_OPACITY: f32 = 0.50;
 
@@ -266,10 +267,15 @@ pub fn compute(state: &OverlayState) -> Layout {
             .map(|_| (BASE_MEETING_CARD_W * s, BASE_MEETING_CARD_H * s))
             .unwrap_or((BASE_NOTIFICATION_W * s, BASE_NOTIFICATION_H * s));
         if let Some(notification) = state.notification.as_ref().filter(|n| n.is_meeting_card) {
-            let step = BASE_MEETING_STACK_PEEK
-                + (BASE_MEETING_ROW_STEP - BASE_MEETING_STACK_PEEK)
-                    * state.meeting_stack_progress.clamp(0.0, 1.0);
-            notification_h += notification.overlapping_meetings.len() as f32 * step * s;
+            let progress = state.meeting_stack_progress.clamp(0.0, 1.0);
+            let open_height: f32 = notification
+                .overlapping_meetings
+                .iter()
+                .map(|row| meeting_overlap_height(row) + BASE_MEETING_ROW_GAP)
+                .sum();
+            let tucked_height =
+                notification.overlapping_meetings.len() as f32 * BASE_MEETING_STACK_PEEK;
+            notification_h += (tucked_height + (open_height - tucked_height) * progress) * s;
         }
         blocks.push((Block::Notification, notification_w, notification_h));
     }
@@ -330,19 +336,26 @@ pub fn compute(state: &OverlayState) -> Layout {
                 .notification
                 .as_ref()
                 .map_or(0, |notification| notification.overlapping_meetings.len());
+            let mut open_offset = BASE_MEETING_ROW_GAP;
             for index in 0..count {
                 let progress = state.meeting_stack_progress.clamp(0.0, 1.0);
-                let tucked_y = n.bottom() - (BASE_MEETING_ROW_H - 6.0) * s
+                let row_h = state
+                    .notification
+                    .as_ref()
+                    .and_then(|notification| notification.overlapping_meetings.get(index))
+                    .map_or(BASE_MEETING_CONTEXT_ROW_H, meeting_overlap_height);
+                let tucked_y = n.bottom() - (row_h - BASE_MEETING_ROW_GAP) * s
                     + (index + 1) as f32 * BASE_MEETING_STACK_PEEK * s;
-                let open_y = n.bottom() + (6.0 + index as f32 * BASE_MEETING_ROW_STEP) * s;
+                let open_y = n.bottom() + open_offset * s;
                 let y = tucked_y + (open_y - tucked_y) * progress;
                 let inset = 10.0 * (index + 1) as f32 * s * (1.0 - progress);
                 layout.meeting_overlaps.push(Rect::new(
                     n.x + inset,
                     y,
                     n.w - inset * 2.0,
-                    BASE_MEETING_ROW_H * s,
+                    row_h * s,
                 ));
+                open_offset += row_h + BASE_MEETING_ROW_GAP;
             }
         }
         layout.hit.extend(notification_hits(state, n, s));
@@ -352,15 +365,25 @@ pub fn compute(state: &OverlayState) -> Layout {
                     .notification
                     .as_ref()
                     .and_then(|notification| notification.overlapping_meetings.get(index))
-                    .and_then(|overlap| overlap.action.as_ref())
-                    .is_some()
+                    .is_some_and(|overlap| !overlap.actions.is_empty())
                 {
-                    let control = if index == 0 {
-                        Control::MeetingOverlapAction0
-                    } else {
-                        Control::MeetingOverlapAction1
-                    };
-                    layout.hit.push((control, overlap_action_rect(*row, s)));
+                    let actions = state.notification.as_ref().unwrap().overlapping_meetings[index]
+                        .actions
+                        .as_slice();
+                    layout.hit.extend(
+                        meeting_action_rects(*row, s, actions)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(action_index, rect)| {
+                                let control = match (index, action_index) {
+                                    (0, 0) => Control::MeetingOverlapAction0,
+                                    (0, _) => Control::MeetingOverlapAction1,
+                                    (1, 0) => Control::MeetingOverlapAction2,
+                                    _ => Control::MeetingOverlapAction3,
+                                };
+                                (control, rect)
+                            }),
+                    );
                 }
             }
         }
@@ -477,35 +500,16 @@ pub fn notification_action_rects(state: &OverlayState, r: Rect, s: f32) -> Vec<(
         return Vec::new();
     };
     if n.is_meeting_card {
-        let pad = 14.0 * s;
-        let button_height = 36.0 * s;
-        let max_group_width = (r.w - pad * 2.0).max(0.0);
         let ordered = n.ordered_actions();
-        let mut widths: Vec<f32> = ordered
-            .iter()
-            .take(crate::notification::MAX_ACTIONS)
-            .map(|a| (a.label.chars().count() as f32 * 7.8 + 24.0) * s)
-            .collect();
-        let total: f32 = widths.iter().sum();
-        if total > max_group_width && total > 0.0 {
-            let factor = max_group_width / total;
-            for width in &mut widths {
-                *width *= factor;
-            }
-        }
-        let mut x = r.right() - pad - widths.iter().sum::<f32>();
-        let y = r.bottom() - pad - button_height;
-        return widths
+        return meeting_action_rects(r, s, &ordered)
             .into_iter()
             .enumerate()
-            .map(|(i, width)| {
+            .map(|(i, rect)| {
                 let control = if i == 0 {
                     Control::NotificationAction0
                 } else {
                     Control::NotificationAction1
                 };
-                let rect = Rect::new(x, y, width, button_height);
-                x += width;
                 (control, rect)
             })
             .collect();
@@ -539,8 +543,44 @@ pub fn notification_action_rects(state: &OverlayState, r: Rect, s: f32) -> Vec<(
     out
 }
 
-pub fn overlap_action_rect(r: Rect, s: f32) -> Rect {
-    Rect::new(r.right() - 76.0 * s, r.y + 10.0 * s, 64.0 * s, 30.0 * s)
+fn meeting_overlap_height(row: &crate::notification::MeetingOverlap) -> f32 {
+    if row.actions.is_empty() {
+        BASE_MEETING_CONTEXT_ROW_H
+    } else {
+        BASE_MEETING_INVITE_ROW_H
+    }
+}
+
+pub fn meeting_action_rects<T>(r: Rect, s: f32, actions: &[T]) -> Vec<Rect>
+where
+    T: std::borrow::Borrow<crate::notification::NotificationAction>,
+{
+    let pad = 14.0 * s;
+    let button_height = 36.0 * s;
+    let max_group_width = (r.w - pad * 2.0).max(0.0);
+    let mut widths: Vec<f32> = actions
+        .iter()
+        .take(crate::notification::MAX_ACTIONS)
+        .map(|action| {
+            let action = action.borrow();
+            (action.label.chars().count() as f32 * 7.8 + 24.0) * s
+        })
+        .collect();
+    let total: f32 = widths.iter().sum();
+    if total > max_group_width && total > 0.0 {
+        let factor = max_group_width / total;
+        widths.iter_mut().for_each(|width| *width *= factor);
+    }
+    let mut x = r.right() - pad - widths.iter().sum::<f32>();
+    let y = r.bottom() - pad - button_height;
+    widths
+        .into_iter()
+        .map(|width| {
+            let rect = Rect::new(x, y, width, button_height);
+            x += width;
+            rect
+        })
+        .collect()
 }
 
 fn notification_hits(state: &OverlayState, r: Rect, s: f32) -> Vec<(Control, Rect)> {
@@ -979,7 +1019,10 @@ mod tests {
         assert!(tucked.meeting_overlaps[0].y < tucked.notification.unwrap().bottom());
         assert!(!tucked.hit.iter().any(|(control, _)| matches!(
             control,
-            Control::MeetingOverlapAction0 | Control::MeetingOverlapAction1
+            Control::MeetingOverlapAction0
+                | Control::MeetingOverlapAction1
+                | Control::MeetingOverlapAction2
+                | Control::MeetingOverlapAction3
         )));
 
         state.meeting_stack_expanded = true;
@@ -992,11 +1035,55 @@ mod tests {
                 .iter()
                 .filter(|(control, _)| matches!(
                     control,
-                    Control::MeetingOverlapAction0 | Control::MeetingOverlapAction1
+                    Control::MeetingOverlapAction0
+                        | Control::MeetingOverlapAction1
+                        | Control::MeetingOverlapAction2
+                        | Control::MeetingOverlapAction3
                 ))
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn two_joinable_secondary_cards_each_get_the_full_standard_and_hd_footer() {
+        let state = OverlayState {
+            notification: parse(r#"{"id":"join","title":"meeting","actions":[
+              {"type":"meeting_join","label":"Join","url":"https://meet.example/primary","primary":true,
+               "overlappingMeetings":[
+                 {"title":"Second","detail":"Invited","action":{"type":"meeting_join","label":"Join","url":"https://zoom.example/second"}},
+                 {"title":"Third","detail":"Invited","action":{"type":"meeting_join","label":"Join","url":"https://teams.example/third"}}
+               ]},
+              {"type":"api","label":"+ HD","url":"/capture/hd/start","method":"POST","body":{"boundTo":"prewarm_pending"}}
+            ]}"#).ok(),
+            meeting_stack_expanded: true,
+            meeting_stack_progress: 1.0,
+            ..Default::default()
+        };
+        let layout = compute(&state);
+        assert_eq!(layout.meeting_overlaps.len(), 2);
+        assert_eq!(layout.meeting_overlaps[0].h, BASE_MEETING_INVITE_ROW_H);
+        assert_eq!(layout.meeting_overlaps[1].h, BASE_MEETING_INVITE_ROW_H);
+        let overlap_hits: Vec<_> = layout
+            .hit
+            .iter()
+            .filter(|(control, _)| {
+                matches!(
+                    control,
+                    Control::MeetingOverlapAction0
+                        | Control::MeetingOverlapAction1
+                        | Control::MeetingOverlapAction2
+                        | Control::MeetingOverlapAction3
+                )
+            })
+            .collect();
+        assert_eq!(overlap_hits.len(), 4);
+        assert!(overlap_hits.iter().all(|(_, rect)| rect.h == 36.0));
+        let main_hits = notification_action_rects(&state, layout.notification.unwrap(), 1.0);
+        assert_eq!(main_hits.len(), 2);
+        assert!(main_hits
+            .iter()
+            .all(|(_, rect)| rect.h == overlap_hits[0].1.h));
     }
 }
 

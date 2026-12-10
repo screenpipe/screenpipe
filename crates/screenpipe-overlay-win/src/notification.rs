@@ -13,8 +13,9 @@
 //!
 //! Actions carry their original JSON back verbatim. The pill does not interpret
 //! them; it hands the payload to `dispatch_notification_action`, the same path
-//! the standalone panel uses, so "open note" and "+ HD" behave identically on
-//! both surfaces.
+//! the standalone panel uses. Meeting reminders are the one composition step:
+//! the scheduler's validated HD API body is attached to each occurrence's own
+//! `meeting_join` payload as `screen_detail` for the existing native handler.
 //!
 //! Mirrors `OverlayNotification.parse` in `swift/shortcut_reminder.swift`.
 
@@ -39,7 +40,7 @@ pub struct NotificationAction {
 pub struct MeetingOverlap {
     pub title: String,
     pub detail: String,
-    pub action: Option<NotificationAction>,
+    pub actions: Vec<NotificationAction>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -133,8 +134,15 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
                 .is_some_and(|url| url.starts_with("screenpipe://meeting"))
     });
 
+    let hd_offer = raw_actions.iter().find_map(valid_hd_offer);
+    let has_join = raw_actions.iter().any(is_join_action);
     let mut actions = Vec::with_capacity(raw_actions.len());
     for raw in &raw_actions {
+        // A meeting card renders the production HD API offer as a compound
+        // meeting_join action below. Unrelated API actions remain opaque.
+        if has_join && valid_hd_offer(raw).is_some() {
+            continue;
+        }
         let Some(action) = raw.as_object() else {
             return Err(Refusal::UnusableAction);
         };
@@ -162,6 +170,11 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
                 .unwrap_or(false),
             payload: serde_json::to_string(raw).map_err(|_| Refusal::UnusableAction)?,
         });
+        if is_join_action(raw) {
+            if let Some(body) = hd_offer {
+                actions.push(compound_hd_action(raw, body)?);
+            }
+        }
     }
 
     if actions.len() > MAX_ACTIONS {
@@ -181,7 +194,7 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
         .and_then(|rows| rows.as_array())
         .into_iter()
         .flatten()
-        .filter_map(parse_overlap)
+        .filter_map(|row| parse_overlap(row, hd_offer))
         .take(2)
         .collect();
 
@@ -209,7 +222,49 @@ pub fn parse(json: &str) -> Result<Notification, Refusal> {
     })
 }
 
-fn parse_overlap(raw: &serde_json::Value) -> Option<MeetingOverlap> {
+fn is_join_action(value: &serde_json::Value) -> bool {
+    value.get("type").and_then(|v| v.as_str()) == Some("meeting_join")
+        && value
+            .get("url")
+            .and_then(|v| v.as_str())
+            .is_some_and(|url| !url.is_empty())
+}
+
+fn valid_hd_offer(value: &serde_json::Value) -> Option<&serde_json::Value> {
+    (value.get("type").and_then(|v| v.as_str()) == Some("api")
+        && value.get("url").and_then(|v| v.as_str()) == Some("/capture/hd/start")
+        && value.get("method").and_then(|v| v.as_str()) == Some("POST"))
+    .then(|| value.get("body"))
+    .flatten()
+    .filter(|body| body.is_object())
+}
+
+fn compound_hd_action(
+    join: &serde_json::Value,
+    screen_detail: &serde_json::Value,
+) -> Result<NotificationAction, Refusal> {
+    let mut payload = join.clone();
+    let object = payload.as_object_mut().ok_or(Refusal::UnusableAction)?;
+    object.insert("label".into(), serde_json::json!("Join with HD"));
+    object.insert("screen_detail".into(), screen_detail.clone());
+    let id = object
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(|id| format!("{id}-hd"))
+        .unwrap_or_else(|| "join-hd".to_string());
+    object.insert("id".into(), serde_json::json!(id));
+    Ok(NotificationAction {
+        id,
+        label: "Join with HD".to_string(),
+        primary: false,
+        payload: serde_json::to_string(&payload).map_err(|_| Refusal::UnusableAction)?,
+    })
+}
+
+fn parse_overlap(
+    raw: &serde_json::Value,
+    hd_offer: Option<&serde_json::Value>,
+) -> Option<MeetingOverlap> {
     let title = raw.get("title")?.as_str()?.to_string();
     let detail = raw.get("detail")?.as_str()?.to_string();
     let action = raw
@@ -237,10 +292,17 @@ fn parse_overlap(raw: &serde_json::Value) -> Option<MeetingOverlap> {
                 payload: serde_json::to_string(value).ok()?,
             })
         });
+    let mut actions = action.into_iter().collect::<Vec<_>>();
+    if let (Some(standard), Some(body)) = (actions.first(), hd_offer) {
+        let payload: serde_json::Value = serde_json::from_str(&standard.payload).ok()?;
+        if is_join_action(&payload) {
+            actions.push(compound_hd_action(&payload, body).ok()?);
+        }
+    }
     Some(MeetingOverlap {
         title,
         detail,
-        action,
+        actions,
     })
 }
 
@@ -379,10 +441,55 @@ mod tests {
             ]
           }] }"#).unwrap();
         assert_eq!(n.overlapping_meetings.len(), 2);
-        assert!(n.overlapping_meetings[0].action.is_none());
+        assert!(n.overlapping_meetings[0].actions.is_empty());
         let payload: serde_json::Value =
-            serde_json::from_str(&n.overlapping_meetings[1].action.as_ref().unwrap().payload)
-                .unwrap();
+            serde_json::from_str(&n.overlapping_meetings[1].actions[0].payload).unwrap();
         assert_eq!(payload["url"], "https://zoom.example/second");
+    }
+
+    #[test]
+    fn hd_offer_builds_compound_actions_with_each_occurrences_own_url() {
+        let n = parse(r#"{
+          "id":"join","title":"meeting","actions":[
+            {"id":"primary","type":"meeting_join","label":"Join","url":"https://meet.example/primary","primary":true,
+             "overlappingMeetings":[
+               {"title":"Second","detail":"Invited","action":{"id":"second","type":"meeting_join","label":"Join","url":"https://zoom.example/second"}},
+               {"title":"Third","detail":"Invited","action":{"id":"third","type":"meeting_join","label":"Join","url":"https://teams.example/third"}}
+             ]},
+            {"id":"record-hd","type":"api","label":"+ HD","url":"/capture/hd/start","method":"POST","body":{"boundTo":"prewarm_pending","quality":"high"}}
+          ]}"#).unwrap();
+        assert_eq!(n.actions.len(), 2);
+        assert_eq!(n.overlapping_meetings.len(), 2);
+        for (actions, url) in [
+            (&n.actions, "https://meet.example/primary"),
+            (
+                &n.overlapping_meetings[0].actions,
+                "https://zoom.example/second",
+            ),
+            (
+                &n.overlapping_meetings[1].actions,
+                "https://teams.example/third",
+            ),
+        ] {
+            assert_eq!(actions.len(), 2);
+            let standard: serde_json::Value = serde_json::from_str(&actions[0].payload).unwrap();
+            let hd: serde_json::Value = serde_json::from_str(&actions[1].payload).unwrap();
+            assert_eq!(standard["url"], url);
+            assert!(standard.get("screen_detail").is_none());
+            assert_eq!(hd["type"], "meeting_join");
+            assert_eq!(hd["url"], url);
+            assert_eq!(hd["label"], "Join with HD");
+            assert_eq!(
+                hd["screen_detail"],
+                serde_json::json!({"boundTo":"prewarm_pending","quality":"high"})
+            );
+        }
+    }
+
+    #[test]
+    fn no_hd_offer_leaves_only_standard_and_context_has_no_action() {
+        let n = parse(r#"{"id":"join","title":"meeting","actions":[{"type":"meeting_join","label":"Join","url":"https://meet.example/primary","overlappingMeetings":[{"title":"Ezra’s support call","detail":"You’re not invited"}]}]}"#).unwrap();
+        assert_eq!(n.actions.len(), 1);
+        assert!(n.overlapping_meetings[0].actions.is_empty());
     }
 }

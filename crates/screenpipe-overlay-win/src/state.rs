@@ -233,6 +233,8 @@ pub enum Control {
     NotificationDismiss,
     MeetingOverlapAction0,
     MeetingOverlapAction1,
+    MeetingOverlapAction2,
+    MeetingOverlapAction3,
     TranscriptPin,
     TranscriptOpenNote,
 }

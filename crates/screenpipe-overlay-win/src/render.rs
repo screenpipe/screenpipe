@@ -43,7 +43,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
 use crate::anim::{Equalizer, BAR_COUNT};
 use crate::layout::{
-    notification_action_rects, overlap_action_rect, Layout, Rect, RESTING_OPACITY,
+    meeting_action_rects, notification_action_rects, Layout, Rect, RESTING_OPACITY,
 };
 use crate::state::{Control, Health, OverlayState};
 use crate::text::{disclosure_hint, display_speaker, ellipsize};
@@ -951,13 +951,10 @@ impl Renderer {
                 Rect::new(r.x + 12.0 * s, r.y, 22.0 * s, r.h),
                 white(0.75),
             );
-            let action_left = row.action.as_ref().map_or(r.right() - 12.0 * s, |_| {
-                overlap_action_rect(r, s).x - 8.0 * s
-            });
             let text = Rect::new(
                 r.x + 42.0 * s,
                 r.y + 7.0 * s,
-                (action_left - r.x - 42.0 * s).max(20.0),
+                (r.right() - 12.0 * s - r.x - 42.0 * s).max(20.0),
                 18.0 * s,
             );
             self.mono_text(
@@ -978,32 +975,43 @@ impl Renderer {
                 Rect::new(text.x, r.y + 25.0 * s, text.w, 16.0 * s),
                 white(0.68),
             );
-            if let Some(action) = row.action.as_ref() {
-                let button = overlap_action_rect(r, s);
-                let control = if index == 0 {
-                    Control::MeetingOverlapAction0
-                } else {
-                    Control::MeetingOverlapAction1
-                };
-                self.fill_round(
-                    rt,
-                    button,
-                    5.0 * s,
-                    white(if state.hovered_control == Some(control) {
-                        1.0
-                    } else {
-                        0.92
-                    }),
-                );
-                self.mono_text(
-                    rt,
-                    &ellipsize(&action.label, fits(button.w - 12.0 * s, 12.0 * s)),
-                    12.0 * s,
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                    Align::Center,
-                    button,
-                    black(1.0),
-                );
+            let buttons = meeting_action_rects(r, s, &row.actions);
+            if let (Some(first), Some(last)) = (buttons.first(), buttons.last()) {
+                let footer = Rect::new(first.x, first.y, last.right() - first.x, first.h);
+                self.fill_round(rt, footer, 6.0 * s, white(0.92));
+                for (action_index, (button, action)) in buttons.iter().zip(&row.actions).enumerate()
+                {
+                    let control = match (index, action_index) {
+                        (0, 0) => Control::MeetingOverlapAction0,
+                        (0, _) => Control::MeetingOverlapAction1,
+                        (1, 0) => Control::MeetingOverlapAction2,
+                        _ => Control::MeetingOverlapAction3,
+                    };
+                    if state.hovered_control == Some(control) {
+                        self.fill_round(rt, *button, 5.0 * s, black(0.08));
+                    }
+                    self.mono_text(
+                        rt,
+                        &ellipsize(&action.label, fits(button.w - 16.0 * s, 13.0 * s)),
+                        13.0 * s,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        Align::Center,
+                        *button,
+                        black(1.0),
+                    );
+                }
+                for pair in buttons.windows(2) {
+                    self.fill(
+                        rt,
+                        Rect::new(
+                            pair[0].right(),
+                            footer.y + 8.0 * s,
+                            1.0,
+                            footer.h - 16.0 * s,
+                        ),
+                        black(0.15),
+                    );
+                }
             }
         }
         self.stroke_round(rt, r, 8.0 * s, 1.0, white(0.34));
