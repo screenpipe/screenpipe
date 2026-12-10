@@ -1,0 +1,19 @@
+# screenpipe — AI that knows everything you've seen, said, or heard
+# https://screenpipe.com
+
+id: hidden-bun-launch
+invalid:
+  - 'Command::new("bun").output()'
+  - 'std::process::Command::new(r"C:\Screenpipe\BUN.EXE").spawn()'
+  - 'tokio::process::Command::new(&config.bun_path).spawn()'
+  - |
+    fn run() {
+        let executable = find_bun_executable().unwrap();
+        no_window_command("other").spawn();
+        Command::new(&executable).spawn();
+    }
+valid:
+  - 'no_window_command("bun.exe").output()'
+  - 'no_window_command_async(&config.bun_path).spawn()'
+  - 'Command::new("bunyan").spawn()'
+  - 'std::path::Path::new("bun.exe")'
