@@ -10,6 +10,7 @@ use screenpipe_audio::transcription::deepgram::DeepgramTranscriptionConfig;
 use screenpipe_audio::transcription::VocabularyEntry;
 use screenpipe_audio::vad::VadEngineEnum;
 use screenpipe_config::{ChannelConfig, DbConfig, DomainRule, SemanticContextMode, UrlRule};
+use screenpipe_core::pii_removal::PiiRemovalScope;
 use screenpipe_core::Language;
 use screenpipe_screen::PipelineMetrics;
 use std::path::PathBuf;
@@ -50,6 +51,7 @@ pub struct RecordingConfig {
     /// still read saved history directly from the database.
     pub disable_timeline: bool,
     pub use_pii_removal: bool,
+    pub pii_removal_scope: PiiRemovalScope,
     /// Async text PII redaction: runs the background reconciliation
     /// worker over OCR / transcripts / accessibility / ui_events and
     /// overwrites the source columns with the redacted text. Off by
@@ -316,6 +318,7 @@ impl RecordingConfig {
             semantic_context_mode: settings.semantic_context_mode,
             disable_timeline: settings.timeline_cache_disabled(),
             use_pii_removal: settings.use_pii_removal,
+            pii_removal_scope: settings.use_pii_removal.into(),
             async_pii_redaction: settings.async_pii_redaction,
             require_pii_completion: settings.require_pii_completion,
             redact_agent_session_secrets: settings.redact_agent_session_secrets,
@@ -544,7 +547,7 @@ impl RecordingConfig {
             .screenpipe_aec_enabled(self.screenpipe_aec_enabled)
             .deepgram_config(self.deepgram_config.clone())
             .output_path(output_path)
-            .use_pii_removal(self.use_pii_removal)
+            .pii_removal_scope(self.pii_removal_scope)
             .filter_music(self.filter_music)
             .transcription_mode(self.transcription_mode.clone())
             .audio_capture_mode(self.audio_capture_mode.clone())
@@ -568,7 +571,7 @@ impl RecordingConfig {
             ignored_urls: self.ignored_urls.clone(),
             included_urls: self.included_urls.clone(),
             vision_metrics,
-            use_pii_removal: self.use_pii_removal,
+            pii_removal_scope: self.pii_removal_scope,
             monitor_ids: self.monitor_ids.clone(),
             use_all_monitors: self.use_all_monitors,
             ignore_incognito_windows: self.ignore_incognito_windows,

@@ -9,6 +9,7 @@
 use anyhow::Result;
 use screenpipe_a11y::{ExtractionThreadPriority, UiCaptureConfig, UiRecorder};
 use screenpipe_config::{DomainRule, UrlRule};
+use screenpipe_core::pii_removal::PiiRemovalScope;
 use screenpipe_core::window_pattern::{self, WindowPattern};
 use screenpipe_db::{DatabaseManager, InsertUiEvent};
 use std::collections::VecDeque;
@@ -157,6 +158,7 @@ fn click_enrichment_follows_candidate(
 pub struct UiRecorderConfig {
     /// Enable UI event capture
     pub enabled: bool,
+    pub pii_removal_scope: PiiRemovalScope,
     /// Capture mouse clicks
     pub capture_clicks: bool,
     /// Capture mouse movements (throttled)
@@ -230,6 +232,7 @@ impl Default for UiRecorderConfig {
     fn default() -> Self {
         Self {
             enabled: false, // Opt-in by default
+            pii_removal_scope: PiiRemovalScope::All,
             capture_clicks: true,
             capture_mouse_move: false,
             capture_text: true,
@@ -271,6 +274,8 @@ impl UiRecorderConfig {
     pub fn to_ui_config(&self) -> UiCaptureConfig {
         let mut config = UiCaptureConfig::new();
         config.enabled = self.enabled;
+        config.pii_removal_scope = self.pii_removal_scope;
+        config.apply_pii_removal = self.pii_removal_scope != PiiRemovalScope::Disabled;
         config.capture_clicks = self.capture_clicks;
         config.capture_mouse_move = self.capture_mouse_move;
         config.capture_text = self.capture_text;
@@ -899,7 +904,7 @@ pub async fn start_ui_recording(
 
             match handle.recv_timeout(recv_timeout) {
                 Some(event) => {
-                    let db_event = event.to_db_insert(Some(session_id.clone()));
+                    let mut db_event = event.to_db_insert(Some(session_id.clone()));
                     cancel_scroll_on_focus_change(
                         &mut scroll_burst,
                         &db_event,
@@ -915,6 +920,25 @@ pub async fn start_ui_recording(
                             record_clipboard_events,
                             record_click_events,
                         );
+                    if should_record_event
+                        && config.pii_removal_scope == PiiRemovalScope::SecretsOnly
+                    {
+                        for text in [
+                            &mut db_event.text_content,
+                            &mut db_event.app_name,
+                            &mut db_event.window_title,
+                            &mut db_event.browser_url,
+                            &mut db_event.element_name,
+                            &mut db_event.element_value,
+                            &mut db_event.element_description,
+                            &mut db_event.element_automation_id,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            config.pii_removal_scope.redact_in_place(text);
+                        }
+                    }
                     if should_record_event && batch.try_merge_click_context(&db_event) {
                         continue;
                     }
