@@ -10,7 +10,10 @@ use crate::{
 use anyhow::{anyhow, bail, Context, Result};
 use image::{DynamicImage, Rgba, RgbaImage};
 use screenpipe_a11y::incognito::create_detector;
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 use windows::Win32::{
     Foundation::{GetLastError, SetLastError, BOOL, COLORREF, ERROR_SUCCESS, HWND, LPARAM, RECT},
     Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
@@ -479,6 +482,7 @@ fn clipped_bounds(window: &NativeWindow, monitor: &MonitorData) -> (usize, usize
 fn read_witness<'a>(
     session: &'a mut PrivacySession,
     window: &NativeWindow,
+    first_frame_deadline: Instant,
 ) -> Result<&'a RgbaImage> {
     let identity = (window.id, window.pid);
     if session
@@ -488,22 +492,24 @@ fn read_witness<'a>(
     {
         session.witnesses.remove(&identity);
     }
+    let mut first_frame_wait = Duration::ZERO;
     if let std::collections::hash_map::Entry::Vacant(entry) = session.witnesses.entry(identity) {
         entry.insert(Witness {
             capture: PersistentCapture::new_privacy_window(window.id, window.pid)?,
             scene: window.clone(),
             pixels: None,
         });
+        first_frame_wait = first_frame_deadline.saturating_duration_since(Instant::now());
     }
     let witness = session
         .witnesses
         .get_mut(&identity)
         .expect("witness inserted");
     let previous_sequence = witness.pixels.as_ref().map(|(sequence, _)| *sequence);
-    if let Some(frame) = witness
+    let changed = witness
         .capture
-        .get_changed_native_frame_streaming(Duration::from_secs(2), previous_sequence)?
-    {
+        .get_window_witness_frame(previous_sequence, first_frame_wait);
+    if let Some(frame) = changed.inspect_err(|_| witness.pixels = None)? {
         let image = frame.image.into_rgba8();
         if image.dimensions() != (window.width, window.height) {
             witness.pixels = None;
@@ -519,7 +525,7 @@ fn read_witness<'a>(
         .pixels
         .as_ref()
         .map(|(_, image)| image)
-        .context("window witness has no matching pixels")
+        .context("no matching window witness pixels available yet")
 }
 
 fn mask_changed_regions(
@@ -575,6 +581,11 @@ fn compose_window_screenshot(
     scene: &[NativeWindow],
     session: &mut PrivacySession,
 ) -> Result<DynamicImage> {
+    // Allow newly opened windows to appear in the first screenshot. They share
+    // one sampling period to initialize, and subsequent reads never wait for
+    // an individual window to produce a frame.
+    let period = Duration::from_secs_f64(1.0 / f64::from(crate::screenshot_rate::current()));
+    let first_frame_deadline = Instant::now() + period;
     session.witnesses.retain(|identity, _| {
         scene.iter().any(|window| {
             window.policy == SurfacePolicy::Allowed && (window.id, window.pid) == *identity
@@ -593,13 +604,16 @@ fn compose_window_screenshot(
             && (top..bottom)
                 .any(|y| owners[y * stride + left..y * stride + right].contains(&usize::MAX))
         {
-            if let Ok(image) = read_witness(session, window).inspect_err(|error| {
-                tracing::warn!(
-                    error = %error,
-                    screenshot_outcome = "region_masked",
-                    "Windows isolated window witness unavailable"
-                );
-            }) {
+            if let Ok(image) =
+                read_witness(session, window, first_frame_deadline).inspect_err(|error| {
+                    tracing::warn!(
+                        error = %error,
+                        sampling_period_ms = period.as_secs_f64() * 1000.0,
+                        screenshot_outcome = "region_masked",
+                        "Windows isolated window witness unavailable"
+                    );
+                })
+            {
                 let witness_x = (left as i64 + i64::from(monitor.x) - i64::from(window.x)) as usize;
                 let witness_y = (top as i64 + i64::from(monitor.y) - i64::from(window.y)) as usize;
                 let witness_stride = image.width() as usize;

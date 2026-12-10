@@ -309,6 +309,8 @@ enum FrameReadPolicy {
     Fresh,
     /// Sustained recording may reuse the last pixels while a refresh stays pending.
     CachedWhileRefreshing,
+    /// A desktop screenshot can compose other windows while this one is pending.
+    Available,
 }
 
 impl FrameReadPolicy {
@@ -316,7 +318,7 @@ impl FrameReadPolicy {
         has_texture
             && match self {
                 Self::Fresh => request_complete,
-                Self::CachedWhileRefreshing => true,
+                Self::CachedWhileRefreshing | Self::Available => true,
             }
     }
 }
@@ -1156,6 +1158,28 @@ impl PersistentCapture {
         )
     }
 
+    pub(crate) fn get_window_witness_frame(
+        &self,
+        previous_sequence: Option<u64>,
+        first_frame_wait: Duration,
+    ) -> Result<Option<NativeFrame>> {
+        self.refresh_min_update_interval();
+        let policy = if first_frame_wait.is_zero() {
+            FrameReadPolicy::Available
+        } else {
+            FrameReadPolicy::CachedWhileRefreshing
+        };
+        match self.get_native_frame_inner(first_frame_wait, policy, previous_sequence) {
+            Err(error)
+                if previous_sequence.is_some()
+                    && error.is::<gpu_d3d11::StagingReadbackDeadline>() =>
+            {
+                Ok(None)
+            }
+            result => result,
+        }
+    }
+
     fn get_image_inner(&self, timeout: Duration, policy: FrameReadPolicy) -> Result<DynamicImage> {
         self.get_native_frame_inner(timeout, policy, None)?
             .map(|frame| frame.image)
@@ -1285,6 +1309,9 @@ impl PersistentCapture {
                     return Ok(None);
                 }
                 break;
+            }
+            if policy == FrameReadPolicy::Available {
+                return Ok(None);
             }
             let now = Instant::now();
             if now >= deadline {
