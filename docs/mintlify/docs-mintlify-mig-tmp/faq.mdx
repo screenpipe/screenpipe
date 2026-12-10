@@ -194,6 +194,12 @@ This FAQ is organized around the questions people ask support most often: what t
   ```
 
   Without the flag, the default is always enabled. A bare flag like `--use-pii-removal` still means "enable."
+
+  To keep personal details such as emails, phone numbers and card numbers but still redact credentials, pass `--pii-removal-scope=secrets-only`. Screenpipe then redacts only secrets (passwords, API keys, tokens, private keys and connection strings) from newly captured screen text, input, clipboard and transcripts. It uses pattern matching and doesn't download a redaction model. The default scope is `all`. `--use-pii-removal=false` turns redaction off regardless of the scope.
+
+  ```bash
+  npx -y screenpipe@latest record --pii-removal-scope=secrets-only
+  ```
 </Expandable>
 
 ## Cambiar idioma a español
