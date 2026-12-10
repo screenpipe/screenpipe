@@ -2,8 +2,8 @@
 // https://screenpipe.com
 
 //! Pixel operations for screenshot redaction and native window composition.
-//! Rectangles use output pixels. macOS redacts a captured display here before
-//! returning it; other backends compose positively selected window surfaces.
+//! Rectangles use output pixels. macOS and Windows redact captured displays;
+//! Linux composes positively selected window surfaces.
 use image::{Rgba, RgbaImage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
