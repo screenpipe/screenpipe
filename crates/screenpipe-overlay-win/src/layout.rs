@@ -65,6 +65,10 @@ pub const BASE_NOTIFICATION_W: f32 = 340.0;
 pub const BASE_NOTIFICATION_H: f32 = 34.0;
 pub const BASE_MEETING_CARD_W: f32 = 460.0;
 pub const BASE_MEETING_CARD_H: f32 = 124.0;
+pub const BASE_MEETING_CONTEXT_ROW_H: f32 = 50.0;
+pub const BASE_MEETING_INVITE_ROW_H: f32 = 94.0;
+pub const BASE_MEETING_ROW_GAP: f32 = 6.0;
+pub const BASE_MEETING_STACK_PEEK: f32 = 5.0;
 pub const RESTING_OPACITY: f32 = 0.50;
 
 /// Room around the content for the drop shadow. Layered windows composite the
@@ -92,6 +96,8 @@ pub struct Layout {
     pub disclosure: Option<Rect>,
     pub transcript: Option<Rect>,
     pub notification: Option<Rect>,
+    pub meeting_overlaps: Vec<Rect>,
+    pub meeting_join_menu: Option<Rect>,
     /// Everything clickable, ordered topmost-first for hit-testing.
     pub hit: Vec<(Control, Rect)>,
     pub scale: f32,
@@ -118,6 +124,8 @@ impl Layout {
             disclosure: self.disclosure.map(m),
             transcript: self.transcript.map(m),
             notification: self.notification.map(m),
+            meeting_overlaps: self.meeting_overlaps.iter().map(|r| m(*r)).collect(),
+            meeting_join_menu: self.meeting_join_menu.map(m),
             hit: self.hit.iter().map(|(c, r)| (*c, m(*r))).collect(),
             scale: self.scale,
         }
@@ -151,10 +159,18 @@ impl Layout {
             self.disclosure,
             self.transcript,
             self.notification,
+            self.meeting_join_menu,
         ]
         .into_iter()
         .flatten()
         .any(|r| with_slack(r).contains(px, py))
+            || self
+                .meeting_overlaps
+                .iter()
+                .any(|r| with_slack(*r).contains(px, py))
+            || self
+                .meeting_join_menu
+                .is_some_and(|r| with_slack(r).contains(px, py))
     }
 
     /// True when the point is anywhere inside the overlay's own box, painted or
@@ -181,6 +197,10 @@ impl Layout {
     pub fn is_notification_at(&self, px: f32, py: f32) -> bool {
         self.notification
             .is_some_and(|r| with_slack(r).contains(px, py))
+            || self
+                .meeting_overlaps
+                .iter()
+                .any(|r| with_slack(*r).contains(px, py))
     }
 }
 
@@ -246,12 +266,23 @@ pub fn compute(state: &OverlayState) -> Layout {
         ));
     }
     if state.notification.is_some() {
-        let (notification_w, notification_h) = state
+        let (notification_w, mut notification_h) = state
             .notification
             .as_ref()
             .filter(|n| n.is_meeting_card)
             .map(|_| (BASE_MEETING_CARD_W * s, BASE_MEETING_CARD_H * s))
             .unwrap_or((BASE_NOTIFICATION_W * s, BASE_NOTIFICATION_H * s));
+        if let Some(notification) = state.notification.as_ref().filter(|n| n.is_meeting_card) {
+            let progress = state.meeting_stack_progress.clamp(0.0, 1.0);
+            let open_height: f32 = notification
+                .overlapping_meetings
+                .iter()
+                .map(|row| meeting_overlap_height(row) + BASE_MEETING_ROW_GAP)
+                .sum();
+            let tucked_height =
+                notification.overlapping_meetings.len() as f32 * BASE_MEETING_STACK_PEEK;
+            notification_h += (tucked_height + (open_height - tucked_height) * progress) * s;
+        }
         blocks.push((Block::Notification, notification_w, notification_h));
     }
 
@@ -292,14 +323,137 @@ pub fn compute(state: &OverlayState) -> Layout {
         disclosure: find(Block::Disclosure),
         transcript: find(Block::Transcript),
         notification: find(Block::Notification),
+        meeting_overlaps: Vec::new(),
+        meeting_join_menu: None,
         hit: Vec::new(),
         scale: s,
     };
 
     // Topmost-first: attachments sit above the pill in z-order because they
     // overlap it during the open/close animation.
-    if let Some(n) = layout.notification {
+    if let Some(mut n) = layout.notification {
+        if state
+            .notification
+            .as_ref()
+            .is_some_and(|notification| notification.is_meeting_card)
+        {
+            n.h = BASE_MEETING_CARD_H * s;
+            layout.notification = Some(n);
+            let count = state
+                .notification
+                .as_ref()
+                .map_or(0, |notification| notification.overlapping_meetings.len());
+            let mut open_offset = BASE_MEETING_ROW_GAP;
+            for index in 0..count {
+                let progress = state.meeting_stack_progress.clamp(0.0, 1.0);
+                let row_h = state
+                    .notification
+                    .as_ref()
+                    .and_then(|notification| notification.overlapping_meetings.get(index))
+                    .map_or(BASE_MEETING_CONTEXT_ROW_H, meeting_overlap_height);
+                let tucked_y = n.bottom() - (row_h - BASE_MEETING_ROW_GAP) * s
+                    + (index + 1) as f32 * BASE_MEETING_STACK_PEEK * s;
+                let open_y = n.bottom() + open_offset * s;
+                let y = tucked_y + (open_y - tucked_y) * progress;
+                let inset = 10.0 * (index + 1) as f32 * s * (1.0 - progress);
+                layout.meeting_overlaps.push(Rect::new(
+                    n.x + inset,
+                    y,
+                    n.w - inset * 2.0,
+                    row_h * s,
+                ));
+                open_offset += row_h + BASE_MEETING_ROW_GAP;
+            }
+        }
         layout.hit.extend(notification_hits(state, n, s));
+        if state.meeting_stack_expanded {
+            for (index, row) in layout.meeting_overlaps.iter().enumerate() {
+                if state
+                    .notification
+                    .as_ref()
+                    .and_then(|notification| notification.overlapping_meetings.get(index))
+                    .is_some_and(|overlap| !overlap.actions.is_empty())
+                {
+                    let notification = state.notification.as_ref().unwrap();
+                    let actions = &notification.overlapping_meetings[index].actions;
+                    if notification.split_join_control(actions) {
+                        let (main, chevron) = split_join_rects(*row, s);
+                        layout.hit.push((
+                            match (index, notification.prefers_hd()) {
+                                (0, false) => Control::MeetingOverlapAction0,
+                                (0, true) => Control::MeetingOverlapAction1,
+                                (1, false) => Control::MeetingOverlapAction2,
+                                _ => Control::MeetingOverlapAction3,
+                            },
+                            main,
+                        ));
+                        layout.hit.push((
+                            if index == 0 {
+                                Control::MeetingOverlap0JoinOptions
+                            } else {
+                                Control::MeetingOverlap1JoinOptions
+                            },
+                            chevron,
+                        ));
+                    } else {
+                        layout.hit.extend(
+                            meeting_action_rects(*row, s, actions)
+                                .into_iter()
+                                .enumerate()
+                                .map(|(action_index, rect)| {
+                                    (
+                                        match (index, action_index) {
+                                            (0, 0) => Control::MeetingOverlapAction0,
+                                            (0, _) => Control::MeetingOverlapAction1,
+                                            (1, 0) => Control::MeetingOverlapAction2,
+                                            _ => Control::MeetingOverlapAction3,
+                                        },
+                                        rect,
+                                    )
+                                }),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(owner) = state.meeting_join_menu {
+            let card = if owner == 0 {
+                Some(n)
+            } else {
+                layout.meeting_overlaps.get(owner as usize - 1).copied()
+            };
+            if let Some(card) = card {
+                let menu = join_menu_rect(card, s);
+                layout.meeting_join_menu = Some(menu);
+                let (standard, hd) = join_menu_option_rects(menu, s);
+                layout.hit.insert(
+                    0,
+                    (
+                        if owner == 0 {
+                            Control::NotificationJoinHd
+                        } else if owner == 1 {
+                            Control::MeetingOverlap0JoinHd
+                        } else {
+                            Control::MeetingOverlap1JoinHd
+                        },
+                        hd,
+                    ),
+                );
+                layout.hit.insert(
+                    0,
+                    (
+                        if owner == 0 {
+                            Control::NotificationJoinStandard
+                        } else if owner == 1 {
+                            Control::MeetingOverlap0JoinStandard
+                        } else {
+                            Control::MeetingOverlap1JoinStandard
+                        },
+                        standard,
+                    ),
+                );
+            }
+        }
     }
     if let Some(t) = layout.transcript {
         layout.hit.extend(transcript_hits(t, s));
@@ -413,35 +567,30 @@ pub fn notification_action_rects(state: &OverlayState, r: Rect, s: f32) -> Vec<(
         return Vec::new();
     };
     if n.is_meeting_card {
-        let pad = 14.0 * s;
-        let button_height = 36.0 * s;
-        let max_group_width = (r.w - pad * 2.0).max(0.0);
         let ordered = n.ordered_actions();
-        let mut widths: Vec<f32> = ordered
-            .iter()
-            .take(crate::notification::MAX_ACTIONS)
-            .map(|a| (a.label.chars().count() as f32 * 7.8 + 24.0) * s)
-            .collect();
-        let total: f32 = widths.iter().sum();
-        if total > max_group_width && total > 0.0 {
-            let factor = max_group_width / total;
-            for width in &mut widths {
-                *width *= factor;
-            }
+        if n.split_join_control(&n.actions) {
+            let (main, chevron) = split_join_rects(r, s);
+            return vec![
+                (
+                    if n.prefers_hd() {
+                        Control::NotificationAction1
+                    } else {
+                        Control::NotificationAction0
+                    },
+                    main,
+                ),
+                (Control::NotificationJoinOptions, chevron),
+            ];
         }
-        let mut x = r.right() - pad - widths.iter().sum::<f32>();
-        let y = r.bottom() - pad - button_height;
-        return widths
+        return meeting_action_rects(r, s, &ordered)
             .into_iter()
             .enumerate()
-            .map(|(i, width)| {
+            .map(|(i, rect)| {
                 let control = if i == 0 {
                     Control::NotificationAction0
                 } else {
                     Control::NotificationAction1
                 };
-                let rect = Rect::new(x, y, width, button_height);
-                x += width;
                 (control, rect)
             })
             .collect();
@@ -473,6 +622,76 @@ pub fn notification_action_rects(state: &OverlayState, r: Rect, s: f32) -> Vec<(
         right -= w + 6.0 * s;
     }
     out
+}
+
+fn meeting_overlap_height(row: &crate::notification::MeetingOverlap) -> f32 {
+    if row.actions.is_empty() {
+        BASE_MEETING_CONTEXT_ROW_H
+    } else {
+        BASE_MEETING_INVITE_ROW_H
+    }
+}
+
+pub fn meeting_action_rects<T>(r: Rect, s: f32, actions: &[T]) -> Vec<Rect>
+where
+    T: std::borrow::Borrow<crate::notification::NotificationAction>,
+{
+    let pad = 14.0 * s;
+    let button_height = 36.0 * s;
+    let max_group_width = (r.w - pad * 2.0).max(0.0);
+    let mut widths: Vec<f32> = actions
+        .iter()
+        .take(crate::notification::MAX_ACTIONS)
+        .map(|action| {
+            let action = action.borrow();
+            (action.label.chars().count() as f32 * 7.8 + 24.0) * s
+        })
+        .collect();
+    let total: f32 = widths.iter().sum();
+    if total > max_group_width && total > 0.0 {
+        let factor = max_group_width / total;
+        widths.iter_mut().for_each(|width| *width *= factor);
+    }
+    let mut x = r.right() - pad - widths.iter().sum::<f32>();
+    let y = r.bottom() - pad - button_height;
+    widths
+        .into_iter()
+        .map(|width| {
+            let rect = Rect::new(x, y, width, button_height);
+            x += width;
+            rect
+        })
+        .collect()
+}
+
+pub fn split_join_rects(r: Rect, s: f32) -> (Rect, Rect) {
+    let group_w = 196.0 * s;
+    let h = 36.0 * s;
+    let right = r.right() - 14.0 * s;
+    let y = r.bottom() - 14.0 * s - h;
+    let chevron_w = 36.0 * s;
+    (
+        Rect::new(right - group_w, y, group_w - chevron_w, h),
+        Rect::new(right - chevron_w, y, chevron_w, h),
+    )
+}
+
+pub fn join_menu_rect(card: Rect, s: f32) -> Rect {
+    let (_, chevron) = split_join_rects(card, s);
+    Rect::new(
+        chevron.right() - 276.0 * s,
+        chevron.y - 70.0 * s,
+        276.0 * s,
+        66.0 * s,
+    )
+}
+
+pub fn join_menu_option_rects(menu: Rect, s: f32) -> (Rect, Rect) {
+    let inner = menu.inset(3.0 * s, 3.0 * s);
+    (
+        Rect::new(inner.x, inner.y, inner.w, 30.0 * s),
+        Rect::new(inner.x, inner.y + 30.0 * s, inner.w, 30.0 * s),
+    )
 }
 
 fn notification_hits(state: &OverlayState, r: Rect, s: f32) -> Vec<(Control, Rect)> {
@@ -898,6 +1117,153 @@ mod tests {
         assert!(l.is_in_corridor(0.5, 0.5), "but it is not an exit either");
         assert!(!l.is_in_corridor(-1.0, gap_y), "outside the box is an exit");
         assert!(!l.is_in_corridor(gap_x, l.window.bottom() + 1.0));
+    }
+
+    #[test]
+    fn meeting_rows_tuck_then_expand_with_only_real_actions_hittable() {
+        let mut state = OverlayState {
+            notification: parse(r#"{"id":"join","title":"meeting","actions":[{"type":"meeting_join","label":"Join","url":"https://meet.example/a","overlappingMeetings":[{"title":"Context","detail":"Not invited"},{"title":"Invite","detail":"Accepted","action":{"type":"meeting_join","label":"Join","url":"https://zoom.example/b"}}]}]}"#).ok(),
+            ..Default::default()
+        };
+        let tucked = compute(&state);
+        assert_eq!(tucked.meeting_overlaps.len(), 2);
+        assert!(tucked.meeting_overlaps[0].y < tucked.notification.unwrap().bottom());
+        assert!(!tucked.hit.iter().any(|(control, _)| matches!(
+            control,
+            Control::MeetingOverlapAction0
+                | Control::MeetingOverlapAction1
+                | Control::MeetingOverlapAction2
+                | Control::MeetingOverlapAction3
+        )));
+
+        state.meeting_stack_expanded = true;
+        state.meeting_stack_progress = 1.0;
+        let open = compute(&state);
+        assert!(open.meeting_overlaps[0].y >= open.notification.unwrap().bottom());
+        assert!(open.window.h > tucked.window.h);
+        assert_eq!(
+            open.hit
+                .iter()
+                .filter(|(control, _)| matches!(
+                    control,
+                    Control::MeetingOverlapAction0
+                        | Control::MeetingOverlapAction1
+                        | Control::MeetingOverlapAction2
+                        | Control::MeetingOverlapAction3
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn two_joinable_secondary_cards_each_get_the_full_standard_and_hd_footer() {
+        let state = OverlayState {
+            notification: parse(r#"{"id":"join","title":"meeting","actions":[
+              {"type":"meeting_join","label":"Join","url":"https://meet.example/primary","primary":true,
+               "overlappingMeetings":[
+                 {"title":"Second","detail":"Invited","action":{"type":"meeting_join","label":"Join","url":"https://zoom.example/second"}},
+                 {"title":"Third","detail":"Invited","action":{"type":"meeting_join","label":"Join","url":"https://teams.example/third"}}
+               ]},
+              {"type":"api","label":"+ HD","url":"/capture/hd/start","method":"POST","body":{"boundTo":"prewarm_pending"}}
+            ]}"#).ok(),
+            meeting_stack_expanded: true,
+            meeting_stack_progress: 1.0,
+            ..Default::default()
+        };
+        let layout = compute(&state);
+        assert_eq!(layout.meeting_overlaps.len(), 2);
+        assert_eq!(layout.meeting_overlaps[0].h, BASE_MEETING_INVITE_ROW_H);
+        assert_eq!(layout.meeting_overlaps[1].h, BASE_MEETING_INVITE_ROW_H);
+        let overlap_hits: Vec<_> = layout
+            .hit
+            .iter()
+            .filter(|(control, _)| {
+                matches!(
+                    control,
+                    Control::MeetingOverlapAction0
+                        | Control::MeetingOverlapAction1
+                        | Control::MeetingOverlapAction2
+                        | Control::MeetingOverlapAction3
+                )
+            })
+            .collect();
+        assert_eq!(overlap_hits.len(), 2);
+        assert!(overlap_hits.iter().all(|(_, rect)| rect.h == 36.0));
+        let main_hits = notification_action_rects(&state, layout.notification.unwrap(), 1.0);
+        assert_eq!(main_hits.len(), 2, "default plus menu-only chevron");
+        assert!(main_hits
+            .iter()
+            .all(|(_, rect)| rect.h == overlap_hits[0].1.h));
+    }
+
+    #[test]
+    fn remembered_hd_is_default_chevron_is_menu_only_and_secondary_menu_wins_hit_test() {
+        let mut state = OverlayState {
+            notification: parse(r#"{"id":"join","title":"meeting","meetingJoinMode":"remember","meetingJoinLastChoice":"hd","actions":[
+              {"type":"meeting_join","label":"Join","url":"https://meet.example/primary","primary":true,
+               "overlappingMeetings":[{"title":"Second","detail":"Invited","action":{"type":"meeting_join","label":"Join","url":"https://zoom.example/second"}}]},
+              {"type":"api","label":"+ HD","url":"/capture/hd/start","method":"POST","body":{"boundTo":"pending"}}
+            ]}"#).ok(),
+            meeting_stack_expanded: true,
+            meeting_stack_progress: 1.0,
+            ..Default::default()
+        };
+        let primary = compute(&state);
+        assert!(primary
+            .hit
+            .iter()
+            .any(|(c, _)| *c == Control::NotificationAction1));
+        assert!(primary
+            .hit
+            .iter()
+            .any(|(c, _)| *c == Control::NotificationJoinOptions));
+        assert!(!primary.hit.iter().any(|(c, _)| matches!(
+            c,
+            Control::NotificationJoinStandard | Control::NotificationJoinHd
+        )));
+
+        state.meeting_join_menu = Some(1);
+        let open = compute(&state);
+        let menu = open.meeting_join_menu.expect("secondary menu");
+        assert!(open.is_opaque_at(menu.x + 5.0, menu.y + 5.0));
+        let (standard, hd) = join_menu_option_rects(menu, open.scale);
+        assert_eq!(
+            open.hit_test(standard.x + 5.0, standard.y + 5.0),
+            Some(Control::MeetingOverlap0JoinStandard)
+        );
+        assert_eq!(
+            open.hit_test(hd.x + 5.0, hd.y + 5.0),
+            Some(Control::MeetingOverlap0JoinHd)
+        );
+    }
+
+    #[test]
+    fn ask_mode_keeps_explicit_choices_and_no_hd_offer_has_no_chevron() {
+        let meeting = |suffix: &str| {
+            parse(&format!(r#"{{"id":"join","title":"meeting"{suffix},"actions":[{{"type":"meeting_join","label":"Join","url":"https://meet.example/primary","primary":true}},{{"type":"api","label":"+ HD","url":"/capture/hd/start","method":"POST","body":{{}}}}]}}"#)).unwrap()
+        };
+        let ask = OverlayState {
+            notification: Some(meeting(",\"meetingJoinMode\":\"ask\"")),
+            ..Default::default()
+        };
+        let ask_controls: Vec<_> =
+            notification_action_rects(&ask, compute(&ask).notification.unwrap(), 1.0)
+                .into_iter()
+                .map(|(c, _)| c)
+                .collect();
+        assert_eq!(
+            ask_controls,
+            vec![Control::NotificationAction0, Control::NotificationAction1]
+        );
+
+        let no_hd = OverlayState { notification: parse(r#"{"id":"join","title":"meeting","actions":[{"type":"meeting_join","label":"Join","url":"https://meet.example/primary","primary":true}]}"#).ok(), ..Default::default() };
+        let controls: Vec<_> =
+            notification_action_rects(&no_hd, compute(&no_hd).notification.unwrap(), 1.0)
+                .into_iter()
+                .map(|(c, _)| c)
+                .collect();
+        assert_eq!(controls, vec![Control::NotificationAction0]);
     }
 }
 

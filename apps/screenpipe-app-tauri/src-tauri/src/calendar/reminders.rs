@@ -6,7 +6,7 @@
 //! Only hashed identities and occurrence times are persisted, never join URLs,
 //! titles or attendees. Receipts survive dismissals, inbox deletion and restart.
 
-use super::{snapshots, CalendarEventItem, CalendarSource};
+use super::{snapshots, CalendarEventItem, CalendarSource, ReminderParticipation};
 use crate::store::SettingsStore;
 use chrono::{DateTime, Utc};
 use screenpipe_engine::meeting_watcher::meeting_url_identity;
@@ -31,6 +31,90 @@ pub(crate) struct MeetingPrewarmEvent {
     pub end: String,
     pub meeting_url: Option<String>,
     pub seconds_until_start: i64,
+    #[serde(default)]
+    pub invited: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlaps: Vec<MeetingOverlap>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MeetingOverlap {
+    pub title: String,
+    pub start_display: String,
+    pub detail: String,
+    pub meeting_url: Option<String>,
+    pub calendar_event_url: Option<String>,
+}
+
+const MAX_OVERLAPS: usize = 2;
+
+fn copy_preference(event: &CalendarEventItem) -> (u8, bool) {
+    let evidence = match event.reminder_participation {
+        ReminderParticipation::Accepted => 4,
+        ReminderParticipation::Invited => 3,
+        ReminderParticipation::Declined => 2,
+        ReminderParticipation::NotInvited => 1,
+        ReminderParticipation::Unknown => 0,
+    };
+    (evidence, account_scoped_meet_url(event).is_some())
+}
+
+fn reminder_group(
+    due: &mut Vec<(Occurrence, CalendarEventItem)>,
+) -> Vec<(Occurrence, CalendarEventItem)> {
+    due.sort_by(|(left, left_event), (right, right_event)| {
+        right_event
+            .reminder_participation
+            .cmp(&left_event.reminder_participation)
+            .then(left.start.cmp(&right.start))
+            .then(left.room_key.cmp(&right.room_key))
+    });
+    let Some((first, _)) = due
+        .first()
+        .filter(|(_, event)| event.reminder_participation >= ReminderParticipation::Unknown)
+    else {
+        due.clear();
+        return Vec::new();
+    };
+    let (start, end) = (first.start, first.end);
+    let (group, remaining) = std::mem::take(due)
+        .into_iter()
+        .filter(|(_, event)| event.reminder_participation != ReminderParticipation::Declined)
+        .partition(|(occurrence, _)| occurrence.start < end && occurrence.end > start);
+    *due = remaining;
+    group
+}
+
+fn overlap_details(event: &CalendarEventItem) -> MeetingOverlap {
+    let detail = match event.reminder_participation {
+        ReminderParticipation::Accepted => crate::localization::ui_text("Accepted or hosting"),
+        ReminderParticipation::Invited => crate::localization::ui_text("You’re invited"),
+        ReminderParticipation::Unknown => crate::localization::ui_text("Invite status unknown"),
+        _ => crate::localization::ui_text("You’re not invited"),
+    };
+    let meeting_url = (event.reminder_participation >= ReminderParticipation::Invited)
+        .then(|| account_scoped_meet_url(event).or_else(|| event.meeting_url.clone()))
+        .flatten();
+    let calendar_event_url = (event.reminder_participation == ReminderParticipation::Unknown)
+        .then(|| event.calendar_event_url.as_deref())
+        .flatten()
+        .and_then(|raw| {
+            let url = url::Url::parse(raw).ok()?;
+            let calendar_host = match url.host_str() {
+                Some("calendar.google.com") => true,
+                Some("www.google.com") => url.path() == "/calendar/event",
+                _ => false,
+            };
+            (url.scheme() == "https" && calendar_host).then(|| url.to_string())
+        });
+    MeetingOverlap {
+        title: event.title.clone(),
+        start_display: event.start_display.clone(),
+        detail,
+        meeting_url,
+        calendar_event_url,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,8 +264,7 @@ impl Ledger {
                         // A native or ICS copy can lack the account known by a
                         // connected Google calendar for the same occurrence.
                         Entry::Occupied(mut entry)
-                            if account_scoped_meet_url(&entry.get().1).is_none()
-                                && account_scoped_meet_url(event).is_some() =>
+                            if copy_preference(event) > copy_preference(&entry.get().1) =>
                         {
                             entry.insert((occurrence, event.clone()));
                         }
@@ -318,49 +401,81 @@ async fn run(
         if !enabled || crate::notifications::gate::suppressed_now(&app, Some("meeting"), None) {
             continue;
         }
-        for (occurrence, event) in ledger.due(&snapshot, now, lead) {
-            let joined = match already_joined(&app, &occurrence, &snapshot).await {
-                Ok(joined) => joined,
-                Err(cause) => {
-                    report_failure("active_meeting_read", &cause);
-                    break;
+        let mut eligible = ledger.due(&snapshot, now, lead);
+        if !eligible
+            .iter()
+            .any(|(_, event)| event.reminder_participation >= ReminderParticipation::Unknown)
+        {
+            continue;
+        }
+        match active_bound_event(&app).await {
+            Ok(Some(bound)) => {
+                let mut checked = ledger.clone();
+                eligible.retain(|(occurrence, _)| {
+                    let joined = matches_bound_event(&snapshot, occurrence, &bound);
+                    if joined {
+                        checked.record(occurrence, Disposition::AlreadyJoined);
+                    }
+                    !joined
+                });
+                if checked != ledger {
+                    if let Err(cause) = persist(&path, &checked).await {
+                        report_failure("receipt_write", &cause);
+                        continue;
+                    }
+                    ledger = checked;
                 }
+            }
+            Ok(None) => {}
+            Err(cause) => {
+                report_failure("active_meeting_read", &cause);
+                continue;
+            }
+        }
+
+        loop {
+            let group = reminder_group(&mut eligible);
+            let Some((primary, event)) = group.first() else {
+                break;
             };
+            if primary.start <= Utc::now().timestamp() {
+                eligible.extend(group.into_iter().skip(1));
+                continue;
+            }
             let mut next = ledger.clone();
-            next.record(
-                &occurrence,
-                if joined {
-                    Disposition::AlreadyJoined
-                } else {
-                    Disposition::Emitted
-                },
-            );
-            // Reserve durably before publishing: an event is offered at most
-            // once, even if the user dismisses it or the process restarts.
+            for (occurrence, _) in &group {
+                next.record(occurrence, Disposition::Emitted);
+            }
+            // Reserve the whole offer before publishing, just as for a single
+            // reminder. A newly arrived calendar snapshot can still cancel it.
             if let Err(cause) = persist(&path, &next).await {
                 report_failure("receipt_write", &cause);
                 break;
             }
-            if joined {
-                ledger = next;
-                continue;
-            }
-            // Calendar I/O can finish while the DB/state write is in flight.
-            // Reconcile that new snapshot before offering anything from the
-            // old one; a deletion must win over a pending timer.
-            if snapshots.has_changed().unwrap_or(false) {
+            let seconds_until_start = primary.start - Utc::now().timestamp();
+            if snapshots.has_changed().unwrap_or(false) || seconds_until_start <= 0 {
                 if let Err(cause) = persist(&path, &ledger).await {
                     report_failure("receipt_rollback", &cause);
                     return;
                 }
                 break;
             }
-            let seconds_until_start = occurrence.start - Utc::now().timestamp();
-            if seconds_until_start <= 0 {
-                ledger = next;
-                continue;
+            let mut overlaps: Vec<_> = group
+                .iter()
+                .skip(1)
+                .take(MAX_OVERLAPS)
+                .map(|(_, event)| overlap_details(event))
+                .collect();
+            if let Some(last) = overlaps
+                .last_mut()
+                .filter(|_| group.len() > MAX_OVERLAPS + 1)
+            {
+                last.detail.push_str(&crate::localization::ui_format(
+                    " · {count} more in calendar",
+                    &[("count", (group.len() - MAX_OVERLAPS - 1).to_string())],
+                ));
             }
-            if let Err(error) = publish_reminder(event, seconds_until_start) {
+            if let Err(error) = publish_reminder(event.clone(), seconds_until_start, overlaps) {
                 report_failure("event_publish", &error.to_string());
                 if let Err(cause) = persist(&path, &ledger).await {
                     report_failure("receipt_rollback", &cause);
@@ -369,7 +484,7 @@ async fn run(
                 break;
             }
             ledger = next;
-            info!(occurrence = %occurrence.provider_key, seconds_until_start,
+            info!(occurrence = %primary.provider_key, seconds_until_start,
                 outcome = "event_emitted", "meeting reminder event published");
         }
     }
@@ -400,7 +515,11 @@ fn account_scoped_meet_url(event: &CalendarEventItem) -> Option<String> {
     Some(url.into())
 }
 
-fn publish_reminder(event: CalendarEventItem, seconds_until_start: i64) -> anyhow::Result<()> {
+fn publish_reminder(
+    event: CalendarEventItem,
+    seconds_until_start: i64,
+    overlaps: Vec<MeetingOverlap>,
+) -> anyhow::Result<()> {
     let meeting_url = account_scoped_meet_url(&event).or(event.meeting_url);
     screenpipe_events::send_event(
         "meeting_about_to_start",
@@ -410,6 +529,8 @@ fn publish_reminder(event: CalendarEventItem, seconds_until_start: i64) -> anyho
             end: event.end,
             meeting_url,
             seconds_until_start,
+            invited: event.reminder_participation >= ReminderParticipation::Invited,
+            overlaps,
         },
     )
 }
@@ -429,35 +550,26 @@ fn matches_bound_event(
         })
 }
 
-async fn already_joined(
-    app: &AppHandle,
-    occurrence: &Occurrence,
-    snapshot: &snapshots::CalendarSnapshots,
-) -> Result<bool, String> {
+/// Use the bound occurrence so an active call never hides the next one.
+async fn active_bound_event(app: &AppHandle) -> Result<Option<String>, String> {
     let Some(state) = app.try_state::<crate::recording::RecordingState>() else {
-        return Ok(false);
+        return Ok(None);
     };
     let db = {
         let core = state.server.lock().await;
         core.as_ref().map(|core| core.db.clone())
     };
-    let Some(db) = db else { return Ok(false) };
+    let Some(db) = db else { return Ok(None) };
     let Some(active) = db
         .get_most_recent_active_meeting()
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|error| error.to_string())?
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    // Compare the actual bound event, so being in the previous call does not
-    // hide a reminder for the next one.
-    let bound = db
-        .meeting_calendar_event_id(active.id)
+    db.meeting_calendar_event_id(active.id)
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(bound
-        .as_deref()
-        .is_some_and(|bound| matches_bound_event(snapshot, occurrence, bound)))
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

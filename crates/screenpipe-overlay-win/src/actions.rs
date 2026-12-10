@@ -49,7 +49,11 @@ pub fn action_for(state: &OverlayState, control: Control) -> Option<String> {
         Control::Audio => return None,
         // Pinning and dismissing are the overlay's own business. Reporting them
         // would invent vocabulary the app does not implement.
-        Control::TranscriptPin | Control::NotificationDismiss => return None,
+        Control::TranscriptPin
+        | Control::NotificationDismiss
+        | Control::NotificationJoinOptions
+        | Control::MeetingOverlap0JoinOptions
+        | Control::MeetingOverlap1JoinOptions => return None,
         Control::TranscriptOpenNote => {
             // The app routes by meeting id; without one there is no note to open.
             let id = state.meeting_id?;
@@ -69,6 +73,63 @@ pub fn action_for(state: &OverlayState, control: Control) -> Option<String> {
                 .as_ref()?
                 .ordered_actions()
                 .get(index)?
+                .payload
+                .clone();
+            return Some(format!("{NOTIFICATION_ACTION_PREFIX}{payload}"));
+        }
+        Control::MeetingOverlapAction0
+        | Control::MeetingOverlapAction1
+        | Control::MeetingOverlapAction2
+        | Control::MeetingOverlapAction3 => {
+            let flat_index = match control {
+                Control::MeetingOverlapAction0 => 0,
+                Control::MeetingOverlapAction1 => 1,
+                Control::MeetingOverlapAction2 => 2,
+                Control::MeetingOverlapAction3 => 3,
+                _ => unreachable!(),
+            };
+            let row = flat_index / 2;
+            let action = flat_index % 2;
+            let payload = state
+                .notification
+                .as_ref()?
+                .overlapping_meetings
+                .get(row)?
+                .actions
+                .get(action)?
+                .payload
+                .clone();
+            return Some(format!("{NOTIFICATION_ACTION_PREFIX}{payload}"));
+        }
+        Control::NotificationJoinStandard | Control::NotificationJoinHd => {
+            let index = usize::from(control == Control::NotificationJoinHd);
+            let payload = state
+                .notification
+                .as_ref()?
+                .actions
+                .get(index)?
+                .payload
+                .clone();
+            return Some(format!("{NOTIFICATION_ACTION_PREFIX}{payload}"));
+        }
+        Control::MeetingOverlap0JoinStandard
+        | Control::MeetingOverlap0JoinHd
+        | Control::MeetingOverlap1JoinStandard
+        | Control::MeetingOverlap1JoinHd => {
+            let (row, action) = match control {
+                Control::MeetingOverlap0JoinStandard => (0, 0),
+                Control::MeetingOverlap0JoinHd => (0, 1),
+                Control::MeetingOverlap1JoinStandard => (1, 0),
+                Control::MeetingOverlap1JoinHd => (1, 1),
+                _ => unreachable!(),
+            };
+            let payload = state
+                .notification
+                .as_ref()?
+                .overlapping_meetings
+                .get(row)?
+                .actions
+                .get(action)?
                 .payload
                 .clone();
             return Some(format!("{NOTIFICATION_ACTION_PREFIX}{payload}"));
@@ -218,6 +279,60 @@ mod tests {
         for anchor in Anchor::ALL {
             let json = serde_json::to_string(&anchor).unwrap();
             assert_eq!(json.trim_matches('"'), anchor_slug(anchor));
+        }
+    }
+
+    #[test]
+    fn second_confirmed_invite_dispatches_its_own_url() {
+        let state = OverlayState {
+            notification: parse(r#"{"id":"join","title":"meeting","actions":[{"type":"meeting_join","label":"Join","url":"https://meet.example/a","overlappingMeetings":[{"title":"Context","detail":"Shared"},{"title":"Confirmed","detail":"Accepted","action":{"type":"meeting_join","label":"Join","url":"https://zoom.example/second"}}]}]}"#).ok(),
+            ..Default::default()
+        };
+        assert_eq!(action_for(&state, Control::MeetingOverlapAction0), None);
+        let fired = action_for(&state, Control::MeetingOverlapAction2).unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_str(&fired[NOTIFICATION_ACTION_PREFIX.len()..]).unwrap();
+        assert_eq!(payload["url"], "https://zoom.example/second");
+    }
+
+    #[test]
+    fn primary_and_second_invite_hd_controls_dispatch_independent_compound_payloads() {
+        let state = OverlayState {
+            notification: parse(r#"{"id":"join","title":"meeting","actions":[
+              {"id":"primary","type":"meeting_join","label":"Join","url":"https://meet.example/primary","primary":true,
+               "overlappingMeetings":[{"title":"Second","detail":"Invited","action":{"id":"second","type":"meeting_join","label":"Join","url":"https://zoom.example/second"}}]},
+              {"id":"record-hd","type":"api","label":"+ HD","url":"/capture/hd/start","method":"POST","body":{"boundTo":"prewarm_pending"}}
+            ]}"#).ok(),
+            ..Default::default()
+        };
+        for (control, url) in [
+            (Control::NotificationAction0, "https://meet.example/primary"),
+            (Control::NotificationAction1, "https://meet.example/primary"),
+            (
+                Control::MeetingOverlapAction0,
+                "https://zoom.example/second",
+            ),
+            (
+                Control::MeetingOverlapAction1,
+                "https://zoom.example/second",
+            ),
+        ] {
+            let fired = action_for(&state, control).unwrap();
+            let payload: serde_json::Value =
+                serde_json::from_str(&fired[NOTIFICATION_ACTION_PREFIX.len()..]).unwrap();
+            assert_eq!(payload["url"], url);
+            if matches!(
+                control,
+                Control::NotificationAction1 | Control::MeetingOverlapAction1
+            ) {
+                assert_eq!(payload["type"], "meeting_join");
+                assert_eq!(
+                    payload["screen_detail"],
+                    serde_json::json!({"boundTo":"prewarm_pending"})
+                );
+            } else {
+                assert!(payload.get("screen_detail").is_none());
+            }
         }
     }
 }

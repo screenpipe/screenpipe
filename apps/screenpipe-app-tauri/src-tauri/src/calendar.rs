@@ -28,6 +28,18 @@ pub struct CalendarStatus {
     pub calendar_count: u32,
 }
 
+/// Per-account invite evidence for reminders only. Ordered by reminder priority.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ReminderParticipation {
+    Declined,
+    NotInvited,
+    #[default]
+    Unknown,
+    Invited,
+    Accepted,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarEventItem {
@@ -47,6 +59,10 @@ pub struct CalendarEventItem {
     /// Local join hint for reminders. Excluded from calendar API and bus payloads.
     #[serde(skip)]
     pub(crate) reminder_account_email: Option<String>,
+    #[serde(skip)]
+    pub(crate) reminder_participation: ReminderParticipation,
+    #[serde(skip)]
+    pub(crate) calendar_event_url: Option<String>,
     pub calendar_name: String,
     pub is_all_day: bool,
     /// Source identifier: "native" for OS calendar, "ics" for ICS feeds.
@@ -474,6 +490,13 @@ fn calendar_event_to_item(event: screenpipe_connect::calendar::CalendarEvent) ->
         location: event.location,
         meeting_url: event.meeting_url,
         reminder_account_email: event.current_participant_email,
+        reminder_participation: match event.reminder_participation {
+            screenpipe_connect::calendar::CalendarParticipation::Accepted => ReminderParticipation::Accepted,
+            screenpipe_connect::calendar::CalendarParticipation::Invited => ReminderParticipation::Invited,
+            screenpipe_connect::calendar::CalendarParticipation::NotInvited => ReminderParticipation::NotInvited,
+            screenpipe_connect::calendar::CalendarParticipation::Unknown => ReminderParticipation::Unknown,
+        },
+        calendar_event_url: None,
         calendar_name: event.calendar_name,
         is_all_day: event.is_all_day,
         source: "native".to_string(),
@@ -498,6 +521,8 @@ fn calendar_event_to_item_win(
         location: event.location,
         meeting_url: event.meeting_url,
         reminder_account_email: None,
+        reminder_participation: Default::default(),
+        calendar_event_url: None,
         calendar_name: event.calendar_name,
         is_all_day: event.is_all_day,
         source: "native".to_string(),

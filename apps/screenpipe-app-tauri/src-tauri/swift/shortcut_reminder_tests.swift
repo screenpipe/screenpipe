@@ -652,6 +652,19 @@ private func testJoinScreenDetailChoice() {
     expect(notification.joining(notification.actions[1], captureScreenDetail: true) == notification.actions[1], "non-join actions must stay unchanged")
 }
 
+private func testOverlappingMeetingRows() {
+    let json = """
+    {"id":"stack","title":"meeting starting","actions":[{"id":"primary","label":"Join","type":"meeting_join","url":"https://meet.google.com/example","overlappingMeetings":[{"title":"Support call","detail":"You’re not invited"},{"title":"Product feedback","detail":"You’re invited","action":{"id":"second","label":"Join","type":"meeting_join","url":"https://zoom.us/j/123"}}]}]}
+    """
+    let notification = OverlayNotification.parse(json)!
+    expect(notification.joinAction?.id == "primary", "the primary meeting stays the default")
+    expect(notification.overlaps.count == 2, "both calendar rows should fit")
+    expect(notification.overlaps[0].action == nil, "shared event is context only")
+    expect(notification.overlaps[1].action?.meetingProvider == .zoom, "second invite retains its own join action")
+    expectClose(notification.size(scale: 1.5).height, 201, "the closed stack shows only its edges")
+    expectClose(notification.size(scale: 1.5, stackExpanded: true).height, 354, "the open stack reserves scaled space")
+}
+
 @main
 struct ShortcutReminderTests {
     static func main() {
@@ -678,6 +691,7 @@ struct ShortcutReminderTests {
         testAttachmentStacking()
         testAttachmentStaysOnScreen()
         testJoinScreenDetailChoice()
+        testOverlappingMeetingRows()
         testMeetingProviderIcons()
         testMeetingJoinNotification()
         testWireContract()

@@ -4,7 +4,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { Check, ChevronDown, Video, X } from "lucide-react";
+import { Calendar, Check, ChevronDown, Video, X } from "lucide-react";
 import { useGT } from "gt-react";
 import type { NotificationAction } from "@/lib/notifications/actions";
 import {
@@ -18,6 +18,9 @@ import {
 
 const MEETING_JOIN_CARD_WIDTH = 460;
 const MEETING_JOIN_CARD_HEIGHT = 124;
+const OVERLAP_ROW_HEIGHT = 56;
+const STACK_MOTION_MS = 220;
+const STACK_PEEK = 5;
 const RECORDING_OPTIONS_WIDTH = 276;
 
 interface Props {
@@ -28,6 +31,7 @@ interface Props {
   meetingJoinMode?: MeetingJoinMode;
   meetingJoinLastChoice?: MeetingJoinChoice;
   onOptionsChange?: (open: boolean) => void;
+  onStackResize?: (width: number, height: number) => void;
   onAction: (action: NotificationAction) => Promise<void>;
   onDismiss: () => void;
   onMouseEnter?: () => void;
@@ -42,6 +46,12 @@ export function MeetingJoinNotification(props: Props) {
   const [pending, setPending] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const optionsId = useId();
+  const [stackExpanded, setStackExpanded] = useState(false);
+  const pointerOverStack = useRef(false);
+  const keyboardInStack = useRef(false);
+  const stackOpen = useRef(false);
+  const collapseTimer = useRef<ReturnType<typeof setTimeout> | undefined>();
+  useEffect(() => () => clearTimeout(collapseTimer.current), []);
   const optionsButton = useRef<HTMLButtonElement>(null);
   const firstOption = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (optionsOpen) firstOption.current?.focus(); }, [optionsOpen]);
@@ -51,7 +61,26 @@ export function MeetingJoinNotification(props: Props) {
   };
   const joinChoices = meetingJoinChoices(props.actions);
   const openNoteChoices = joinChoices ? null : meetingOpenNoteChoices(props.actions);
+  const rows = joinChoices?.join.overlappingMeetings;
+  const overlaps = Array.isArray(rows)
+    ? rows.filter(row => row && typeof row.title === "string" && typeof row.detail === "string").slice(0, 2)
+    : [];
   if (!joinChoices && !openNoteChoices) return null;
+  const compactHeight = MEETING_JOIN_CARD_HEIGHT + overlaps.length * STACK_PEEK;
+  const expandedHeight = MEETING_JOIN_CARD_HEIGHT + overlaps.length * OVERLAP_ROW_HEIGHT;
+  function updateStack() {
+    const expanded = overlaps.length > 0 && (pointerOverStack.current || keyboardInStack.current);
+    if (expanded === stackOpen.current) return;
+    stackOpen.current = expanded;
+    clearTimeout(collapseTimer.current);
+    setStackExpanded(expanded);
+    const resize = (height: number) => props.onStackResize?.(MEETING_JOIN_CARD_WIDTH * scale, height * scale);
+    if (expanded || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      resize(expanded ? expandedHeight : compactHeight);
+    } else {
+      collapseTimer.current = setTimeout(() => resize(compactHeight), STACK_MOTION_MS);
+    }
+  }
   const mode = normalizeMeetingJoinMode(props.meetingJoinMode);
   const prefersHD = mode === "always-hd" || (mode === "remember" && props.meetingJoinLastChoice === "hd");
   const hdSelected = Boolean(joinChoices?.hd && prefersHD);
@@ -92,11 +121,32 @@ export function MeetingJoinNotification(props: Props) {
     flex: index === 0 && actionChoices.length > 1 ? "1 1 0" : "0 1 auto",
   });
   return (
-    <div style={{ width: MEETING_JOIN_CARD_WIDTH, height: MEETING_JOIN_CARD_HEIGHT,
-      transform: `scale(${scale})`, transformOrigin: "top left" }}>
+    <div style={{ position: "relative", width: MEETING_JOIN_CARD_WIDTH, height: stackExpanded ? expandedHeight : compactHeight,
+      transform: `scale(${scale})`, transformOrigin: "top left" }}
+      onMouseEnter={() => {
+        pointerOverStack.current = true;
+        updateStack();
+        props.onMouseEnter?.();
+      }}
+      onMouseLeave={() => {
+        pointerOverStack.current = false;
+        updateStack();
+        props.onMouseLeave?.();
+      }}
+      onFocus={event => {
+        if (keyboardInStack.current || event.target.matches(":focus-visible")) {
+          keyboardInStack.current = true;
+          updateStack();
+        }
+      }}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          keyboardInStack.current = false;
+          updateStack();
+        }
+      }}>
     <section aria-label={joinChoices ? ui("Meeting starting") : ui("Meeting detected")} aria-busy={pending}
-      onMouseEnter={props.onMouseEnter} onMouseLeave={props.onMouseLeave}
-      style={{ boxSizing: "border-box", width: MEETING_JOIN_CARD_WIDTH, height: MEETING_JOIN_CARD_HEIGHT,
+      style={{ position: "relative", zIndex: 3, boxSizing: "border-box", width: MEETING_JOIN_CARD_WIDTH, height: MEETING_JOIN_CARD_HEIGHT,
         background: "#000", color: "#f2f2f2", border: "1px solid #6b6b6b", borderRadius: 8,
         padding: 14, display: "flex", flexDirection: "column", gap: 8,
         fontFamily: '"IBM Plex Mono", monospace' }}>
@@ -113,7 +163,11 @@ export function MeetingJoinNotification(props: Props) {
         .meeting-join-option:focus-visible { outline: 1px solid #f2f2f2; outline-offset: -2px; }
         .meeting-join-dismiss:hover { color: #f2f2f2 !important; background: #ffffff1a !important; }
         .meeting-join-dismiss:focus-visible { outline: 2px solid #f2f2f2; outline-offset: -2px; border-radius: 5px; }
-        @media (prefers-reduced-motion: reduce) { .meeting-join-action, .meeting-join-dismiss { transition: none; } }
+        .meeting-overlap-row { transition: transform ${STACK_MOTION_MS}ms cubic-bezier(.2,.75,.25,1); }
+        .meeting-overlap-content { transition: opacity 150ms ease; }
+        @media (prefers-reduced-motion: reduce) {
+          .meeting-join-action, .meeting-join-dismiss, .meeting-overlap-row, .meeting-overlap-content { transition: none; }
+        }
       `}</style>
       <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0, paddingRight: optionsOpen ? RECORDING_OPTIONS_WIDTH + 8 : 0 }}>
         <Video size={20} fill="currentColor" aria-hidden="true" style={{ color: "#bfbfbf", marginTop: 3, flexShrink: 0 }} />
@@ -195,6 +249,39 @@ export function MeetingJoinNotification(props: Props) {
         )}
       </div>
     </section>
+    <div aria-hidden={!stackExpanded} style={{ pointerEvents: stackExpanded ? undefined : "none" }}>
+      {overlaps.map((row, index) => {
+        const action = row.action;
+        const y = stackExpanded
+          ? MEETING_JOIN_CARD_HEIGHT + 6 + index * OVERLAP_ROW_HEIGHT
+          : MEETING_JOIN_CARD_HEIGHT - (OVERLAP_ROW_HEIGHT - 6) + (index + 1) * STACK_PEEK;
+        const widthScale = stackExpanded ? 1 : 1 - .045 * (index + 1);
+        return (
+          <section key={index} aria-label={row.title} className="meeting-overlap-row" style={{
+            position: "absolute", inset: "0 0 auto", zIndex: overlaps.length - index,
+            transform: `translateY(${y}px) scaleX(${widthScale})`,
+            boxSizing: "border-box", height: OVERLAP_ROW_HEIGHT - 6,
+            border: "1px solid #555", borderRadius: 8, background: "#171717",
+            color: "#f2f2f2", fontFamily: '"IBM Plex Mono", monospace',
+          }}>
+            <div className="meeting-overlap-content" style={{ opacity: stackExpanded ? 1 : 0, display: "flex",
+              alignItems: "center", gap: 10, padding: "0 12px", height: "100%" }}>
+              <Calendar size={18} color="#bfbfbf" aria-hidden="true" style={{ flexShrink: 0 }} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div title={row.title} style={{ fontSize: 13, fontWeight: 600, overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>{row.title}</div>
+                <div title={row.detail} style={{ fontSize: 11, color: "#b0b0b0", overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>{row.detail}</div>
+              </div>
+              {action && (action.type === "meeting_join" || action.type === "link") && action.url && (
+                <button type="button" disabled={pending || !stackExpanded} aria-label={`${action.label}: ${row.title}`}
+                  className="meeting-join-action"
+                  style={{ ...buttonStyle, height: 30, background: "#ebebeb", borderRadius: 5, flexShrink: 0 }}
+                  onClick={() => void join(action)}>{action.label}</button>
+              )}
+            </div>
+          </section>
+        );
+      })}
+    </div>
     </div>
   );
 }

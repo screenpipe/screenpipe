@@ -34,6 +34,32 @@ describe("shared desktop join card", () => {
       borderRadius: "6px", background: "rgb(235, 235, 235)",
     });
   });
+  it("stacks shared events without a join button and dispatches the selected invite", async () => {
+    const onAction = vi.fn().mockResolvedValue(undefined);
+    const other: NotificationAction = { type: "meeting_join", label: "Join", url: "https://zoom.us/j/123" };
+    const onStackResize = vi.fn();
+    const { container } = render(<MeetingJoinNotification {...props} onStackResize={onStackResize}
+      actions={[{ ...actions[0], overlappingMeetings: [
+        { title: "Support call", detail: "3:00 PM · You’re not invited" },
+        { title: "Product feedback", detail: "3:00 PM · You’re invited", action: other },
+      ] }, actions[1]]} onAction={onAction} />);
+    const stack = container.firstElementChild!;
+    expect(screen.queryByRole("button", { name: /more meetings|hide meetings/i })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Support call" })).toBeNull();
+    expect(stack).toHaveStyle({ height: "134px" });
+    fireEvent.mouseEnter(stack);
+    expect(onStackResize).toHaveBeenCalledWith(460, 236);
+    const shared = screen.getByRole("region", { name: "Support call" });
+    expect(shared.querySelector("button")).toBeNull();
+    expect(container.firstElementChild).toHaveStyle({ height: "236px" });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Join: Product feedback" })));
+    expect(onAction).toHaveBeenCalledTimes(1);
+    expect(onAction).toHaveBeenCalledWith(other);
+    fireEvent.mouseLeave(stack);
+    expect(screen.queryByRole("button", { name: "Join: Product feedback" })).toBeNull();
+    expect(container.firstElementChild).toHaveStyle({ height: "134px" });
+  });
+
   it("joins normally in one click without starting HD", async () => {
     const onAction = vi.fn().mockResolvedValue(undefined);
     render(<MeetingJoinNotification {...props} onAction={onAction} />);

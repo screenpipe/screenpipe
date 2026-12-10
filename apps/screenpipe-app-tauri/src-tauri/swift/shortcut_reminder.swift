@@ -224,6 +224,13 @@ struct OverlayNotification: Equatable {
     let isMeetingCard: Bool
     let meetingJoinMode: String?
     let meetingJoinLastChoice: String?
+    let overlaps: [Overlap]
+
+    struct Overlap: Equatable {
+        let title: String
+        let detail: String
+        let action: OverlayNotificationAction?
+    }
 
     var joinAction: OverlayNotificationAction? {
         actions.first { $0.isMeetingJoin }
@@ -240,11 +247,17 @@ struct OverlayNotification: Equatable {
 
     static let meetingCardWidth: CGFloat = 460
     static let meetingCardHeight: CGFloat = 124
+    static let overlapRowHeight: CGFloat = 56
+    static let overlapPeek: CGFloat = 5
+    static let overlapAnimationDuration: Double = 0.22
 
-    func size(scale: CGFloat) -> NSSize {
-        NSSize(
+    var primaryCardHeight: CGFloat { isMeetingCard ? Self.meetingCardHeight : kBaseNotificationH }
+
+    func size(scale: CGFloat, stackExpanded: Bool = false) -> NSSize {
+        let stackHeight = CGFloat(overlaps.count) * (stackExpanded ? Self.overlapRowHeight : Self.overlapPeek)
+        return NSSize(
             width: (isMeetingCard ? Self.meetingCardWidth : kBaseNotificationW) * scale,
-            height: (isMeetingCard ? Self.meetingCardHeight : kBaseNotificationH) * scale
+            height: (primaryCardHeight + stackHeight) * scale
         )
     }
 
@@ -288,6 +301,37 @@ struct OverlayNotification: Equatable {
         )
     }
 
+    private static func parseAction(_ action: [String: Any]) -> OverlayNotificationAction? {
+        guard let label = action["label"] as? String, !label.isEmpty else { return nil }
+        let actionId = (action["id"] as? String)
+            ?? (action["action"] as? String)
+            ?? label
+        guard let payloadData = try? JSONSerialization.data(withJSONObject: action),
+              let payload = String(data: payloadData, encoding: .utf8)
+        else { return nil }
+        let screenDetailBody: String?
+        if action["type"] as? String == "api",
+           action["url"] as? String == "/capture/hd/start",
+           action["method"] as? String == "POST",
+           let body = action["body"] as? [String: Any],
+           let encoded = try? JSONSerialization.data(withJSONObject: body) {
+            screenDetailBody = String(data: encoded, encoding: .utf8)
+        } else {
+            screenDetailBody = nil
+        }
+        return OverlayNotificationAction(
+            id: actionId,
+            label: label,
+            primary: (action["primary"] as? Bool) ?? false,
+            payload: payload,
+            isMeetingJoin: action["type"] as? String == "meeting_join",
+            meetingProvider: action["type"] as? String == "meeting_join"
+                ? MeetingJoinProvider.from(url: action["url"] as? String ?? "")
+                : nil,
+            screenDetailBody: screenDetailBody
+        )
+    }
+
     static func parse(_ json: String) -> OverlayNotification? {
         guard let data = json.data(using: .utf8),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -296,35 +340,21 @@ struct OverlayNotification: Equatable {
         else { return nil }
 
         let rawActions = (root["actions"] as? [[String: Any]]) ?? []
-        let actions: [OverlayNotificationAction] = rawActions.compactMap { action in
-            guard let label = action["label"] as? String, !label.isEmpty else { return nil }
-            let actionId = (action["id"] as? String)
-                ?? (action["action"] as? String)
-                ?? label
-            guard let payloadData = try? JSONSerialization.data(withJSONObject: action),
-                  let payload = String(data: payloadData, encoding: .utf8)
+        let actions = rawActions.compactMap(parseAction)
+        let join = rawActions.first { $0["type"] as? String == "meeting_join" }
+        let rows = join?["overlappingMeetings"] as? [Any] ?? []
+        let overlaps = rows.compactMap { raw -> Overlap? in
+            guard let row = raw as? [String: Any],
+                  let title = row["title"] as? String, let detail = row["detail"] as? String
             else { return nil }
-            let screenDetailBody: String?
-            if action["type"] as? String == "api",
-               action["url"] as? String == "/capture/hd/start",
-               action["method"] as? String == "POST",
-               let body = action["body"] as? [String: Any],
-               let encoded = try? JSONSerialization.data(withJSONObject: body) {
-                screenDetailBody = String(data: encoded, encoding: .utf8)
-            } else {
-                screenDetailBody = nil
+            var action: OverlayNotificationAction?
+            if let rawAction = row["action"] as? [String: Any],
+               let type = rawAction["type"] as? String,
+               type == "meeting_join" || type == "link",
+               let url = rawAction["url"] as? String, !url.isEmpty {
+                action = parseAction(rawAction)
             }
-            return OverlayNotificationAction(
-                id: actionId,
-                label: label,
-                primary: (action["primary"] as? Bool) ?? false,
-                payload: payload,
-                isMeetingJoin: action["type"] as? String == "meeting_join",
-                meetingProvider: action["type"] as? String == "meeting_join"
-                    ? MeetingJoinProvider.from(url: action["url"] as? String ?? "")
-                    : nil,
-                screenDetailBody: screenDetailBody
-            )
+            return Overlap(title: title, detail: detail, action: action)
         }
 
         // Two buttons is the most this row can show. Rather than silently drop
@@ -349,7 +379,8 @@ struct OverlayNotification: Equatable {
                     && (action["url"] as? String)?.hasPrefix("screenpipe://meeting") == true
             },
             meetingJoinMode: root["meetingJoinMode"] as? String,
-            meetingJoinLastChoice: root["meetingJoinLastChoice"] as? String
+            meetingJoinLastChoice: root["meetingJoinLastChoice"] as? String,
+            overlaps: Array(overlaps.prefix(2))
         )
     }
 }
@@ -1712,8 +1743,14 @@ private struct OverlayNotificationView: View {
     @State private var hoveredMeetingAction: String?
     @State private var hoveringDismiss = false
     @State private var recordingOptionsOpen = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var stackExpanded = false
+    @State private var stackLaidOut = false
+    @State private var collapseTask: Task<Void, Never>?
     let notification: OverlayNotification
     let scale: CGFloat
+    let expandsDown: Bool
+    let onStackResize: (Bool) -> Void
     let onAction: (OverlayNotificationAction) -> Void
     let onDismiss: () -> Void
 
@@ -1728,6 +1765,58 @@ private struct OverlayNotificationView: View {
     }
 
     var body: some View {
+        let size = notification.size(scale: scale, stackExpanded: stackLaidOut)
+        let align: Alignment = expandsDown ? .top : .bottom
+        ZStack(alignment: align) {
+            ForEach(Array(notification.overlaps.enumerated()), id: \.offset) { index, row in
+                let rowHeight = OverlayNotification.overlapRowHeight
+                let shift = stackExpanded
+                    ? notification.primaryCardHeight + 6 + CGFloat(index) * rowHeight
+                    : notification.primaryCardHeight - (rowHeight - 6) + CGFloat(index + 1) * OverlayNotification.overlapPeek
+                overlapRow(row)
+                    .scaleEffect(x: stackExpanded ? 1 : 1 - 0.045 * CGFloat(index + 1), y: 1)
+                    .offset(y: s(expandsDown ? shift : -shift))
+                    .zIndex(Double(notification.overlaps.count - index))
+                    .allowsHitTesting(stackExpanded)
+                    .accessibilityHidden(!stackExpanded)
+            }
+            mainCard.zIndex(3)
+        }
+        .frame(width: size.width, height: size.height, alignment: align)
+        .contentShape(Rectangle())
+        .onHover(perform: setStackExpanded)
+        .onDisappear { collapseTask?.cancel() }
+    }
+
+    private func setStackExpanded(_ expanded: Bool) {
+        guard !notification.overlaps.isEmpty, expanded != stackExpanded else { return }
+        collapseTask?.cancel()
+        let duration = OverlayNotification.overlapAnimationDuration
+        if expanded {
+            stackLaidOut = true
+            onStackResize(true)
+        }
+        withAnimation(reduceMotion ? nil : .timingCurve(0.2, 0.75, 0.25, 1, duration: duration)) {
+            stackExpanded = expanded
+        }
+        guard !expanded else { return }
+        if reduceMotion {
+            finishCollapse()
+        } else {
+            collapseTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                finishCollapse()
+            }
+        }
+    }
+
+    private func finishCollapse() {
+        stackLaidOut = false
+        onStackResize(false)
+    }
+
+    private var mainCard: some View {
         Group {
             if notification.isMeetingCard {
                 meetingCardContent
@@ -1735,7 +1824,8 @@ private struct OverlayNotificationView: View {
                 compactContent
             }
         }
-        .frame(width: notification.size(scale: scale).width, height: notification.size(scale: scale).height)
+        .frame(width: notification.size(scale: scale).width,
+               height: s(notification.primaryCardHeight))
         .background(Color.black)
         .overlay(alignment: .bottomTrailing) {
             if recordingOptionsOpen, notification.showsJoinOptions, let join = notification.joinAction {
@@ -1744,6 +1834,46 @@ private struct OverlayNotificationView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: s(8)))
         .overlay(RoundedRectangle(cornerRadius: s(8)).stroke(Color.white.opacity(0.42), lineWidth: 1))
+    }
+
+    private func overlapRow(_ row: OverlayNotification.Overlap) -> some View {
+        HStack(spacing: s(10)) {
+            Image(systemName: "calendar")
+                .font(.system(size: s(16)))
+                .foregroundColor(.white.opacity(0.75))
+                .frame(width: s(18))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: s(3)) {
+                Text(row.title)
+                    .font(Brand.swiftUIMonoFont(size: s(13), weight: .semibold))
+                    .foregroundColor(.white.opacity(0.95))
+                Text(row.detail)
+                    .font(Brand.swiftUIMonoFont(size: s(11)))
+                    .foregroundColor(.white.opacity(0.69))
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let action = row.action {
+                Button { onAction(action) } label: {
+                    Text(action.label)
+                        .font(Brand.swiftUIMonoFont(size: s(13), weight: .medium))
+                        .lineLimit(1)
+                        .padding(.horizontal, s(10))
+                        .frame(height: s(30))
+                        .foregroundColor(.black)
+                        .background(Color.white.opacity(0.92))
+                        .clipShape(RoundedRectangle(cornerRadius: s(5)))
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("\(action.label): \(row.title)")
+            }
+        }
+        .opacity(stackExpanded ? 1 : 0)
+        .padding(.horizontal, s(12))
+        .frame(width: s(OverlayNotification.meetingCardWidth), height: s(OverlayNotification.overlapRowHeight - 6))
+        .background(RoundedRectangle(cornerRadius: s(8)).fill(Color(white: 0.09)))
+        .overlay(RoundedRectangle(cornerRadius: s(8)).stroke(Color.white.opacity(0.27), lineWidth: 1))
     }
 
     private var meetingCardContent: some View {
@@ -2165,6 +2295,7 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
     /// Notification currently shown from the pill. Held here rather than on
     /// `metrics` so showing one does not re-render the pill itself.
     private var activeNotification: OverlayNotification?
+    private var notificationStackExpandsDown = true
     private var notificationPresentation = 0
 
     override init() {
@@ -3566,6 +3697,7 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
             notificationDismissWorkItem?.cancel()
             notificationDismissWorkItem = nil
             activeNotification = parsed
+            notificationStackExpandsDown = metrics.disclosureDown
             notificationPresentation &+= 1
             ensureNotificationPanel()
             updateNotificationContent()
@@ -3657,9 +3789,17 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
               let notification = activeNotification else { return }
         // The same panel is reused for compact alerts and larger join cards.
         notificationPanel?.setContentSize(notification.size(scale: gOverlayScale))
+        let presentation = notificationPresentation
         let view = OverlayNotificationView(
             notification: notification,
             scale: gOverlayScale,
+            expandsDown: notificationStackExpandsDown,
+            onStackResize: { [weak self] expanded in
+                guard let self, self.notificationPresentation == presentation,
+                      self.activeNotification != nil else { return }
+                self.notificationPanel?.setContentSize(notification.size(scale: gOverlayScale, stackExpanded: expanded))
+                self.positionNotificationPanel()
+            },
             onAction: { [weak self] action in
                 self?.dismissOverlayNotification()
                 self?.sendAction("notification_action:\(action.payload)")
@@ -3710,7 +3850,7 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
             height: height,
             gap: margin,
             stacked: transcriptStackHeight(),
-            disclosureDown: metrics.disclosureDown,
+            disclosureDown: activeNotification?.overlaps.isEmpty == false ? notificationStackExpandsDown : metrics.disclosureDown,
             visible: visible,
             edgeInset: margin
         )

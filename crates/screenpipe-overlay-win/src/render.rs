@@ -42,7 +42,10 @@ use windows::Win32::Graphics::Imaging::{
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
 use crate::anim::{Equalizer, BAR_COUNT};
-use crate::layout::{notification_action_rects, Layout, Rect, RESTING_OPACITY};
+use crate::layout::{
+    join_menu_option_rects, meeting_action_rects, notification_action_rects, split_join_rects,
+    Layout, Rect, RESTING_OPACITY,
+};
 use crate::state::{Control, Health, OverlayState};
 use crate::text::{disclosure_hint, display_speaker, ellipsize};
 
@@ -394,7 +397,13 @@ impl Renderer {
             self.draw_transcript(rt, state, t, s);
         }
         if let Some(n) = layout.notification {
+            for (index, row) in layout.meeting_overlaps.iter().enumerate().rev() {
+                self.draw_meeting_overlap(rt, state, *row, index, s);
+            }
             self.draw_notification(rt, state, n, s);
+            if let Some(menu) = layout.meeting_join_menu {
+                self.draw_join_menu(rt, state, menu, s);
+            }
         }
         if let Some(d) = layout.disclosure {
             self.draw_disclosure(rt, state, d, s);
@@ -875,7 +884,19 @@ impl Renderer {
         }
 
         let actions = notification_action_rects(state, r, s);
-        if let (Some((_, first)), Some((_, last))) = (actions.first(), actions.last()) {
+        if n.split_join_control(&n.actions) {
+            let (main, chevron) = split_join_rects(r, s);
+            self.draw_split_join(
+                rt,
+                state,
+                main,
+                chevron,
+                n.prefers_hd(),
+                actions[0].0,
+                Control::NotificationJoinOptions,
+                s,
+            );
+        } else if let (Some((_, first)), Some((_, last))) = (actions.first(), actions.last()) {
             let bar = Rect::new(first.x, first.y, last.right() - first.x, first.h);
             self.fill_round(rt, bar, 6.0 * s, white(0.92));
             let ordered = n.ordered_actions();
@@ -919,6 +940,276 @@ impl Renderer {
             ),
         );
         self.stroke_round(rt, r, 8.0 * s, 1.0, white(0.42));
+    }
+
+    fn draw_meeting_overlap(
+        &self,
+        rt: &ID2D1RenderTarget,
+        state: &OverlayState,
+        r: Rect,
+        index: usize,
+        s: f32,
+    ) {
+        let Some(row) = state
+            .notification
+            .as_ref()
+            .and_then(|n| n.overlapping_meetings.get(index))
+        else {
+            return;
+        };
+        self.shadow(rt, r, 8.0 * s, 0.55);
+        self.fill_round(rt, r, 8.0 * s, black(0.98));
+        if state.meeting_stack_expanded {
+            self.icon(
+                rt,
+                ICON_TIMELINE,
+                16.0 * s,
+                Rect::new(r.x + 12.0 * s, r.y, 22.0 * s, r.h),
+                white(0.75),
+            );
+            let text = Rect::new(
+                r.x + 42.0 * s,
+                r.y + 7.0 * s,
+                (r.right() - 12.0 * s - r.x - 42.0 * s).max(20.0),
+                18.0 * s,
+            );
+            self.mono_text(
+                rt,
+                &ellipsize(&row.title, fits(text.w, 13.0 * s)),
+                13.0 * s,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                Align::Leading,
+                text,
+                white(0.95),
+            );
+            self.mono_text(
+                rt,
+                &ellipsize(&row.detail, fits(text.w, 11.0 * s)),
+                11.0 * s,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                Align::Leading,
+                Rect::new(text.x, r.y + 25.0 * s, text.w, 16.0 * s),
+                white(0.68),
+            );
+            if state
+                .notification
+                .as_ref()
+                .is_some_and(|n| n.split_join_control(&row.actions))
+            {
+                let (main, chevron) = split_join_rects(r, s);
+                let hd = state.notification.as_ref().is_some_and(|n| n.prefers_hd());
+                let main_control = match (index, hd) {
+                    (0, false) => Control::MeetingOverlapAction0,
+                    (0, true) => Control::MeetingOverlapAction1,
+                    (1, false) => Control::MeetingOverlapAction2,
+                    _ => Control::MeetingOverlapAction3,
+                };
+                let options_control = if index == 0 {
+                    Control::MeetingOverlap0JoinOptions
+                } else {
+                    Control::MeetingOverlap1JoinOptions
+                };
+                self.draw_split_join(
+                    rt,
+                    state,
+                    main,
+                    chevron,
+                    hd,
+                    main_control,
+                    options_control,
+                    s,
+                );
+                self.stroke_round(rt, r, 8.0 * s, 1.0, white(0.34));
+                return;
+            }
+            let buttons = meeting_action_rects(r, s, &row.actions);
+            if let (Some(first), Some(last)) = (buttons.first(), buttons.last()) {
+                let footer = Rect::new(first.x, first.y, last.right() - first.x, first.h);
+                self.fill_round(rt, footer, 6.0 * s, white(0.92));
+                for (action_index, (button, action)) in buttons.iter().zip(&row.actions).enumerate()
+                {
+                    let control = match (index, action_index) {
+                        (0, 0) => Control::MeetingOverlapAction0,
+                        (0, _) => Control::MeetingOverlapAction1,
+                        (1, 0) => Control::MeetingOverlapAction2,
+                        _ => Control::MeetingOverlapAction3,
+                    };
+                    if state.hovered_control == Some(control) {
+                        self.fill_round(rt, *button, 5.0 * s, black(0.08));
+                    }
+                    self.mono_text(
+                        rt,
+                        &ellipsize(&action.label, fits(button.w - 16.0 * s, 13.0 * s)),
+                        13.0 * s,
+                        DWRITE_FONT_WEIGHT_NORMAL,
+                        Align::Center,
+                        *button,
+                        black(1.0),
+                    );
+                }
+                for pair in buttons.windows(2) {
+                    self.fill(
+                        rt,
+                        Rect::new(
+                            pair[0].right(),
+                            footer.y + 8.0 * s,
+                            1.0,
+                            footer.h - 16.0 * s,
+                        ),
+                        black(0.15),
+                    );
+                }
+            }
+        }
+        self.stroke_round(rt, r, 8.0 * s, 1.0, white(0.34));
+    }
+
+    fn draw_split_join(
+        &self,
+        rt: &ID2D1RenderTarget,
+        state: &OverlayState,
+        main: Rect,
+        chevron: Rect,
+        hd: bool,
+        main_control: Control,
+        options_control: Control,
+        s: f32,
+    ) {
+        let bar = Rect::new(main.x, main.y, chevron.right() - main.x, main.h);
+        self.fill_round(rt, bar, 6.0 * s, white(0.92));
+        if state.hovered_control == Some(main_control) {
+            self.fill_round(rt, main, 5.0 * s, black(0.08));
+        }
+        if state.hovered_control == Some(options_control) {
+            self.fill_round(rt, chevron, 5.0 * s, black(0.08));
+        }
+        self.icon(
+            rt,
+            ICON_VIDEO,
+            15.0 * s,
+            Rect::new(main.x + 9.0 * s, main.y, 20.0 * s, main.h),
+            black(1.0),
+        );
+        self.mono_text(
+            rt,
+            if hd { "Join with HD" } else { "Join" },
+            13.0 * s,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            Align::Center,
+            Rect::new(main.x + 25.0 * s, main.y, main.w - 25.0 * s, main.h),
+            black(1.0),
+        );
+        self.fill(
+            rt,
+            Rect::new(chevron.x, chevron.y + 8.0 * s, 1.0, chevron.h - 16.0 * s),
+            black(0.15),
+        );
+        self.mono_text(
+            rt,
+            "⌄",
+            15.0 * s,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            Align::Center,
+            chevron,
+            black(1.0),
+        );
+    }
+
+    fn draw_join_menu(&self, rt: &ID2D1RenderTarget, state: &OverlayState, menu: Rect, s: f32) {
+        self.shadow(rt, menu, 6.0 * s, 0.7);
+        self.fill_round(rt, menu, 6.0 * s, black(0.98));
+        let (standard, hd) = join_menu_option_rects(menu, s);
+        let owner = state.meeting_join_menu.unwrap_or(0);
+        let standard_control = if owner == 0 {
+            Control::NotificationJoinStandard
+        } else if owner == 1 {
+            Control::MeetingOverlap0JoinStandard
+        } else {
+            Control::MeetingOverlap1JoinStandard
+        };
+        let hd_control = if owner == 0 {
+            Control::NotificationJoinHd
+        } else if owner == 1 {
+            Control::MeetingOverlap0JoinHd
+        } else {
+            Control::MeetingOverlap1JoinHd
+        };
+        for (rect, control) in [(standard, standard_control), (hd, hd_control)] {
+            if state.hovered_control == Some(control) {
+                self.fill_round(rt, rect, 4.0 * s, white(0.12));
+            }
+        }
+        let selected_hd = state.notification.as_ref().is_some_and(|n| n.prefers_hd());
+        self.icon(
+            rt,
+            ICON_CHECK,
+            11.0 * s,
+            Rect::new(standard.x + 6.0 * s, standard.y, 14.0 * s, standard.h),
+            white(if selected_hd { 0.0 } else { 1.0 }),
+        );
+        self.icon(
+            rt,
+            ICON_CHECK,
+            11.0 * s,
+            Rect::new(hd.x + 6.0 * s, hd.y, 14.0 * s, hd.h),
+            white(if selected_hd { 1.0 } else { 0.0 }),
+        );
+        let standard_label = if state
+            .notification
+            .as_ref()
+            .is_some_and(|n| n.meeting_join_mode == "always-hd")
+        {
+            "Join without HD"
+        } else {
+            "Join"
+        };
+        self.mono_text(
+            rt,
+            standard_label,
+            12.0 * s,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            Align::Leading,
+            Rect::new(
+                standard.x + 26.0 * s,
+                standard.y + 1.0 * s,
+                standard.w - 30.0 * s,
+                15.0 * s,
+            ),
+            white(0.95),
+        );
+        self.mono_text(
+            rt,
+            "Standard screen capture",
+            10.0 * s,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            Align::Leading,
+            Rect::new(
+                standard.x + 26.0 * s,
+                standard.y + 15.0 * s,
+                standard.w - 30.0 * s,
+                13.0 * s,
+            ),
+            white(0.66),
+        );
+        self.mono_text(
+            rt,
+            "Join with HD",
+            12.0 * s,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            Align::Leading,
+            Rect::new(hd.x + 26.0 * s, hd.y + 1.0 * s, hd.w - 30.0 * s, 15.0 * s),
+            white(0.95),
+        );
+        self.mono_text(
+            rt,
+            "Smoother replay · more storage",
+            10.0 * s,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            Align::Leading,
+            Rect::new(hd.x + 26.0 * s, hd.y + 15.0 * s, hd.w - 30.0 * s, 13.0 * s),
+            white(0.66),
+        );
+        self.stroke_round(rt, menu, 6.0 * s, 1.0, white(0.33));
     }
 
     // MARK: live meeting transcript

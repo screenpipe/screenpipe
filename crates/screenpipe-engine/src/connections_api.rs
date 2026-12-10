@@ -1398,7 +1398,7 @@ async fn gcal_fetch_all_calendars(
             ("maxResults", "250"),
             ("conferenceDataVersion", "1"),
         ]);
-        let mut events = gcal_fetch_pages(request, &label)
+        let mut events = gcal_fetch_pages(request, &label, account_email.as_deref())
             .await
             .map_err(|e| anyhow::anyhow!("calendar_events: {e}"))?;
         if !primary {
@@ -1416,12 +1416,18 @@ async fn gcal_fetch_all_calendars(
 async fn gcal_fetch_pages(
     request: reqwest::RequestBuilder,
     calendar_label: &str,
+    account_email: Option<&str>,
 ) -> anyhow::Result<Vec<Value>> {
     Ok(gcal_fetch_items(request)
         .await?
         .into_iter()
         .filter(google_calendar_event_is_available)
-        .map(|item| google_calendar_event_json(&item, calendar_label))
+        .map(|item| {
+            let mut event = google_calendar_event_json(&item, calendar_label);
+            event["reminderParticipation"] =
+                json!(google_reminder_participation(&item, account_email));
+            event
+        })
         .collect())
 }
 
@@ -1474,6 +1480,49 @@ fn google_calendar_event_is_available(item: &Value) -> bool {
         })
 }
 
+fn google_reminder_participation(item: &Value, account_email: Option<&str>) -> &'static str {
+    let Some(account) = account_email.filter(|email| !email.is_empty()) else {
+        return "unknown";
+    };
+    let matches_account = |person: &Value| {
+        person["email"]
+            .as_str()
+            .is_some_and(|email| email.eq_ignore_ascii_case(account))
+    };
+    let attendees = item["attendees"].as_array();
+    if let Some(attendee) = attendees.and_then(|people| {
+        people
+            .iter()
+            .find(|person| matches_account(person) && person["resource"] != true)
+    }) {
+        return match attendee["responseStatus"].as_str() {
+            Some("declined") => "declined",
+            Some("accepted") => "accepted",
+            _ => "invited",
+        };
+    }
+    if matches_account(&item["organizer"]) {
+        return "accepted";
+    }
+    if item["attendeesOmitted"] == true
+        || item["guestsCanSeeOtherGuests"] == false
+        || !attendees.is_some_and(|people| {
+            !people.is_empty()
+                && people.iter().all(|person| {
+                    person["email"]
+                        .as_str()
+                        .is_some_and(|email| !email.is_empty())
+                })
+        })
+        || !item["organizer"]["email"]
+            .as_str()
+            .is_some_and(|email| !email.is_empty())
+    {
+        return "unknown";
+    }
+    "notInvited"
+}
+
 fn google_calendar_event_json(item: &Value, calendar_label: &str) -> Value {
     let start = item["start"]["dateTime"]
         .as_str()
@@ -1504,6 +1553,7 @@ fn google_calendar_event_json(item: &Value, calendar_label: &str) -> Value {
         "start": start,
         "end": end,
         "attendees": attendees,
+        "calendarEventUrl": item["htmlLink"].as_str(),
         "location": item["location"].as_str(),
         "meetingUrl": meeting_url,
         "excludeFromMeetingDetection": google_calendar_event_is_reference_reminder(item),
@@ -4371,6 +4421,40 @@ mod tests {
     /// the escaping in `connections::imap` stays the enforcement point rather
     /// than a belt-and-braces nicety somebody later removes.
     #[test]
+    fn reminder_participation_matches_the_google_account_not_the_shared_calendar_self_flag() {
+        let shared = json!({
+            "organizer": {"email": "organizer@example.test"},
+            "attendees": [{"email": "coworker@example.test", "self": true, "responseStatus": "accepted"}]
+        });
+        let account = Some("user@example.test");
+        assert_eq!(
+            google_reminder_participation(&shared, account),
+            "notInvited"
+        );
+        let mut incomplete = shared.clone();
+        incomplete["attendeesOmitted"] = json!(true);
+        assert_eq!(
+            google_reminder_participation(&incomplete, account),
+            "unknown"
+        );
+        incomplete["attendees"][0] =
+            json!({"email": "User@example.test", "responseStatus": "tentative"});
+        assert_eq!(
+            google_reminder_participation(&incomplete, account),
+            "invited"
+        );
+        incomplete["attendees"][0]["responseStatus"] = json!("declined");
+        assert_eq!(
+            google_reminder_participation(&incomplete, account),
+            "declined"
+        );
+        assert_eq!(
+            google_reminder_participation(&shared, Some("organizer@example.test")),
+            "accepted"
+        );
+    }
+
+    #[test]
     fn imap_search_query_reaches_the_connector_with_control_bytes_intact() {
         let uri: axum::http::Uri = "/imap/messages?query=invoice%0D%0Ax9%20EXPUNGE&limit=5"
             .parse()
@@ -4825,7 +4909,7 @@ mod tests {
             .mount(&server)
             .await;
         let client = reqwest::Client::new();
-        let events = gcal_fetch_pages(client.get(server.uri()), "Work")
+        let events = gcal_fetch_pages(client.get(server.uri()), "Work", None)
             .await
             .unwrap();
         assert_eq!(
@@ -4840,7 +4924,7 @@ mod tests {
             .with_priority(1)
             .mount(&server)
             .await;
-        assert!(gcal_fetch_pages(client.get(server.uri()), "Work")
+        assert!(gcal_fetch_pages(client.get(server.uri()), "Work", None)
             .await
             .is_err());
     }
