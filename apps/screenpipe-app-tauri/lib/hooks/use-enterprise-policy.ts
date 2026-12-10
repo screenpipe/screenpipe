@@ -548,6 +548,9 @@ export function useEnterprisePolicyRuntime() {
   // instead of leaving the native request alive until its own deadline.
   const initialCheckAbortRef = useRef<AbortController | null>(null);
 
+  const [accountRetryAttempt, setAccountRetryAttempt] = useState(0);
+  const retryAccountFirst = useRef(false);
+
   const abandonInitialCheck = useCallback(() => {
     initialCheckGenerationRef.current += 1;
     initialCheckAbortRef.current?.abort();
@@ -667,7 +670,10 @@ export function useEnterprisePolicyRuntime() {
         }
       }
 
-      const headers: Record<string, string> = { "X-Device-Id": deviceId };
+      const headers: Record<string, string> = {
+        "X-Device-Id": deviceId,
+        "X-Screenpipe-Business-Input-Events": "metadata-v1",
+      };
       if (credential.type === "license_key") {
         headers["X-License-Key"] = credential.value;
       }
@@ -1147,16 +1153,25 @@ export function useEnterprisePolicyRuntime() {
         // walk straight into the account attempt below.
         if (!initialCheckActive()) return false;
         if (outcome.authenticated || !outcome.retryable) return outcome.authenticated;
-        if (attempt >= INITIAL_CHECK_RETRY_DELAYS_MS.length) return false;
+        const fastRetry = INITIAL_CHECK_RETRY_DELAYS_MS[attempt];
+        // Give a saved account its turn after the key's fast retries. For the
+        // last viable credential, keep checking at the normal policy cadence.
+        if (fastRetry === undefined && credential.type === "license_key" && accountToken) return false;
+        const delay = fastRetry ?? POLL_INTERVAL_MS;
         console.warn(
-          `[enterprise] initial entitlement check failed on connectivity — retrying in ${INITIAL_CHECK_RETRY_DELAYS_MS[attempt]}ms`
+          `[enterprise] initial entitlement check failed on connectivity — retrying in ${delay}ms`
         );
-        await waitBeforeRetry(INITIAL_CHECK_RETRY_DELAYS_MS[attempt]);
+        await waitBeforeRetry(delay);
         if (!initialCheckActive()) return false;
       }
     };
 
     (async () => {
+      if (retryAccountFirst.current && accountToken) {
+        retryAccountFirst.current = false;
+        await runInitialCheck({ type: "account", value: accountToken });
+        return;
+      }
       // Read license key from enterprise.json (MDM or ~/.screenpipe/)
       let key: string | null = null;
       if (!shouldSkipSavedLicenseForE2e()) {
@@ -1211,6 +1226,7 @@ export function useEnterprisePolicyRuntime() {
   }, [
     isEnterprise,
     accountToken,
+    accountRetryAttempt,
     abandonInitialCheck,
     authenticateCredential,
     setNativeRecordingAuthorized,
@@ -1220,22 +1236,11 @@ export function useEnterprisePolicyRuntime() {
   const retryRecordingAuthorization = useCallback(async () => {
     if (!accountToken || accountTokenRef.current !== accountToken) return;
     abandonInitialCheck();
-    const generation = initialCheckGenerationRef.current;
-    const abort = new AbortController();
-    initialCheckAbortRef.current = abort;
+    retryAccountFirst.current = true;
     setAuthenticationState("checking");
     setAuthenticationError(null);
-    try {
-      await authenticateCredential({ type: "account", value: accountToken }, {
-        timeoutMs: initialPolicyFetchTimeoutMs(),
-        signal: abort.signal,
-        shouldApply: () => initialCheckGenerationRef.current === generation &&
-          accountTokenRef.current === accountToken,
-      });
-    } finally {
-      if (initialCheckAbortRef.current === abort) initialCheckAbortRef.current = null;
-    }
-  }, [accountToken, authenticateCredential, abandonInitialCheck]);
+    setAccountRetryAttempt(attempt => attempt + 1);
+  }, [accountToken, abandonInitialCheck]);
 
   // Consumer builds: stable no-op functions (no network calls, no re-renders)
   const noop = useCallback(() => false, []);

@@ -115,6 +115,31 @@ pub const PERSONAL_CURSOR_FILENAME: &str = "data_sync_cursor.json";
 /// Key prefix for per-device personal cloud workspace credentials.
 pub const PERSONAL_DEVICE_KEY_PREFIX: &str = "PSW-";
 
+pub(crate) const BUSINESS_INPUT_EVENTS_HEADER: &str = "x-screenpipe-business-input-events";
+pub(crate) const BUSINESS_INPUT_EVENTS_FORMAT: &str = "metadata-v1";
+
+/// Legacy Business recorder keys authorize event metadata. Recorders who
+/// allow input text receive a separate RBT- key.
+pub(super) fn apply_input_upload_policy(license_key: &str, rows: &mut [UiEventRow]) {
+    if license_key.starts_with("RBA-") {
+        for row in rows {
+            row.text_content = None;
+        }
+        return;
+    }
+    if let Some(credential) = license_key.strip_prefix("RBT-") {
+        let since = credential
+            .split_once('-')
+            .and_then(|(start, _)| start.parse::<i64>().ok());
+        for row in rows {
+            let recorded_at = chrono::DateTime::parse_from_rfc3339(&row.timestamp).ok();
+            if !since.zip(recorded_at).is_some_and(|(start, recorded)| recorded.timestamp_millis() >= start) {
+                row.text_content = None;
+            }
+        }
+    }
+}
+
 fn personal_sync_streams() -> crate::enterprise_policy::SyncStreams {
     crate::enterprise_policy::SyncStreams {
         frames: true,
@@ -844,30 +869,6 @@ impl EnterpriseSyncError {
     }
 }
 
-// ─── Pure logic: UTF-8-safe truncation ──────────────────────────────────────
-
-/// Truncate `s` to at most `max_bytes`, rounding the cut DOWN to the nearest
-/// UTF-8 character boundary so we never slice through a multi-byte char.
-///
-/// `&s[..n]` panics ("byte index N is not a char boundary") when byte `n` lands
-/// inside a multi-byte character — Polish `ł`, German `ß`, any CJK glyph or
-/// emoji. That panic on the sync worker took down the whole enterprise build for
-/// non-ASCII users (the desktop shim byte-sliced UI-event text at a fixed 200).
-/// Route any snippet/preview byte-slicing before upload, OCR, notifications, or
-/// DB writes through this helper.
-///
-/// Public for unit tests.
-pub fn truncate_on_char_boundary(s: &str, max_bytes: usize) -> &str {
-    let mut end = max_bytes.min(s.len());
-    // is_char_boundary(0) and is_char_boundary(s.len()) are always true, so the
-    // loop terminates — at worst at 0 (a leading multi-byte char wider than
-    // max_bytes), yielding "".
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
-}
-
 // ─── Pure logic: build the JSONL payload ────────────────────────────────────
 
 // `build_jsonl` moved to the wire crate with the record types (the gateway
@@ -1214,6 +1215,7 @@ async fn post_jsonl_with_identity(
             ("x-license-key", license_key),
             ("x-screenpipe-version", env!("CARGO_PKG_VERSION")),
             ("x-screenpipe-platform", std::env::consts::OS),
+            (BUSINESS_INPUT_EVENTS_HEADER, BUSINESS_INPUT_EVENTS_FORMAT),
         ];
         if let Some(stable) = stable_device_id {
             identity_headers.push(("x-screenpipe-stable-device-id", stable));
@@ -1263,7 +1265,8 @@ async fn post_jsonl_with_identity(
         .header("X-License-Key", license_key)
         .header("Content-Type", "application/x-ndjson")
         .header("X-Screenpipe-Version", env!("CARGO_PKG_VERSION"))
-        .header("X-Screenpipe-Platform", std::env::consts::OS);
+        .header("X-Screenpipe-Platform", std::env::consts::OS)
+        .header(BUSINESS_INPUT_EVENTS_HEADER, BUSINESS_INPUT_EVENTS_FORMAT);
     if backfill {
         request = request.header("X-Screenpipe-Backfill", "1");
         if independent_images {
@@ -2180,6 +2183,7 @@ async fn run_one_sync_page(
         ));
     }
 
+    apply_input_upload_policy(&cfg.license_key, &mut ui);
     let mut body = screenpipe_telemetry_wire::build_jsonl_with_semantic_streams(
         &cfg.device_id,
         &cfg.device_label,
@@ -3738,6 +3742,41 @@ pub(crate) mod tests {
     pub(super) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
+    fn shared_input_upload_preserves_full_enterprise_text_and_business_metadata() {
+        let text = "エントリー ✓ ".repeat(200);
+        let mut rows: Vec<_> = ["key", "click", "clipboard", "text", "scroll"]
+            .iter()
+            .enumerate()
+            .map(|(i, kind)| UiEventRow {
+                event_id: i as i64,
+                timestamp: "2026-12-08T17:00:00Z".to_owned(),
+                event_type: (*kind).to_owned(),
+                app_name: None,
+                window_title: None,
+                browser_url: None,
+                element_name: None,
+                element_role: None,
+                text_content: Some(text.clone()),
+            })
+            .collect();
+
+        apply_input_upload_policy("enterprise-fixture", &mut rows);
+        assert!(rows.iter().all(|row| row.text_content.as_deref() == Some(text.as_str())));
+
+        let before = rows[0].timestamp.clone();
+        let since = chrono::DateTime::parse_from_rfc3339(&before).unwrap().timestamp_millis();
+        apply_input_upload_policy(&format!("RBT-{since}-fixture"), &mut rows);
+        assert!(rows.iter().all(|row| row.text_content.as_deref() == Some(text.as_str())));
+
+        apply_input_upload_policy(&format!("RBT-{}-fixture", since + 1), &mut rows);
+        assert!(rows.iter().all(|row| row.text_content.is_none()));
+        rows[0].text_content = Some(text);
+        apply_input_upload_policy("RBA-fixture", &mut rows);
+        assert_eq!(rows.len(), 5);
+        assert!(rows.iter().all(|row| row.text_content.is_none()));
+    }
+
+    #[test]
     fn enterprise_log_identifier_is_regex_safe() {
         let id = enterprise_log_identifier("AB-12 34/xy");
         assert!(id.starts_with("enterprise-auto-"));
@@ -4594,57 +4633,6 @@ pub(crate) mod tests {
             summary: "Reviewed policy and completed the rollout checklist.".to_string(),
             evidence: Vec::new(),
         }
-    }
-
-    // ─── truncate_on_char_boundary (UTF-8 safety) ───────────────────────
-
-    #[test]
-    fn truncate_shorter_than_limit_returns_whole_string() {
-        assert_eq!(truncate_on_char_boundary("hello", 200), "hello");
-        assert_eq!(truncate_on_char_boundary("", 200), "");
-    }
-
-    #[test]
-    fn truncate_ascii_cuts_exactly() {
-        assert_eq!(truncate_on_char_boundary("hello world", 5), "hello");
-        // max_bytes == len → whole string (len is always a char boundary).
-        assert_eq!(truncate_on_char_boundary("hello", 5), "hello");
-        assert_eq!(truncate_on_char_boundary("hello", 0), "");
-    }
-
-    #[test]
-    fn truncate_rounds_down_through_multibyte_char() {
-        // The exact crash from the desktop shim's UI-event truncation: 199 ASCII
-        // bytes then Polish 'ł' (U+0142, 2 bytes) straddling byte 200. `&t[..200]`
-        // panicked; the helper must round down to 199 and NOT panic.
-        let prefix = "a".repeat(199);
-        let t = format!("{prefix}ł and more text");
-        assert!(
-            !t.is_char_boundary(200),
-            "test premise: byte 200 splits 'ł'"
-        );
-        assert_eq!(truncate_on_char_boundary(&t, 200), prefix);
-        // The real call-site shape ("{prefix}…") stays panic-free.
-        assert_eq!(
-            format!("{}…", truncate_on_char_boundary(&t, 200)),
-            format!("{prefix}…")
-        );
-    }
-
-    #[test]
-    fn truncate_keeps_char_when_boundary_lands_exactly() {
-        // "日本語" — each char is 3 bytes.
-        assert_eq!(truncate_on_char_boundary("日本語", 3), "日"); // byte 3 = boundary
-        assert_eq!(truncate_on_char_boundary("日本語", 4), "日"); // inside 本 → round down
-        assert_eq!(truncate_on_char_boundary("日本語", 9), "日本語"); // whole string
-    }
-
-    #[test]
-    fn truncate_handles_emoji_and_leading_wide_char() {
-        // 👍 is 4 bytes (U+1F44D); a limit inside it rounds all the way to 0.
-        assert_eq!(truncate_on_char_boundary("👍ab", 2), "");
-        assert_eq!(truncate_on_char_boundary("👍ab", 4), "👍");
-        assert_eq!(truncate_on_char_boundary("👍ab", 5), "👍a");
     }
 
     #[test]
@@ -7743,7 +7731,10 @@ pub(crate) mod tests {
 
         assert_eq!(
             local.last_frames_since.lock().unwrap().as_deref(),
-            Some(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true).as_str())
+            Some(
+                at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                    .as_str()
+            )
         );
     }
 

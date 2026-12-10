@@ -1,0 +1,60 @@
+# screenpipe — AI that knows everything you've seen, said, or heard
+# https://screenpipe.com
+
+id: hidden-bun-launch
+language: Rust
+severity: error
+message: Start Bun with no_window_command or no_window_command_async to suppress its Windows console.
+utils:
+  bun-reference:
+    any:
+      - all:
+          - any:
+              - kind: identifier
+              - kind: field_identifier
+          - regex: '(?i)(^|_)bun(x)?($|_)'
+      - all:
+          - any:
+              - kind: string_literal
+              - kind: raw_string_literal
+          - regex: '(?i)(^|["/\\])bun(x)?(\.exe)?["#]*$'
+  bun-expression:
+    any:
+      - matches: bun-reference
+      - has:
+          matches: bun-reference
+          stopBy: end
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: '(^|::)([A-Z]\w*)?Command::new$'
+    - any:
+        - has:
+            field: arguments
+            has:
+              matches: bun-expression
+        # Follow a local alias whose initializer resolves Bun. The matcher
+        # binds the identifier used at the call to the declaration in its block.
+        - all:
+            - any:
+                - pattern: $COMMAND(&$PROGRAM)
+                - pattern: $COMMAND($PROGRAM)
+            - inside:
+                kind: block
+                stopBy: end
+                has:
+                  kind: let_declaration
+                  all:
+                    - has:
+                        field: pattern
+                        pattern: $PROGRAM
+                    - has:
+                        field: value
+                        matches: bun-expression
+ignores:
+  - '**/build.rs'
+  - '**/{tests,examples,benches,evals}/**'
+  - '**/*_test.rs'
+  - '**/*_tests.rs'

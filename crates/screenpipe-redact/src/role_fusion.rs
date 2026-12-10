@@ -818,6 +818,36 @@ pub fn fuse_proposals_with_role_outputs(
     img_h: u32,
     min_output_score: f32,
 ) -> Vec<ImageRegion> {
+    fuse_proposals_with_role_outputs_strict(
+        sorted_props,
+        keep_probs,
+        epistemic_stds,
+        box_deltas,
+        ax_nodes,
+        img_w,
+        img_h,
+        min_output_score,
+        None,
+    )
+}
+
+/// Same as [`fuse_proposals_with_role_outputs`], with an optional strict-mode
+/// fail-closed epistemic uncertainty ceiling (`fail_closed_epistemic_std`, e.g.
+/// `Some(0.22)`): when enabled, any `Secret` proposal whose ensemble uncertainty
+/// meets or exceeds the threshold (with vision score `>= 0.20`) is promoted to
+/// at least `0.50` rather than risking a leak under model doubt.
+#[allow(clippy::too_many_arguments)]
+pub fn fuse_proposals_with_role_outputs_strict(
+    sorted_props: &[VisionProposal],
+    keep_probs: &[f32],
+    epistemic_stds: &[f32],
+    box_deltas: &[f32],
+    ax_nodes: &[AxNode],
+    img_w: u32,
+    img_h: u32,
+    min_output_score: f32,
+    fail_closed_epistemic_std: Option<f32>,
+) -> Vec<ImageRegion> {
     const KEEP_GATE: f32 = 0.30;
     const BOOST_GATE: f32 = 0.88;
     const DELTA_SCALE: f32 = 1.35;
@@ -832,7 +862,7 @@ pub fn fuse_proposals_with_role_outputs(
         let role_p = keep_probs.get(i).copied().unwrap_or(0.0);
         let ep_std = epistemic_stds.get(i).copied().unwrap_or(0.0);
 
-        let new_s = if role_p >= BOOST_GATE && ep_std <= 0.16 && vis_s >= 0.065 {
+        let mut new_s = if role_p >= BOOST_GATE && ep_std <= 0.16 && vis_s >= 0.065 {
             let boosted = 0.52 + 0.42 * ((role_p - BOOST_GATE) / (1.0 - BOOST_GATE).max(1e-4));
             (vis_s * (0.96 + 0.12 * role_p)).max(boosted).min(0.999)
         } else if role_p >= KEEP_GATE {
@@ -841,6 +871,12 @@ pub fn fuse_proposals_with_role_outputs(
             let ratio = role_p / KEEP_GATE;
             (vis_s * 0.45).min(0.285) * ratio
         };
+
+        if let Some(ep_thr) = fail_closed_epistemic_std {
+            if pr.label == SpanLabel::Secret && ep_std >= ep_thr && vis_s >= 0.20 {
+                new_s = new_s.max(0.50);
+            }
+        }
 
         if new_s < 0.05 {
             continue;

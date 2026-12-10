@@ -741,6 +741,10 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
                     map.insert("use_all_monitors".into(), json!(config.use_all_monitors));
                     map.insert("languages".into(), json!(config.languages));
                     map.insert("use_pii_removal".into(), json!(config.use_pii_removal));
+                    map.insert(
+                        "pii_removal_scope".into(),
+                        json!(format!("{:?}", config.pii_removal_scope)),
+                    );
                     map.insert("disable_vision".into(), json!(config.disable_vision));
                     map.insert("vad_engine".into(), json!("Silero"));
                     map.insert("enable_sync".into(), json!(record_args.enable_sync));
@@ -1204,7 +1208,8 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
     let ignored_windows_clone = config.ignored_windows.clone();
     let included_windows_clone = config.included_windows.clone();
     // Create UI recorder config early before cli is moved
-    let ui_recorder_config = config.to_ui_recorder_config();
+    let mut ui_recorder_config = config.to_ui_recorder_config();
+    ui_recorder_config.pii_removal_scope = config.pii_removal_scope;
 
     // Meeting detection uses app focus + audio RMS only (no transcription needed).
     // It still needs audio capture enabled; otherwise the UI scanner has no useful
@@ -1503,7 +1508,7 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
         config.disable_vision,
         config.disable_audio,
         audio_manager.clone(),
-        config.use_pii_removal,
+        config.pii_removal_scope,
         config.video_quality.clone(),
     );
     server.diagnostic_shutdown = resource_reporter.shutdown_handle();
@@ -1774,8 +1779,8 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
         config.analytics_enabled
     );
     println!(
-        "│ use pii removal        │ {:<34} │",
-        config.use_pii_removal
+        "│ pii removal scope      │ {:<34} │",
+        format!("{:?}", config.pii_removal_scope)
     );
     println!(
         "│ use all monitors       │ {:<34} │",

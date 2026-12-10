@@ -7,6 +7,7 @@
 use anyhow::Result;
 use dashmap::{DashMap, DashSet};
 use screenpipe_config::{DomainRule, SemanticContextMode, UrlRule};
+use screenpipe_core::pii_removal::PiiRemovalScope;
 use screenpipe_db::DatabaseManager;
 use screenpipe_screen::monitor::{get_monitor_by_id, list_monitors};
 use screenpipe_screen::PipelineMetrics;
@@ -42,7 +43,7 @@ pub struct VisionManagerConfig {
     pub ignored_urls: Vec<UrlRule>,
     pub included_urls: Vec<DomainRule>,
     pub vision_metrics: Arc<PipelineMetrics>,
-    pub use_pii_removal: bool,
+    pub pii_removal_scope: PiiRemovalScope,
     /// Stable IDs of monitors the user selected for recording (e.g. "MSI G271_1920x1080_2002,-1080").
     /// Empty means no explicit selection — honour `use_all_monitors` instead.
     pub monitor_ids: Vec<String>,
@@ -777,7 +778,7 @@ impl VisionManager {
         let monitor = Arc::new(monitor);
         let vision_metrics = self.config.vision_metrics.clone();
         let hot_frame_cache = db.as_ref().and(self.hot_frame_cache.clone());
-        let use_pii_removal = self.config.use_pii_removal;
+        let pii_removal_scope = self.config.pii_removal_scope;
         let pause_on_drm_content = self.config.pause_on_drm_content;
         let languages = self.config.languages.clone();
         let power_profile_rx = self.power_profile_rx.clone();
@@ -837,7 +838,7 @@ impl VisionManager {
                 vision_metrics,
                 monitor_liveness,
                 hot_frame_cache,
-                use_pii_removal,
+                pii_removal_scope,
                 pause_on_drm_content,
                 languages,
                 power_profile_rx,
@@ -1131,7 +1132,7 @@ mod tests {
             ignored_urls: vec![],
             included_urls: vec![],
             vision_metrics: Arc::new(PipelineMetrics::default()),
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             monitor_ids,
             use_all_monitors: false,
             ignore_incognito_windows: false,
