@@ -445,6 +445,10 @@ $current = ([string]$current).Split('+')[0]
 $url = $base + '/api/app-update/enterprise/windows-x86_64/' + [Uri]::EscapeDataString($current)
 $response = Invoke-RestMethod -Method Get -Uri $url -Headers $headers -TimeoutSec 15
 if (-not $response.version) { exit 22 }
+if ($env:SCREENPIPE_MACHINE_UPDATE_SIGNATURE) {
+  $signature = (Get-Content -LiteralPath $env:SCREENPIPE_MACHINE_UPDATE_SIGNATURE -Raw).Trim()
+  if (-not $response.signature -or $signature -cne ([string]$response.signature).Trim()) { exit 25 }
+}
 $packageVersion = (Get-Item -LiteralPath $env:SCREENPIPE_PERSISTENCE_PACKAGE).VersionInfo.ProductVersion
 if (-not $packageVersion) { exit 23 }
 $packageVersion = ([string]$packageVersion).Split('+')[0]
@@ -1535,7 +1539,17 @@ fn published_update_versions(
         .parent()
         .ok_or("installed app path has no parent directory")?
         .join("enterprise.json");
-    let output = Command::new("powershell.exe")
+    // The ordinary package uses the exact signature in the Enterprise updater
+    // response. The separate persistent artifact has its own detached signature.
+    let mut command = Command::new("powershell.exe");
+    command.env_remove("SCREENPIPE_MACHINE_UPDATE_SIGNATURE");
+    if machine_update_marker_matches_app(app_path) {
+        command.env(
+            "SCREENPIPE_MACHINE_UPDATE_SIGNATURE",
+            package_path.with_file_name(UPDATE_SIGNATURE_FILE),
+        );
+    }
+    let output = command
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -1550,6 +1564,9 @@ fn published_update_versions(
         .env("SCREENPIPE_PERSISTENCE_WEB_BASE", web_base())
         .stderr(Stdio::null())
         .output()?;
+    if output.status.code() == Some(25) {
+        return Err("machine update signature differs from the published Enterprise installer".into());
+    }
     if !output.status.success() {
         return Err(format!(
             "published update check exited with {:?}",
