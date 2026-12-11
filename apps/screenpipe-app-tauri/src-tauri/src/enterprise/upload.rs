@@ -603,6 +603,8 @@ async fn run_ticketed_upload(
             .map_err(|e| EnterpriseSyncError::Ingest(format!("bad license-key header: {e}")))?,
     );
 
+    control_headers.insert("x-screenpipe-raw-cutover", reqwest::header::HeaderValue::from_static(crate::enterprise_sync::raw_cutover_header()));
+
     // Same historical-replay contract as hosted ingest. Keep it on control
     // requests only; the customer-storage PUT retains its signed headers.
     if backfill {
@@ -655,9 +657,10 @@ async fn run_ticketed_upload(
         .map_err(|e| EnterpriseSyncError::Ingest(format!("serialize complete: {e}")))?;
 
     let pipeline = TicketedPipeline::new(pipeline_cfg);
-    pipeline
+    let receipt = pipeline
         .upload(body, &manifest.content_type, &ticket_json, &complete_json)
         .await?;
+    crate::enterprise_sync::observe_raw_cutover_ack(&receipt.completion_headers);
     Ok(())
 }
 

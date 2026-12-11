@@ -44,6 +44,7 @@ pub struct CaptureSession {
     shutdown_tx: broadcast::Sender<()>,
     runtime_lifetime: Option<tokio::sync::oneshot::Sender<()>>,
     without_database: bool,
+    raw_only: bool,
     disk_pressure_data_dir: PathBuf,
     vision_task: Option<tokio::task::JoinHandle<()>>,
     schedule_task: Option<tokio::task::JoinHandle<()>>,
@@ -73,15 +74,45 @@ impl CaptureSession {
         config: &RecordingConfig,
         close_orphaned_meetings_on_start: bool,
     ) -> Result<Self, String> {
-        Self::start_inner(_app, Some(server), config, close_orphaned_meetings_on_start).await
+        if Self::wants_raw_only(config) {
+            match Self::start_without_database(_app, config, server.vision_metrics.clone()).await {
+                Ok(session) => return Ok(session),
+                Err(error) => warn!(%error, "raw-only capture start failed; resuming legacy capture"),
+            }
+        }
+        Self::start_inner(_app, Some(server), config, close_orphaned_meetings_on_start, false, server.vision_metrics.clone()).await
     }
 
     pub(crate) async fn start_without_database(
         app: &tauri::AppHandle,
         config: &RecordingConfig,
+        metrics: Arc<screenpipe_screen::PipelineMetrics>,
     ) -> Result<Self, String> {
         let _native_startup = crate::update_restart::RESTART_SAFETY.native_startup().await;
-        Self::start_inner(app, None, config, false).await
+        Self::start_inner(app, None, config, false, Self::wants_raw_only(config), metrics).await
+    }
+
+    pub(crate) fn wants_raw_only(config: &RecordingConfig) -> bool {
+        #[cfg(feature = "enterprise-support")]
+        {
+            if !config.disable_audio || config.disable_vision || !config.disable_screenshots ||
+                !crate::enterprise_sync::raw_only_capture_ready() {
+                return false;
+            }
+            #[cfg(target_os = "macos")]
+            return crate::permissions::screen_recording_permission_usable_in_process();
+            #[cfg(not(target_os = "macos"))]
+            true
+        }
+        #[cfg(not(feature = "enterprise-support"))]
+        {
+            let _ = config;
+            false
+        }
+    }
+
+    pub(crate) fn is_raw_only(&self) -> bool {
+        self.raw_only
     }
 
     pub(crate) fn runs_without_database(&self) -> bool {
@@ -99,6 +130,8 @@ impl CaptureSession {
         server: Option<&ServerCore>,
         config: &RecordingConfig,
         close_orphaned_meetings_on_start: bool,
+        raw_only: bool,
+        metrics: Arc<screenpipe_screen::PipelineMetrics>,
     ) -> Result<Self, String> {
         info!(
             database_ready = server.is_some(),
@@ -183,10 +216,6 @@ impl CaptureSession {
         if !config.disable_vision && screen_recording_permitted {
             let db = server.map(|s| s.db.clone());
             let output_path = data_path.to_string_lossy().into_owned();
-            let metrics = server.map_or_else(
-                || Arc::new(screenpipe_screen::PipelineMetrics::new()),
-                |s| s.vision_metrics.clone(),
-            );
             let vision_config = config.to_vision_manager_config(output_path, metrics);
 
             // Only the timeline streaming endpoint reads the hot frame cache.
@@ -209,6 +238,7 @@ impl CaptureSession {
                 db,
                 tokio::runtime::Handle::current(),
             )
+            .with_raw_only(raw_only)
             .with_recording_stream(recording_stream)
             .with_hot_frame_cache(hot_cache_for_capture);
             if let Some(server) = server {
@@ -408,6 +438,7 @@ impl CaptureSession {
             shutdown_tx,
             runtime_lifetime: None,
             without_database: server.is_none(),
+            raw_only,
             disk_pressure_data_dir: data_path,
             vision_task,
             schedule_task,

@@ -1708,6 +1708,7 @@ mod imp {
             apply_enterprise_credential(
                 http.request(reqwest::Method::GET, url)
                     .header("X-Device-Id", device_id)
+                    .header("X-Screenpipe-Raw-Cutover", "1")
                     .header(
                         ee_sync::BUSINESS_INPUT_EVENTS_HEADER,
                         ee_sync::BUSINESS_INPUT_EVENTS_FORMAT,
@@ -1873,6 +1874,7 @@ mod imp {
             "hostname": hostname::get().ok().and_then(|value| value.into_string().ok()),
             "platform": std::env::consts::OS,
             "app_version": env!("CARGO_PKG_VERSION"),
+            "raw_only_protocol": 1,
             "recording_lifecycle": crate::search_only::recording_lifecycle(),
             "recording_event": pending.as_ref().map(|(_, event)| event),
             "recording_status": {
@@ -2147,7 +2149,32 @@ mod imp {
         Option<(RawScope, tauri::async_runtime::JoinHandle<()>)>,
     > = std::sync::Mutex::new(None);
 
+    static RAW_ONLY_DESTINATION: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    static RAW_POLICY_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+    pub(crate) fn raw_only_capture_ready() -> bool {
+        RAW_ONLY_DESTINATION.lock().unwrap_or_else(|e| e.into_inner())
+            .as_deref().is_some_and(screenpipe_core::raw_capture_ledger::verified_destination)
+    }
+
+    pub(crate) fn raw_cutover_header() -> &'static str {
+        if RAW_ONLY_DESTINATION.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            "seen"
+        } else { "1" }
+    }
+
+    pub(crate) fn refresh_raw_cutover_policy() {
+        RAW_POLICY_CHANGED.notify_one();
+    }
+
+    pub(crate) fn observe_raw_cutover_ack(headers: &reqwest::header::HeaderMap) {
+        if headers.get("x-screenpipe-policy-outdated").is_some_and(|value| value == "raw_cutover") {
+            refresh_raw_cutover_policy();
+        }
+    }
+
     pub(crate) fn stop_raw_uploader() {
+        *RAW_ONLY_DESTINATION.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let mut current = RAW_UPLOADER.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, task)) = current.take() {
             task.abort();
@@ -2221,6 +2248,9 @@ mod imp {
                         &crate::config::app_data_dir().join("raw-capture-ledger"),
                         license_key_from_env_or_config,
                     );
+                    *RAW_ONLY_DESTINATION.lock().unwrap_or_else(|e| e.into_inner()) = policy
+                        .extra.get("rawOnlyDestination")
+                        .and_then(serde_json::Value::as_str).map(str::to_owned);
                 } else {
                     stop_raw_uploader();
                 }
@@ -2476,7 +2506,10 @@ mod imp {
             let startup_delay =
                 native_policy_startup_delay(crate::enterprise_persistence::installed());
             if !startup_delay.is_zero() {
-                tokio::time::sleep(startup_delay).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(startup_delay) => {},
+                    _ = RAW_POLICY_CHANGED.notified() => {},
+                }
             }
             loop {
                 if !crate::app_mode::is_managed(&app) {
@@ -2587,6 +2620,7 @@ mod imp {
 
                 tokio::select! {
                     _ = tokio::time::sleep(next_poll) => {},
+                    _ = RAW_POLICY_CHANGED.notified() => {},
                     _ = crate::search_only::lifecycle_changed() => {},
                     _ = crate::enterprise::recording_events::changed() => {},
                 }
@@ -5465,7 +5499,8 @@ pub(crate) use imp::device_id_tests::check_protected_upload_revocations;
 
 #[cfg(feature = "enterprise-support")]
 pub(crate) use imp::{
-    authorize_startup, recording_stream_endpoint, stop_raw_uploader, verify_recording_authorization,
+    authorize_startup, observe_raw_cutover_ack, raw_cutover_header, raw_only_capture_ready,
+    recording_stream_endpoint, refresh_raw_cutover_policy, stop_raw_uploader, verify_recording_authorization,
 };
 
 #[cfg(not(feature = "enterprise-support"))]

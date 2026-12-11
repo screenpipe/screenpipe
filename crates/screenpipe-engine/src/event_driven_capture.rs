@@ -21,7 +21,7 @@ use screenpipe_a11y::tree::TreeWalkerConfig;
 use screenpipe_a11y::ActivityFeed;
 use screenpipe_capture::ocr_gate::OcrGate;
 use screenpipe_capture::paired_capture::{
-    detach_tree_from_pixels, paired_capture_with_optional_db, OptionalDbCaptureContext,
+    detach_tree_from_pixels, paired_capture_for_session, OptionalDbCaptureContext,
     PairedCaptureOutcome, PairedCaptureResult,
 };
 use screenpipe_capture::{TreeWalkerWorker, TreeWalkerWorkerOutcome};
@@ -306,6 +306,7 @@ async fn wait_for_warm_focus_or_timeout(
 /// keeping `do_capture`'s argument list manageable.
 pub(crate) struct CaptureParams<'a> {
     pub db: Option<&'a DatabaseManager>,
+    raw_only: bool,
     pub monitor: &'a SafeMonitor,
     pub monitor_id: u32,
     pub device_name: &'a str,
@@ -551,6 +552,7 @@ impl CaptureTrigger {
 /// Configuration for event-driven capture.
 #[derive(Debug, Clone)]
 pub struct EventDrivenCaptureConfig {
+    pub raw_only: bool,
     /// Minimum time between captures (debounce), in milliseconds.
     pub min_capture_interval_ms: u64,
     /// Maximum time without a capture before taking an idle snapshot.
@@ -589,6 +591,7 @@ pub struct EventDrivenCaptureConfig {
 impl Default for EventDrivenCaptureConfig {
     fn default() -> Self {
         Self {
+            raw_only: false,
             min_capture_interval_ms: 200,
             idle_capture_interval_ms: 30_000, // 30 seconds
             jpeg_quality: 80,
@@ -1070,6 +1073,7 @@ pub(crate) async fn event_driven_capture_loop(
     let mut visual_check_interval = Duration::from_millis(config.visual_check_interval_ms);
     let mut visual_change_threshold = config.visual_change_threshold;
 
+    let raw_only = config.raw_only;
     let mut state = EventDrivenCapture::new(config);
     let mut power_profile_rx = power_profile_rx;
     if let Some(ref rx) = power_profile_rx {
@@ -1190,6 +1194,7 @@ pub(crate) async fn event_driven_capture_loop(
     );
     let capture_params = CaptureParams {
         db: db.as_deref(),
+        raw_only,
         monitor: &monitor,
         monitor_id,
         device_name: &device_name,
@@ -3401,7 +3406,7 @@ async fn persist_masked_screenshot(
         ax_screenshot_coherent: false,
         focused_window_bounds: None,
     };
-    let result = paired_capture_with_optional_db(&ctx, None, None, true, snapshot_image).await?;
+    let result = paired_capture_for_session(&ctx, None, None, true, snapshot_image, params.raw_only).await?;
     if let (Some(sender), PairedCaptureOutcome::Indexed(result)) = (params.semantic_tx, &result) {
         sender.record_capture_gap(result.frame_id, SemanticCaptureGap::TreeMissing);
     }
@@ -4379,14 +4384,15 @@ async fn do_capture(
     };
 
     let result = if defer_text_extraction {
-        paired_capture_with_optional_db(&ctx, None, None, true, snapshot_image).await?
+        paired_capture_for_session(&ctx, None, None, true, snapshot_image, params.raw_only).await?
     } else {
-        paired_capture_with_optional_db(
+        paired_capture_for_session(
             &ctx,
             tree_snapshot.as_ref(),
             Some(ocr_gate),
             false,
             snapshot_image,
+            params.raw_only,
         )
         .await?
     };

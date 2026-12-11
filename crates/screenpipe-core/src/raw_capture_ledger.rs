@@ -37,6 +37,7 @@ struct Spool {
 pub struct Pending {
     pub id: Uuid,
     pub path: PathBuf,
+    pub raw_only: bool,
     spool: Arc<Spool>,
 }
 
@@ -88,11 +89,45 @@ pub fn source_id() -> Option<Uuid> {
     SPOOL.load().as_ref().map(|spool| spool.source_id)
 }
 
+pub fn verified_destination(destination: &str) -> bool {
+    SPOOL
+        .load()
+        .as_ref()
+        .is_some_and(|spool| receipt_path(spool, destination).is_file())
+}
+
+fn receipt_path(spool: &Spool, destination: &str) -> PathBuf {
+    let digest = Sha256::digest(destination.as_bytes());
+    spool.root.join(format!("destination-{digest:x}.verified"))
+}
+
+/// Remember only a provider-confirmed transfer in the current workspace/device spool.
+pub fn record_verified_destination(pending: &Pending, destination: &str) -> Result<bool> {
+    let path = receipt_path(&pending.spool, destination);
+    if path.is_file() {
+        return Ok(false);
+    }
+    match persist(&path, b"") {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub fn encode_base64(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 
 pub fn append(captured_at: DateTime<Utc>, context: Value, entries: Vec<Value>) -> Result<()> {
+    append_capture(captured_at, context, entries, false)
+}
+
+pub fn append_capture(
+    captured_at: DateTime<Utc>,
+    context: Value,
+    entries: Vec<Value>,
+    raw_only: bool,
+) -> Result<()> {
     let Some(spool) = SPOOL.load_full() else {
         return Ok(());
     };
@@ -108,7 +143,12 @@ pub fn append(captured_at: DateTime<Utc>, context: Value, entries: Vec<Value>) -
         serde_json::to_writer(&mut plaintext, &entry)?;
         plaintext.push(b'\n');
     }
-    if let Err(error) = persist(&spool.root.join(format!("{id}.jsonl")), &plaintext) {
+    let name = if raw_only {
+        format!("{id}.raw-only.jsonl")
+    } else {
+        format!("{id}.jsonl")
+    };
+    if let Err(error) = persist(&spool.root.join(name), &plaintext) {
         metrics::add(&metrics::LEDGER_APPEND_FAILURES, 1);
         return Err(error.into());
     }
@@ -140,16 +180,18 @@ pub fn pending() -> Result<Vec<Pending>> {
         if path.extension().and_then(|v| v.to_str()) != Some("jsonl") {
             continue;
         }
-        let Some(id) = path
-            .file_stem()
-            .and_then(|v| v.to_str())
-            .and_then(|v| Uuid::parse_str(v).ok())
-        else {
+        let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
             continue;
         };
+        let raw_only_id = stem.strip_suffix(".raw-only");
+        let Ok(id) = Uuid::parse_str(raw_only_id.unwrap_or(stem)) else {
+            continue;
+        };
+        let raw_only = raw_only_id.is_some();
         items.push(Pending {
             id,
             path,
+            raw_only,
             spool: Arc::clone(&spool),
         });
     }
@@ -257,6 +299,22 @@ mod tests {
         let remaining = pending()?;
         assert_eq!(remaining.len(), 1);
         assert_ne!(remaining[0].id, item.id);
+        assert!(!remaining[0].raw_only);
+        assert!(record_verified_destination(&remaining[0], "storage-a")?);
+        assert!(!record_verified_destination(&remaining[0], "storage-a")?);
+        append_capture(
+            Utc::now(),
+            json!({}),
+            vec![json!({"payload":"raw-only"})],
+            true,
+        )?;
+        disable();
+        configure()?;
+        assert!(verified_destination("storage-a"));
+        assert!(!verified_destination("storage-b"));
+        let pending = pending()?;
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending.iter().filter(|item| item.raw_only).count(), 1);
         disable();
         Ok(())
     }

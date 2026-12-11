@@ -117,6 +117,7 @@ pub(crate) struct MonitorLivenessSnapshot {
 
 /// Manages vision recording across multiple monitors with dynamic detection
 pub struct VisionManager {
+    raw_only: bool,
     config: VisionManagerConfig,
     db: Option<Arc<DatabaseManager>>,
     vision_handle: Handle,
@@ -261,6 +262,7 @@ impl VisionManager {
             config,
             db,
             vision_handle,
+            raw_only: false,
             status: Arc::new(RwLock::new(VisionManagerStatus::Stopped)),
             recording_tasks: Arc::new(DashMap::new()),
             #[cfg(target_os = "macos")]
@@ -288,6 +290,11 @@ impl VisionManager {
     /// Set the hot frame cache so captures push frames into it. Pass `None` to
     /// disable frame buffering (e.g. when the timeline feature is disabled — the
     /// hot cache is only consumed by the timeline streaming endpoint).
+    pub fn with_raw_only(mut self, raw_only: bool) -> Self {
+        self.raw_only = raw_only;
+        self
+    }
+
     pub fn with_hot_frame_cache(mut self, cache: Option<Arc<HotFrameCache>>) -> Self {
         self.hot_frame_cache = cache;
         self
@@ -731,6 +738,7 @@ impl VisionManager {
         // chosen videoQuality so power-profile updates can use it as the
         // baseline ceiling (`min(profile, baseline)`) at runtime.
         let mut capture_config = EventDrivenCaptureConfig {
+            raw_only: self.raw_only,
             jpeg_quality: baseline_q,
             disable_screenshots: self.config.disable_screenshots,
             focused_window_screenshots: self.config.focused_window_screenshots,

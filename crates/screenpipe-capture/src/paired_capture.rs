@@ -293,6 +293,7 @@ pub async fn paired_capture_with_snapshot(
         ocr_gate,
         defer_text_extraction,
         snapshot_image,
+        false,
     )
     .await?
     {
@@ -316,14 +317,18 @@ pub async fn paired_capture_with_optional_db(
     defer_text_extraction: bool,
     snapshot_image: Option<&DynamicImage>,
 ) -> Result<PairedCaptureOutcome> {
-    paired_capture_impl(
-        ctx,
-        tree_snapshot,
-        ocr_gate,
-        defer_text_extraction,
-        snapshot_image,
-    )
-    .await
+    paired_capture_for_session(ctx, tree_snapshot, ocr_gate, defer_text_extraction, snapshot_image, false).await
+}
+
+pub async fn paired_capture_for_session(
+    ctx: &OptionalDbCaptureContext<'_>,
+    tree_snapshot: Option<&TreeSnapshot>,
+    ocr_gate: Option<&mut OcrGate>,
+    defer_text_extraction: bool,
+    snapshot_image: Option<&DynamicImage>,
+    raw_only: bool,
+) -> Result<PairedCaptureOutcome> {
+    paired_capture_impl(ctx, tree_snapshot, ocr_gate, defer_text_extraction, snapshot_image, raw_only).await
 }
 
 async fn paired_capture_impl<'a, Db>(
@@ -332,6 +337,7 @@ async fn paired_capture_impl<'a, Db>(
     ocr_gate: Option<&mut OcrGate>,
     defer_text_extraction: bool,
     snapshot_image: Option<&DynamicImage>,
+    raw_only: bool,
 ) -> Result<PairedCaptureOutcome>
 where
     Db: Copy + Into<Option<&'a DatabaseManager>>,
@@ -395,6 +401,7 @@ where
                 ax_context["browser_url"] = serde_json::json!(tree.browser_url);
                 (tree.timestamp, ax_context)
             });
+            let raw_only = raw_only && db.is_none();
             Some(tokio::task::spawn_blocking(move || {
                 let screenshot = ledger_jpeg.map(|bytes| {
                     serde_json::json!({
@@ -418,8 +425,8 @@ where
                         }),
                     )
                 });
-                let append = |timestamp, context, entries| match raw_capture_ledger::append(
-                    timestamp, context, entries,
+                let append = |timestamp, context, entries| match raw_capture_ledger::append_capture(
+                    timestamp, context, entries, raw_only,
                 ) {
                     Ok(()) => true,
                     Err(error) => {

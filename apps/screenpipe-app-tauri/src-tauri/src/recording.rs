@@ -444,6 +444,7 @@ pub(crate) async fn start_raw_capture_before_database(
     config: &RecordingConfig,
     capture: &Mutex<Option<CaptureSession>>,
     wants_recording: &AtomicBool,
+    vision_metrics: Arc<screenpipe_screen::PipelineMetrics>,
 ) -> Option<tokio::sync::oneshot::Receiver<()>> {
     let mut slot = capture.lock().await;
     if !screenpipe_core::raw_capture_ledger::is_enabled()
@@ -452,7 +453,7 @@ pub(crate) async fn start_raw_capture_before_database(
     {
         return None;
     }
-    match CaptureSession::start_without_database(app, config).await {
+    match CaptureSession::start_without_database(app, config, vision_metrics).await {
         Ok(mut session) => {
             let shutdown = session.hold_runtime_until_stopped();
             install_capture_session(&mut slot, session);
@@ -653,7 +654,10 @@ pub(crate) async fn keep_raw_capture_on_low_disk(
     if !state.capture_intended() {
         return Ok(false);
     }
-    let session = CaptureSession::start_without_database(app, &config).await?;
+    let metrics = state.server.lock().await.as_ref().map_or_else(
+        || Arc::new(screenpipe_screen::PipelineMetrics::new()), |server| server.vision_metrics.clone(),
+    );
+    let session = CaptureSession::start_without_database(app, &config, metrics).await?;
     install_capture_session(&mut slot, session);
     Ok(true)
 }
@@ -1224,6 +1228,11 @@ pub(crate) async fn resume_enterprise_recording(app: &tauri::AppHandle) {
                                     let server_running = state.server.lock().await.is_some();
                                     let capture_running = state.capture.lock().await.is_some();
                                     if server_running && capture_running {
+                                        return reconcile_raw_capture(&state, &app).await;
+                                    }
+                                    if capture_running && CaptureSession::wants_raw_only(&build_config(&app)?)
+                                        && state.capture.lock().await.as_ref().is_some_and(CaptureSession::is_raw_only)
+                                    {
                                         return Ok(());
                                     }
                                     let now = std::time::SystemTime::now()
@@ -1802,11 +1811,13 @@ async fn spawn_screenpipe_after_migration(
 
             server_runtime.block_on(async move {
                 let (runtime_lifetime, runtime_finished) = tokio::sync::oneshot::channel();
+                let vision_metrics = Arc::new(screenpipe_screen::PipelineMetrics::new());
                 let early_shutdown = start_raw_capture_before_database(
                     &app_for_capture,
                     &recording_config,
                     &capture_arc,
                     &wants_recording,
+                    vision_metrics.clone(),
                 )
                 .await;
 
@@ -1835,6 +1846,7 @@ async fn spawn_screenpipe_after_migration(
                     history_access.clone(),
                     &app_for_capture,
                     runtime_lifetime,
+                    vision_metrics,
                 )
                 .await
                 {
@@ -1879,12 +1891,14 @@ async fn spawn_screenpipe_after_migration(
                 // so a stop racing a full server spawn either prevents capture
                 // from starting or waits and then tears down the new session.
                 let mut capture_guard = capture_arc.lock().await;
-                if capture_guard.as_ref().is_some_and(CaptureSession::runs_without_database) {
+                let keep_raw = CaptureSession::wants_raw_only(&recording_config)
+                    && capture_guard.as_ref().is_some_and(CaptureSession::is_raw_only);
+                if !keep_raw && capture_guard.as_ref().is_some_and(CaptureSession::runs_without_database) {
                     if let Some(capture) = capture_guard.take() {
                         capture.stop_with_reason("derived_database_ready").await;
                     }
                 }
-                let capture = if capture_intended_now(&wants_recording) {
+                let capture = if !keep_raw && capture_intended_now(&wants_recording) {
                     match CaptureSession::start(
                         &app_for_capture,
                         &server,
@@ -1995,6 +2009,32 @@ async fn spawn_screenpipe_after_migration(
             Err("Server startup channel dropped unexpectedly".to_string())
         }
     }
+}
+
+// Hold the capture lock across the handoff, and leave the server running so
+// queued legacy records can continue uploading.
+#[cfg(feature = "enterprise-support")]
+async fn reconcile_raw_capture(state: &RecordingState, app: &tauri::AppHandle) -> Result<(), String> {
+    let config = build_config(app)?;
+    let mut slot = state.capture.lock().await;
+    let current = slot.as_ref().map(CaptureSession::is_raw_only);
+    let desired = CaptureSession::wants_raw_only(&config);
+    let allowed = || state.capture_intended() && crate::enterprise_policy::recording_authorized();
+    if !allowed() || current == Some(desired) {
+        return Ok(());
+    }
+    if let Some(session) = slot.take() {
+        session.stop_checked_with_reason("enterprise_raw_cutover").await?;
+    }
+    if !allowed() {
+        return Ok(());
+    }
+    let server = state.server.lock().await;
+    let server = server.as_ref().ok_or("recording server stopped during capture handoff")?;
+    let capture = CaptureSession::start(app, server, &config, false).await?;
+    let switched = capture.is_raw_only() == desired;
+    install_capture_session(&mut slot, capture);
+    if switched { Ok(()) } else { Err("Raw-only capture did not start; legacy capture resumed".into()) }
 }
 
 /// Internal helper: start capture on an already-running server.
