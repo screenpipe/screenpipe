@@ -2543,9 +2543,93 @@ fn log_event(level: &str, event: &str, detail: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
     use std::sync::Mutex;
 
     static PROGRAM_DATA_TEST: Mutex<()> = Mutex::new(());
+
+    fn run_published_signature_check(manifest_signature: &str) -> std::process::ExitStatus {
+        let root = env::temp_dir().join(format!(
+            "screenpipe-published-signature-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let config = root.join("enterprise.json");
+        let signature = root.join(UPDATE_SIGNATURE_FILE);
+        fs::write(&config, br#"{"license_key":"disposable-test"}"#).unwrap();
+        fs::write(&signature, "ordinary-package-signature\n").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let manifest_signature = manifest_signature.to_owned();
+        let server = thread::spawn(move || {
+            for request_index in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 4096];
+                let _ = stream.read(&mut request).unwrap();
+                let body = if request_index == 0 {
+                    r#"{"appUpdatePolicy":{"mode":"screenpipe"}}"#.to_owned()
+                } else {
+                    format!(
+                        r#"{{"version":"999.0.0","signature":"{manifest_signature}"}}"#
+                    )
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+
+        let encoded_script = base64::engine::general_purpose::STANDARD.encode(
+            PUBLISHED_UPDATE_POWERSHELL
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        let versioned_executable =
+            Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        let status = Command::new("powershell.exe")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &encoded_script,
+            ])
+            .env("SCREENPIPE_PERSISTENCE_ENTERPRISE_CONFIG", &config)
+            .env(
+                "SCREENPIPE_PERSISTENCE_WEB_BASE",
+                format!("http://{address}"),
+            )
+            .env("SCREENPIPE_PERSISTENCE_APP", versioned_executable)
+            .env("SCREENPIPE_PERSISTENCE_PACKAGE", versioned_executable)
+            .env("SCREENPIPE_MACHINE_UPDATE_SIGNATURE", &signature)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        server.join().unwrap();
+        fs::remove_dir_all(root).unwrap();
+        status
+    }
+
+    #[test]
+    fn machine_update_requires_the_manifest_signature_for_the_ordinary_package() {
+        assert!(run_published_signature_check("ordinary-package-signature").success());
+        assert_eq!(
+            run_published_signature_check("different-package-signature").code(),
+            Some(25)
+        );
+    }
 
     fn acl_test_dir(parent: &Path, case: &str) -> PathBuf {
         let path = parent.join(format!(
