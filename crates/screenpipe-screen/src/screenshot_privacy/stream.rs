@@ -51,7 +51,7 @@ impl Drop for SourceOwner {
 pub(super) struct Slot {
     id: u32,
     active: AtomicBool,
-    display_generation: u64,
+    screenshot_generation: u64,
     stream: Mutex<Option<Arc<NativeStream>>>,
     sequence: Arc<AtomicU64>,
     #[cfg(feature = "screenshot-benchmark")]
@@ -61,9 +61,23 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    fn new(id: u32, screenshot_generation: u64) -> Self {
+        Self {
+            id,
+            active: AtomicBool::new(true),
+            screenshot_generation,
+            stream: Mutex::new(None),
+            sequence: Arc::new(AtomicU64::new(0)),
+            #[cfg(feature = "screenshot-benchmark")]
+            benchmark: Arc::new(StreamBenchmark::default()),
+            producer: Mutex::new(None),
+            cancelled: Notify::new(),
+        }
+    }
+
     pub(super) fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
-            && self.display_generation == crate::stream_invalidation::display_generation()
+            && self.screenshot_generation == crate::stream_invalidation::screenshot_generation()
     }
 }
 
@@ -72,17 +86,10 @@ pub(super) fn slot(id: u32) -> Arc<Slot> {
     if let Some(existing) = slots.get(&id).filter(|slot| slot.is_active()) {
         return existing.clone();
     }
-    let slot = Arc::new(Slot {
+    let slot = Arc::new(Slot::new(
         id,
-        active: AtomicBool::new(true),
-        display_generation: crate::stream_invalidation::display_generation(),
-        stream: Mutex::new(None),
-        sequence: Arc::new(AtomicU64::new(0)),
-        #[cfg(feature = "screenshot-benchmark")]
-        benchmark: Arc::new(StreamBenchmark::default()),
-        producer: Mutex::new(None),
-        cancelled: Notify::new(),
-    });
+        crate::stream_invalidation::screenshot_generation(),
+    ));
     let stale = slots.insert(id, slot.clone());
     drop(slots);
     if let Some(stale) = stale {
@@ -112,6 +119,26 @@ fn close(slot: Arc<Slot>) {
 pub(crate) fn invalidate(id: u32) {
     let removed = SLOTS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     if let Some(slot) = removed {
+        close(slot);
+    }
+}
+
+pub(crate) fn invalidate_stale() {
+    let mut slots = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    let generation = crate::stream_invalidation::screenshot_generation();
+    let stale: Vec<_> = slots
+        .extract_if(|_, slot| slot.screenshot_generation != generation)
+        .map(|(_, slot)| slot)
+        .collect();
+    let kept = slots.len();
+    drop(slots);
+    tracing::info!(
+        generation,
+        retired = stale.len(),
+        kept,
+        "retiring stale screenshot streams"
+    );
+    for slot in stale {
         close(slot);
     }
 }
@@ -469,6 +496,8 @@ pub(super) async fn source(
             *entry = Some(native.clone());
         }
         tracing::info!(
+            monitor_id = slot.id,
+            generation = slot.screenshot_generation,
             width = native.geometry.key.width,
             height = native.geometry.key.height,
             fps = native.geometry.key.fps,
@@ -608,19 +637,26 @@ mod tests {
     }
 
     #[test]
-    fn an_earlier_display_generation_cannot_keep_its_screenshot_slot() {
-        let id = u32::MAX - 100;
-        let stale = Arc::new(Slot {
-            id,
-            active: AtomicBool::new(true),
-            display_generation: crate::stream_invalidation::display_generation().wrapping_sub(1),
-            stream: Mutex::new(None),
-            sequence: Arc::new(AtomicU64::new(0)),
-            #[cfg(feature = "screenshot-benchmark")]
-            benchmark: Arc::new(StreamBenchmark::default()),
-            producer: Mutex::new(None),
-            cancelled: Notify::new(),
-        });
+    fn deferred_invalidation_preserves_new_slots_on_other_monitors() {
+        let generation = crate::stream_invalidation::screenshot_generation();
+        let stale = Arc::new(Slot::new(u32::MAX - 100, generation.wrapping_sub(1)));
+        SLOTS.lock().unwrap().insert(stale.id, stale.clone());
+        let fresh = slot(u32::MAX - 101);
+
+        assert!(!stale.is_active());
+        invalidate_stale();
+        assert!(!stale.active.load(Ordering::Acquire));
+        assert!(existing_slot(stale.id).is_none());
+        assert!(fresh.is_active());
+        assert!(Arc::ptr_eq(&fresh, &slot(fresh.id)));
+        invalidate(fresh.id);
+    }
+
+    #[test]
+    fn an_earlier_screenshot_generation_cannot_keep_its_screenshot_slot() {
+        let id = u32::MAX - 102;
+        let generation = crate::stream_invalidation::screenshot_generation();
+        let stale = Arc::new(Slot::new(id, generation.wrapping_sub(1)));
         SLOTS.lock().unwrap().insert(id, stale.clone());
 
         assert!(!stale.is_active());
