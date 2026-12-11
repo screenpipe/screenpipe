@@ -52,6 +52,11 @@ export interface NotificationAction {
   method?: string;
   body?: Record<string, unknown>;
   screen_detail?: Record<string, unknown>;
+  overlappingMeetings?: Array<{
+    title: string;
+    detail: string;
+    action?: NotificationAction | null;
+  }>;
   /** Set by reminder delivery when both modes are offered and the user wants to remember. */
   remember_meeting_join_choice?: boolean;
   toast?: string;

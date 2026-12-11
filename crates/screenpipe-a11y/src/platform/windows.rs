@@ -14,7 +14,6 @@ use anyhow::Result;
 use chrono::Utc;
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender};
 use parking_lot::Mutex;
-use screenpipe_core::pii_removal::remove_pii;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -1295,7 +1294,7 @@ impl InputWorker {
         let content = if self.config.capture_clipboard_content {
             get_clipboard_text().map(|c| {
                 if self.config.apply_pii_removal {
-                    remove_pii(&c)
+                    self.config.pii_removal_scope.redact(&c)
                 } else {
                     c
                 }
@@ -1358,7 +1357,7 @@ fn flush_text_buffer(state: &mut InputWorker) {
     if !state.text_buf.is_empty() {
         let content = std::mem::take(&mut state.text_buf);
         let text = if state.config.apply_pii_removal {
-            remove_pii(&content)
+            state.config.pii_removal_scope.redact(&content)
         } else {
             content
         };

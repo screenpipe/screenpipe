@@ -27,6 +27,7 @@ pub(super) async fn attempt<F: Future<Output = Result<(), String>>>(
 pub(crate) struct Recovery {
     generation: AtomicU64,
     owner: Mutex<()>,
+    owner_generation: AtomicU64,
     changed: Notify,
 }
 
@@ -61,13 +62,20 @@ impl Recovery {
         mut attempt: impl FnMut() -> F,
         retry_delays: &[Duration],
     ) -> Result<(), String> {
-        // Policy refresh is also the hidden install's health reconciliation.
-        // Never let repeated polls queue behind a recovery that already owns
-        // this generation: the owner retains the established retry cadence,
-        // and the next poll can reconcile again after it completes.
-        let Ok(_owner) = self.owner.try_lock() else {
+        if !self.is_current(generation) {
             return Ok(());
+        }
+        // Duplicate polls can leave immediately. A newer grant must wait for
+        // the outgoing owner so a headless install can start on this grant.
+        let _owner = match self.owner.try_lock() {
+            Ok(owner) => owner,
+            Err(_) if self.owner_generation.load(Ordering::SeqCst) == generation => return Ok(()),
+            Err(_) => self.owner.lock().await,
         };
+        if !self.is_current(generation) {
+            return Ok(());
+        }
+        self.owner_generation.store(generation, Ordering::SeqCst);
         let mut attempts = 0usize;
         loop {
             if !self.is_current(generation) || !should_start() {
@@ -216,6 +224,57 @@ mod tests {
         let (result, ()) = tokio::join!(owner, duplicates);
         result.unwrap();
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn fresh_grant_survives_an_outgoing_owner_and_respects_a_later_pause() {
+        for pause_again in [false, true] {
+            let recovery = Recovery::default();
+            let starts = AtomicUsize::new(0);
+            let entered = Notify::new();
+            let release = Notify::new();
+            let outgoing = recovery.run(
+                0,
+                || true,
+                || async {
+                    entered.notify_one();
+                    release.notified().await;
+                    Ok(())
+                },
+                &[],
+            );
+            let handoff = async {
+                entered.notified().await;
+                recovery.cancel();
+                let fresh = recovery.run(
+                    recovery.generation(),
+                    || true,
+                    || async {
+                        starts.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    },
+                    &[],
+                );
+                tokio::pin!(fresh);
+                // Poll the new grant while the outgoing owner still holds the lock.
+                let completed = tokio::select! {
+                    biased;
+                    result = &mut fresh => { result.unwrap(); true }
+                    _ = std::future::ready(()) => false,
+                };
+                assert_eq!(starts.load(Ordering::SeqCst), 0);
+                if pause_again {
+                    recovery.cancel();
+                }
+                release.notify_one();
+                if !completed {
+                    fresh.await.unwrap();
+                }
+            };
+            let (result, ()) = tokio::join!(outgoing, handoff);
+            result.unwrap();
+            assert_eq!(starts.load(Ordering::SeqCst), usize::from(!pause_again));
+        }
     }
 
     #[tokio::test]

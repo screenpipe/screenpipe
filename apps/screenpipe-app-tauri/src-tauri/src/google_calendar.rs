@@ -64,6 +64,10 @@ struct GoogleCalendarEventDto {
     is_all_day: bool,
     #[serde(default)]
     exclude_from_meeting_detection: bool,
+    #[serde(default)]
+    reminder_participation: crate::calendar::ReminderParticipation,
+    #[serde(default)]
+    calendar_event_url: Option<String>,
 }
 
 pub async fn start_google_calendar_publisher(app: AppHandle) {
@@ -234,6 +238,8 @@ fn into_calendar_event_item(event: GoogleCalendarEventDto) -> CalendarEventItem 
         location: event.location,
         meeting_url: event.meeting_url,
         reminder_account_email: None,
+        reminder_participation: event.reminder_participation,
+        calendar_event_url: event.calendar_event_url,
         calendar_name: event.calendar_name.unwrap_or_else(|| "primary".to_string()),
         is_all_day: event.is_all_day,
         source: "google".to_string(),

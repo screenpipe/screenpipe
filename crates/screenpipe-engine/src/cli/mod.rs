@@ -39,6 +39,7 @@ use screenpipe_audio::{
     core::engine::AudioTranscriptionEngine as CoreAudioTranscriptionEngine,
 };
 use screenpipe_config::{DomainRule, UrlRule};
+use screenpipe_core::pii_removal::PiiRemovalScope;
 use screenpipe_core::Language;
 use std::path::{Path, PathBuf};
 
@@ -531,6 +532,11 @@ pub struct RecordArgs {
     /// Enable PII removal
     #[arg(long, action = ArgAction::Set, num_args = 0..=1, default_value_t = true, default_missing_value = "true")]
     pub use_pii_removal: bool,
+
+    /// Scope of capture-time text redaction. Secrets-only uses regexes and
+    /// preserves contact details. Ignored when --use-pii-removal=false.
+    #[arg(long, value_enum, default_value = "all")]
+    pub pii_removal_scope: PiiRemovalScope,
 
     /// Enable the async PII reconciliation worker. Runs a background
     /// task after capture that OVERWRITES PII in the source columns
@@ -1439,6 +1445,9 @@ impl RecordArgs {
         }
 
         config.encrypt_secrets = self.encrypt_secrets;
+        if config.use_pii_removal {
+            config.pii_removal_scope = self.pii_removal_scope;
+        }
 
         if !loaded_from_store || sources.has_recording_override() {
             persist_recording_settings_to_store(
@@ -3808,6 +3817,43 @@ mod tests {
         match Cli::try_parse_from(args).unwrap().command {
             Command::Record(args) => args,
             _ => panic!("expected Record command"),
+        }
+    }
+
+    #[tokio::test]
+    async fn pii_removal_scope_honors_cli_defaults_and_explicit_off() {
+        let root = tempfile::tempdir().unwrap();
+        let options = [
+            (vec![], PiiRemovalScope::All),
+            (
+                vec!["--pii-removal-scope=secrets-only"],
+                PiiRemovalScope::SecretsOnly,
+            ),
+            (vec![], PiiRemovalScope::All),
+            (
+                vec![
+                    "--pii-removal-scope=secrets-only",
+                    "--use-pii-removal=false",
+                ],
+                PiiRemovalScope::Disabled,
+            ),
+        ];
+        for (flags, expected) in options {
+            let mut argv = vec!["screenpipe", "record", "--api-auth=false"];
+            argv.extend(flags);
+            let sources = RecordArgSources::from_cli_matches(
+                &Cli::command().try_get_matches_from(&argv).unwrap(),
+            );
+            let Command::Record(args) = Cli::try_parse_from(argv).unwrap().command else {
+                panic!("expected Record command");
+            };
+            let config = args
+                .into_recording_config(root.path().into(), &sources)
+                .await
+                .unwrap();
+            assert_eq!(config.pii_removal_scope, expected);
+            assert!(!config.async_pii_redaction);
+            assert!(!config.async_image_pii_redaction);
         }
     }
 

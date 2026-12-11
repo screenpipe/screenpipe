@@ -265,14 +265,43 @@ pub fn start(app: AppHandle) {
 
             let mut actions = Vec::new();
             if let Some(url) = data.meeting_url.as_ref().filter(|u| !u.trim().is_empty()) {
-                actions.push(json!({
+                let mut join = json!({
                     "id": "join-meeting",
                     "action": "join-meeting",
                     "label": crate::localization::ui_text("join and take notes"),
                     "type": "meeting_join",
                     "url": url,
                     "primary": true,
-                }));
+                });
+                if !data.overlaps.is_empty() {
+                    let rows: Vec<_> = data.overlaps.iter().enumerate().map(|(index, event)| {
+                        let details = [&event.start_display, &event.detail]
+                            .into_iter().filter(|part| !part.is_empty()).map(String::as_str)
+                            .collect::<Vec<_>>().join(" · ");
+                        let action = if let Some(url) = &event.meeting_url {
+                            Some(json!({
+                                "id": format!("join-overlap-{index}"),
+                                "label": crate::localization::ui_text("Join"),
+                                "type": "meeting_join",
+                                "url": url,
+                            }))
+                        } else {
+                            event.calendar_event_url.as_ref().map(|url| json!({
+                                "id": format!("view-overlap-{index}"),
+                                "label": crate::localization::ui_text("View event"),
+                                "type": "link",
+                                "url": url,
+                            }))
+                        };
+                        json!({
+                            "title": if event.title.trim().is_empty() { crate::localization::ui_text("meeting") } else { event.title.clone() },
+                            "detail": details,
+                            "action": action,
+                        })
+                    }).collect();
+                    join["overlappingMeetings"] = json!(rows);
+                }
+                actions.push(join);
             }
             // Prewarm fires before the meeting row exists; the HD action
             // uses a timer-bound fallback so it's still safe to click. No
@@ -287,12 +316,22 @@ pub fn start(app: AppHandle) {
                 let minutes = (data.seconds_until_start + 59) / 60;
                 crate::localization::ui_format("meeting starting in {minutes} min", &[("minutes", minutes.to_string())])
             };
-            if let Err(cause) = client::send_typed_with_actions_and_priority_confirmed(
-                &header,
-                crate::localization::ui_format(
+            let (notification_title, body) = if data.overlaps.is_empty() {
+                (header, crate::localization::ui_format(
                     "screenpipe is ready to transcribe: {value1}",
                     &[("value1", title)],
-                ),
+                ))
+            } else {
+                let status = if data.invited {
+                    crate::localization::ui_text("You’re invited")
+                } else {
+                    crate::localization::ui_text("Invite status unknown")
+                };
+                (title, format!("{header} · {status}"))
+            };
+            if let Err(cause) = client::send_typed_with_actions_and_priority_confirmed(
+                &notification_title,
+                body,
                 "meeting",
                 Some(join_reminder_dismiss_ms(data.seconds_until_start)),
                 actions,

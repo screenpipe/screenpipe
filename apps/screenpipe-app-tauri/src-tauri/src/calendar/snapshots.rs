@@ -108,6 +108,8 @@ mod tests {
             location: None,
             meeting_url: Some("https://teams.microsoft.com/l/meetup-join/example".into()),
             reminder_account_email: None,
+            reminder_participation: Default::default(),
+            calendar_event_url: None,
             calendar_name: "Work".into(),
             is_all_day: false,
             source: source.into(),

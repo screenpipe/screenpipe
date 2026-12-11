@@ -307,7 +307,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "windows_privacy_native",
-            use_pii_removal: false,
+            pii_removal_scope: false.into(),
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -389,7 +389,7 @@ mod tests {
                 "stored_allowed_pixels": reopened_allowed,
                 "stored_excluded_pixels": reopened_blocked,
                 "frame_id": stored.frame_id,
-                "strict_capture_without_display_session": restarted.session_id.is_none(),
+                "capture_recovered_after_restart": restarted.captured_at > repeated.captured_at,
             })
         );
 

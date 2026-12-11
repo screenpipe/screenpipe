@@ -568,7 +568,10 @@ impl AudioManager {
         if let Some(db) = &self.db {
             let mut meeting_streaming_handle = self.meeting_streaming_handle.write().await;
             if meeting_streaming_handle.is_none() {
-                let config = self.options.read().await.meeting_streaming.clone();
+                let options = self.options.read().await;
+                let config = options.meeting_streaming.clone();
+                let pii_removal_scope = options.effective_pii_removal_scope();
+                drop(options);
                 let audio_rx = self.meeting_audio_tap.subscribe();
                 *meeting_streaming_handle = Some(start_meeting_streaming_loop(
                     config,
@@ -577,6 +580,7 @@ impl AudioManager {
                     db.clone(),
                     self.engine.clone(),
                     self.on_transcription_insert.clone(),
+                    pii_removal_scope,
                 ));
             }
 
@@ -646,6 +650,7 @@ impl AudioManager {
                         let opts = options_ref.read().await;
                         let audio_engine = opts.transcription_engine.clone();
                         let batch_max_dur = opts.batch_max_duration_secs;
+                        let pii_removal_scope = opts.effective_pii_removal_scope();
                         info!(mode = ?opts.transcription_mode, engine = %audio_engine, "reconciliation: starting pending audio recovery");
                         drop(opts);
 
@@ -658,6 +663,7 @@ impl AudioManager {
                             output_path_bg.as_deref(),
                             batch_max_dur,
                             Some(metrics_bg.clone()),
+                            pii_removal_scope,
                         )
                         .await;
                         let count = sweep.processed_chunks;
@@ -1470,6 +1476,7 @@ impl AudioManager {
         let is_batch_mode = options.transcription_mode == TranscriptionMode::Batch;
         let audio_capture_mode = options.audio_capture_mode.clone();
         let batch_max_duration_secs = options.batch_max_duration_secs;
+        let pii_removal_scope = options.effective_pii_removal_scope();
         let filter_music = options.filter_music;
         // apply_options takes the build gate before options.write(). Never carry
         // this read guard into get_or_create_transcription_engine(), which takes
@@ -1771,6 +1778,7 @@ impl AudioManager {
                                 data_dir,
                                 batch_max_duration_secs,
                                 Some(metrics.clone()),
+                                pii_removal_scope,
                             )
                             .await;
                             let count = sweep.processed_chunks;
@@ -1833,7 +1841,7 @@ impl AudioManager {
             TranscriptionMode::Realtime => "live",
             TranscriptionMode::Batch => "background",
         };
-        let use_pii_removal = options.use_pii_removal;
+        let pii_removal_scope = options.effective_pii_removal_scope();
         // `AudioManagerBuilder::validate` rejects a missing output path, so this
         // is a resolve, not a real branch. Doing it here rather than deeper down
         // means a dropped chunk+transcription insert always has somewhere to
@@ -1853,7 +1861,7 @@ impl AudioManager {
             transcription_receiver,
             transcription_engine,
             diarization_mode,
-            use_pii_removal,
+            pii_removal_scope,
             metrics,
             on_insert,
             output_path,

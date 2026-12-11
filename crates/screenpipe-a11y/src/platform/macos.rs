@@ -15,7 +15,9 @@ use arc_swap::ArcSwap;
 use chrono::Utc;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use parking_lot::Mutex;
+#[cfg(test)]
 use screenpipe_core::pii_removal::remove_pii;
+use screenpipe_core::pii_removal::PiiRemovalScope;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI8, AtomicPtr, Ordering};
 use std::sync::Arc;
@@ -566,7 +568,7 @@ fn spawn_clipboard_worker_thread(
                     || {
                         with_allowed_focus(&current_focus, |focus| {
                             let (generation, content) =
-                                clipboard_snapshot(req.capture_content, req.apply_pii)?;
+                                clipboard_snapshot(req.capture_content, req.pii_removal_scope)?;
                             let event = clipboard_event(req.operation, content, req.start, &focus);
                             Some(((req.operation != 'v').then_some(generation), event))
                         })
@@ -584,7 +586,10 @@ fn spawn_clipboard_worker_thread(
 
 /// Read content and its pasteboard identity together, then process the stable
 /// content outside the snapshot window. Both native producers use this policy.
-fn clipboard_snapshot(capture_content: bool, apply_pii: bool) -> Option<(i64, Option<String>)> {
+fn clipboard_snapshot(
+    capture_content: bool,
+    scope: PiiRemovalScope,
+) -> Option<(i64, Option<String>)> {
     let (generation, content) = stable_snapshot(get_clipboard_change_count, || {
         if capture_content {
             let _pool = cidre::objc::AutoreleasePoolPage::push();
@@ -593,15 +598,23 @@ fn clipboard_snapshot(capture_content: bool, apply_pii: bool) -> Option<(i64, Op
             None
         }
     })?;
-    let content = content.map(|text| {
-        let truncated = truncate(&text, 1000);
-        if apply_pii {
-            remove_pii(&truncated)
-        } else {
-            truncated
-        }
-    });
-    Some((generation, content))
+    Some((
+        generation,
+        content.map(|text| prepare_clipboard_text(text, scope)),
+    ))
+}
+
+fn prepare_clipboard_text(mut text: String, scope: PiiRemovalScope) -> String {
+    scope.redact_in_place(&mut text);
+    text
+}
+
+fn clipboard_pii_scope(config: &UiCaptureConfig) -> PiiRemovalScope {
+    if config.apply_pii_removal {
+        config.pii_removal_scope
+    } else {
+        PiiRemovalScope::Disabled
+    }
 }
 
 fn clipboard_event(
@@ -706,7 +719,7 @@ fn run_clipboard_poller(
                 with_allowed_focus(&current_focus, |focus| {
                     let (generation, content) = clipboard_snapshot(
                         config.capture_clipboard_content,
-                        config.apply_pii_removal,
+                        clipboard_pii_scope(&config),
                     )?;
                     observed_generation = Some(generation);
                     let event = clipboard_event(CLIPBOARD_OP_POLLED, content, start, &focus);
@@ -776,7 +789,7 @@ struct ClipboardRequest {
     operation: char,
     delay_ms: u64,
     capture_content: bool,
-    apply_pii: bool,
+    pii_removal_scope: PiiRemovalScope,
     start: Instant,
     tx: Sender<UiEvent>,
 }
@@ -956,7 +969,7 @@ fn redact_text_event(mut event: UiEvent, config: &UiCaptureConfig) -> UiEvent {
             char_count,
         } = &mut event.data
         {
-            *content = remove_pii(content);
+            config.pii_removal_scope.redact_in_place(content);
             *char_count = Some(content.chars().count());
         }
     }
@@ -1356,7 +1369,7 @@ extern "C" fn tap_callback(
                         operation,
                         delay_ms: delay,
                         capture_content: state.config.capture_clipboard_content,
-                        apply_pii: state.config.apply_pii_removal,
+                        pii_removal_scope: clipboard_pii_scope(&state.config),
                         start: state.start,
                         tx: state.tx.clone(),
                     });
@@ -2444,7 +2457,7 @@ fn build_click_element_context(
     if config.apply_pii_removal {
         for hop in &mut chain {
             if let Some(n) = hop.name.take() {
-                hop.name = Some(remove_pii(&n));
+                hop.name = Some(config.pii_removal_scope.redact(&n));
             }
         }
     }
@@ -2464,7 +2477,7 @@ fn build_click_element_context(
         value: value.map(|s| {
             let truncated = truncate(&s, 500);
             if config.apply_pii_removal {
-                remove_pii(&truncated)
+                config.pii_removal_scope.redact(&truncated)
             } else {
                 truncated
             }
@@ -2699,7 +2712,7 @@ fn build_element_context(elem: &ax::UiElement, config: &UiCaptureConfig) -> Opti
         value: value.map(|s| {
             let truncated = truncate(&s, 1000); // Allow more text for input fields
             if config.apply_pii_removal {
-                remove_pii(&truncated)
+                config.pii_removal_scope.redact(&truncated)
             } else {
                 truncated
             }
@@ -3720,6 +3733,36 @@ mod tests {
         }
         let result = get_clipboard();
         assert_eq!(result, Some(unicode_text.to_string()));
+    }
+
+    #[test]
+    fn clipboard_capture_preserves_text_past_the_old_cap() {
+        let full = "注文 ✓ ".repeat(1500);
+        assert_eq!(
+            prepare_clipboard_text(full.clone(), PiiRemovalScope::Disabled),
+            full
+        );
+        assert_eq!(
+            prepare_clipboard_text(full.clone(), PiiRemovalScope::All),
+            remove_pii(&full)
+        );
+    }
+
+    #[test]
+    fn pii_removal_scope_keeps_contact_details_in_input_events() {
+        let config = UiCaptureConfig {
+            pii_removal_scope: PiiRemovalScope::SecretsOnly,
+            ..UiCaptureConfig::default()
+        };
+        let raw = "jane@example.com password: sample-password";
+        let expected = "jane@example.com password: [PASSWORD]";
+        let event = UiEvent::text(Utc::now(), 0, raw.into());
+        let sanitized = redact_text_event(event, &config);
+        assert_eq!(sanitized.text_content(), Some(expected));
+        assert_eq!(
+            prepare_clipboard_text(raw.into(), clipboard_pii_scope(&config)),
+            expected
+        );
     }
 
     #[test]
