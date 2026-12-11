@@ -81,6 +81,11 @@ fn machine_update_installed() -> bool {
 }
 
 #[cfg(not(target_os = "windows"))]
+fn machine_update_installed() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
 pub fn update_managed() -> bool {
     installed()
 }
