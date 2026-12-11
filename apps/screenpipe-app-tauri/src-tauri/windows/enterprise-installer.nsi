@@ -36,6 +36,7 @@ ${StrCase}
 ${StrLoc}
 
 {{#if installer_hooks}}
+!define SCREENPIPE_CUSTOM_ENTERPRISE_INSTALLER
 !include "{{installer_hooks}}"
 {{/if}}
 
@@ -616,6 +617,24 @@ Function SetAllUsersScope
   ${EndIf}
 FunctionEnd
 
+Function DetectExplicitAllUsersChoice
+  StrCpy $MachineElevation ""
+  ${GetParameters} $0
+  ${StrCase} $0 $0 "U"
+  ; /ARGS and everything following it belong to the app, not setup. Never
+  ; treat a quoted passthrough substring as installer scope intent.
+  StrCpy $0 " $0 "
+  ${StrLoc} $1 $0 " /ARGS" ">"
+  ${If} $1 != ""
+    StrCpy $0 $0 $1
+  ${EndIf}
+  StrCpy $0 "$0 "
+  ${StrLoc} $1 $0 " /SPALLUSERS " ">"
+  ${If} $1 != ""
+    StrCpy $MachineElevation 1
+  ${EndIf}
+FunctionEnd
+
 Function DetectExistingInstall
   StrCpy $ExistingScope ""
   StrCpy $ExistingInstallDir ""
@@ -700,6 +719,7 @@ Function DetectExistingInstall
       Goto existing_install_detected
     ${EndIf}
     ${If} $UpdateMode = 1
+    ${AndIf} $InstallScope != "all"
       ; Ordinary Enterprise updates migrate a legacy machine install without
       ; modifying its protected files or HKLM uninstall registration.
       StrCpy $MachineToUserMigration 1
@@ -733,7 +753,7 @@ Function DetectExistingInstall
   ${EndIf}
   ${If} $ExistingScope == "all"
     Call SetAllUsersScope
-  ${Else}
+  ${ElseIf} $ExistingScope == "current"
     Call SetCurrentUserScope
   ${EndIf}
 FunctionEnd
@@ -1028,6 +1048,16 @@ Function .onInit
   !insertmacro SetContext
 
   !if "${INSTALLMODE}" == "both"
+    ; A fresh ordinary setup is always per-user unless this invocation carries
+    ; the explicit all-users choice. Elevation alone and an old HKLM key are
+    ; never consent to enroll protected machine updates.
+    Call SetCurrentUserScope
+    ; Scope intent must be known before legacy-machine migration is considered.
+    ; The GUI handoff adds this same switch, so both entry points converge here.
+    Call DetectExplicitAllUsersChoice
+    ${If} $MachineElevation != ""
+      Call SetAllUsersScope
+    ${EndIf}
     Call DetectExistingInstall
     ${If} $MachineToUserMigration = 1
       StrCpy $INSTDIR $CurrentUserDefaultDir
@@ -1035,10 +1065,6 @@ Function .onInit
       StrCpy $INSTDIR $IncomingInstallDir
     ${ElseIf} $ExistingInstallDir != ""
       StrCpy $INSTDIR $ExistingInstallDir
-    ${EndIf}
-    ${GetOptions} $CMDLINE "/SPALLUSERS" $MachineElevation
-    ${IfNot} ${Errors}
-      Call SetAllUsersScope
     ${EndIf}
     ${If} $MachineToUserMigration != 1
     ${AndIf} $IncomingInstallDir == ""

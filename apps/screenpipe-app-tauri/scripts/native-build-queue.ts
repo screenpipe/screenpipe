@@ -249,9 +249,13 @@ function unsignedEnterpriseConfig(createUpdaterArtifacts = false): string {
     join(APP_ROOT, "src-tauri", "tauri.windows.conf.json"),
     "utf8",
   ));
+  const resources = stagePersistenceResources(
+    join(APP_ROOT, "src-tauri"), cargoTargetRoot(), "x86_64-pc-windows-msvc",
+  );
   return JSON.stringify(mergeConfig(mergeConfig(enterprise, windows), {
     bundle: {
       createUpdaterArtifacts,
+      resources,
       windows: { signCommand: null },
     },
   }));
@@ -568,6 +572,23 @@ async function perform(mode: BuildMode, args: string[]): Promise<number> {
       const config = upstreamTemplate
         ? upstreamMachineEnterpriseConfig(updaterArtifacts)
         : unsignedEnterpriseConfig(updaterArtifacts);
+      let helperExit = await run([
+        "cargo", "build", "--manifest-path", "src-tauri/Cargo.toml",
+        "--release", "-p", "screenpipe-persistence-supervisor", "--bins",
+        "--target", target,
+      ], env);
+      if (helperExit !== 0) return helperExit;
+      const manifestTool = findWindowsManifestTool();
+      if (!manifestTool) {
+        console.error("[native-build-queue] Windows SDK mt.exe is required");
+        return 2;
+      }
+      helperExit = await run([
+        manifestTool,
+        "-manifest", "src-tauri/windows/persistence-supervisor/persistence.manifest",
+        `-outputresource:${join(cargoTargetRoot(), target, "release", "remove-screenpipe-persistence.exe")};#1`,
+      ], env);
+      if (helperExit !== 0) return helperExit;
       if (build) {
         const buildArgs = [
           "bun", "tauri", "build", "--no-bundle", "--target", target,

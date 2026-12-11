@@ -92,7 +92,10 @@ function Write-FixtureConfig([string] $Path, [string] $Version, [bool] $LegacyMa
   $config = @{
     version = $Version
     bundle = @{
-      resources = @()
+      resources = @{
+        "target\persistence-resources\x86_64-pc-windows-msvc\screenpipe-persistence-supervisor.exe" = "./"
+        "target\persistence-resources\x86_64-pc-windows-msvc\remove-screenpipe-persistence.exe" = "./"
+      }
       externalBin = @()
       windows = @{
         signCommand = $null
@@ -157,6 +160,8 @@ $userProfile = (Get-ItemPropertyValue $profileKey ProfileImagePath)
 $localAppData = Join-Path $userProfile "AppData\Local"
 $installDir = if ($Matrix -eq "current") {
   Join-Path $localAppData "Screenpipe fixture ü space"
+} elseif ($Matrix -eq "machine") {
+  Join-Path $env:ProgramFiles "Screenpipe fixture machine ü space"
 } else {
   Join-Path $env:ProgramData "Screenpipe fixture $Matrix ü space"
 }
@@ -195,6 +200,34 @@ $initialBinaryName = if ($Matrix -eq "current") { $userBinaryName } else { "scre
 $hashA = (Get-FileHash (Join-Path $installDir $initialBinaryName) -Algorithm SHA256).Hash
 $machineVersion = $registeredA.DisplayVersion
 $machineLocation = $registeredA.InstallLocation
+$machineUpdateMarker = Join-Path $env:ProgramData "screenpipe\persistence\machine-update-enabled"
+if ($Matrix -eq "machine") {
+  # NSIS can return from the launcher while its temporary elevated child is
+  # still finishing post-install hooks. Observe the durable registration, not
+  # the lifetime of the short-lived launcher process.
+  for ($i = 0; $i -lt 300 -and -not (Test-Path -LiteralPath $machineUpdateMarker); $i++) {
+    Start-Sleep -Milliseconds 100
+  }
+  if ((Get-Content -LiteralPath $machineUpdateMarker -Raw -Encoding UTF8).Trim() -ne (Join-Path $installDir "screenpipe-app.exe")) {
+    throw "explicit /SPALLUSERS did not bind protected machine update ownership"
+  }
+  if (Test-Path (Join-Path $env:ProgramData "screenpipe\persistence\enabled")) {
+    throw "ordinary all-users install enabled persistence enforcement"
+  }
+  Invoke-Installer $installerB @("/S", "/P", "/UPDATE", "/SPALLUSERS")
+  Invoke-Installer $installerB @("/S", "/P", "/UPDATE", "/SPALLUSERS")
+  $updated = Get-ItemProperty $uninstallKey
+  if ($updated.DisplayVersion -ne "92.0.0" -or $updated.InstallLocation.Trim('"') -ne $installDir) {
+    throw "sticky machine update changed scope or path"
+  }
+  Invoke-Uninstaller (Join-Path $installDir "uninstall.exe")
+  if (Test-Path -LiteralPath $machineUpdateMarker) {
+    throw "machine uninstall retained protected update registration"
+  }
+  [pscustomobject]@{ Matrix = $Matrix; Version = $updated.DisplayVersion; InstallPath = $installDir; Repeated = $true } |
+    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $ResultsDir "$Matrix-native-result.json") -Encoding utf8
+  return
+}
 $renamedUserShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "Renamed Screenpipe fixture.lnk"
 $startupKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 if ($Matrix -eq "custom-missing-removal") {

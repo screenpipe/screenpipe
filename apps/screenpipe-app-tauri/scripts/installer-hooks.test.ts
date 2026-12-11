@@ -49,3 +49,21 @@ test("enterprise installer quotes executable paths", () => {
     expect(cmd).toMatch(/^['"`]["`$]/);
   }
 });
+
+test("ordinary all-users choice owns machine servicing without enabling persistence", () => {
+  const hooks = readFileSync(join(windowsDir, "hooks.nsh"), "utf8");
+  const installer = readFileSync(join(windowsDir, "enterprise-installer.nsi"), "utf8");
+  expect(hooks).toContain('$InstallScope == "all"');
+  expect(hooks).toContain('install-machine-update');
+  expect(hooks.match(/install-machine-update/g)).toHaveLength(1);
+  expect(hooks).toContain("!ifdef SCREENPIPE_PERSISTENT_INSTALLER");
+  expect(installer).toMatch(/Function SelectAllUsersScope[\s\S]*Call SetAllUsersScope[\s\S]*FunctionEnd/);
+  expect(installer).toMatch(
+    /Function DetectExplicitAllUsersChoice[\s\S]*StrCase[\s\S]*StrLoc} \$1 \$0 " \/ARGS"[\s\S]*StrCpy \$0 \$0 \$1[\s\S]*StrLoc} \$1 \$0 " \/SPALLUSERS "[\s\S]*FunctionEnd/,
+  );
+  expect(installer.indexOf("Call SetAllUsersScope")).toBeLessThan(installer.indexOf("Call DetectExistingInstall"));
+  expect(installer).toMatch(
+    /Function \.onInit[\s\S]*!insertmacro SetContext[\s\S]*Call SetCurrentUserScope[\s\S]*Call DetectExplicitAllUsersChoice[\s\S]*Call SetAllUsersScope[\s\S]*Call DetectExistingInstall/,
+  );
+  expect(installer).toMatch(/\$UpdateMode = 1\s+\$\{AndIf} \$InstallScope != "all"[\s\S]*StrCpy \$MachineToUserMigration 1/);
+});

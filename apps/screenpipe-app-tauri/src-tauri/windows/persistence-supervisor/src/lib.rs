@@ -12,6 +12,7 @@ pub const APP_EXE: &str = "screenpipe-app.exe";
 pub const RECHECK_SECONDS: u64 = 5;
 pub const POLICY_REFRESH_SECONDS: u64 = 5 * 60;
 pub const POLICY_DISABLED_FILE: &str = "policy-disabled";
+pub const MACHINE_UPDATE_MARKER_FILE: &str = "machine-update-enabled";
 pub const UPDATE_REQUEST_DIR: &str = ".screenpipe\\persistence-update";
 pub const UPDATE_REQUEST_FILE: &str = "request.json";
 pub const UPDATE_PACKAGE_FILE: &str = "screenpipe-enterprise-persistent.exe";
@@ -39,6 +40,8 @@ pub struct UpdateRequest {
 pub struct AcceptedUpdateTransaction {
     pub request: UpdateRequest,
     pub attempts: u8,
+    #[serde(default)]
+    pub relaunch_session: Option<u32>,
     pub snapshot_version: String,
     pub app_sha256: String,
     pub supervisor_sha256: String,
@@ -193,6 +196,10 @@ pub fn state_dir(program_data: &Path) -> PathBuf {
 
 pub fn marker_path(program_data: &Path) -> PathBuf {
     state_dir(program_data).join("enabled")
+}
+
+pub fn machine_update_marker_path(program_data: &Path) -> PathBuf {
+    state_dir(program_data).join(MACHINE_UPDATE_MARKER_FILE)
 }
 
 pub fn log_path(program_data: &Path) -> PathBuf {
@@ -353,6 +360,7 @@ mod tests {
         let mut transaction = AcceptedUpdateTransaction {
             request,
             attempts: 0,
+            relaunch_session: None,
             snapshot_version: "2.7.9".into(),
             app_sha256: "a".into(),
             supervisor_sha256: "b".into(),

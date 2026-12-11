@@ -26,3 +26,11 @@ test("enterprise bundle keeps QA build bypasses explicit", () => {
     bundleArgs: ["--config", "qa.json"],
   });
 });
+
+test("ordinary Windows Enterprise package carries only the trusted servicing helpers", () => {
+  expect(enterprise.bundle.resources.filter((resource: string) => resource.includes("persistence")).sort()).toEqual([
+    "target\\x86_64-pc-windows-msvc\\release\\remove-screenpipe-persistence.exe",
+    "target\\x86_64-pc-windows-msvc\\release\\screenpipe-persistence-supervisor.exe",
+  ].map((resource) => resource.replaceAll("\\", "/")).sort());
+  expect(enterprise.bundle.windows.nsis.installerHooks).toBe("windows/hooks.nsh");
+});

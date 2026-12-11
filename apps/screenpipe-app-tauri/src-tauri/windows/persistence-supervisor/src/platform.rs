@@ -59,8 +59,9 @@ use windows_service::service_dispatcher;
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 use crate::{
-    accepted_update_action, is_path_within, launch_decision, log_path, marker_path, path_eq,
-    policy_disabled_path, policy_enforcement_from_exit_code, select_active_session, state_dir,
+    accepted_update_action, is_path_within, launch_decision, log_path, machine_update_marker_path,
+    marker_path, path_eq, policy_disabled_path, policy_enforcement_from_exit_code,
+    select_active_session, state_dir,
     AcceptedUpdateAction, AcceptedUpdateTransaction, LaunchDecision, SnapshotFile, UpdateRequest,
     APP_EXE, INSTALLED_STATE_FILE, MAX_UPDATE_ATTEMPTS, POLICY_REFRESH_SECONDS, RECHECK_SECONDS,
     RECOVERY_SUPERVISOR_FILE, REMOVER_EXE, SERVICE_DISPLAY_NAME, SERVICE_NAME, SUPERVISOR_EXE,
@@ -128,6 +129,7 @@ pub fn run_supervisor_command() -> Result<()> {
     let args = env::args().collect::<Vec<_>>();
     match args.get(1).map(String::as_str) {
         Some("install") => install_persistence(),
+        Some("install-machine-update") => install_machine_update(),
         Some("prepare-upgrade") => prepare_upgrade(),
         Some("remove") => remove_persistence(),
         Some("watch-update") => watch_update_resilient(),
@@ -174,6 +176,7 @@ fn run_service() -> Result<()> {
     log_event("info", "service_started", "supervision active");
 
     let app_path = installed_app_path()?;
+    let update_only = machine_update_marker_matches_app(&app_path) && !marker_matches_app(&app_path);
     let mut enforce_persistence = cached_policy_enforcement();
     let mut next_policy_refresh = Instant::now();
     let mut policy_refresh_in_flight = false;
@@ -193,7 +196,7 @@ fn run_service() -> Result<()> {
             Err(error) => log_event("warn", "update_request_rejected", &error.to_string()),
         }
 
-        if !policy_refresh_in_flight && Instant::now() >= next_policy_refresh {
+        if !update_only && !policy_refresh_in_flight && Instant::now() >= next_policy_refresh {
             policy_refresh_in_flight = true;
             next_policy_refresh = Instant::now() + Duration::from_secs(POLICY_REFRESH_SECONDS);
             let policy_tx = event_tx.clone();
@@ -204,7 +207,9 @@ fn run_service() -> Result<()> {
             });
         }
 
-        supervise_once(&app_path, enforce_persistence);
+        if !update_only {
+            supervise_once(&app_path, enforce_persistence);
+        }
         match event_rx.recv_timeout(Duration::from_secs(RECHECK_SECONDS)) {
             Ok(WorkerEvent::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(WorkerEvent::Wake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -497,11 +502,20 @@ fn try_launch_persistence_update(app_path: &Path) -> Result<bool> {
     crate::validate_update_request(&request, &installed, &published, &packaged)
         .map_err(|error| error.to_string())?;
     let snapshot = create_pre_update_snapshot(app_path, &staging)?;
+    let relaunch_session = if machine_update_marker_matches_app(app_path) {
+        active_interactive_session()?.filter(|session| {
+            matching_process_sessions(app_path)
+                .is_ok_and(|sessions| sessions.contains(session))
+        })
+    } else {
+        None
+    };
     write_transaction(
         &transaction_path,
         &AcceptedUpdateTransaction {
             request,
             attempts: 0,
+            relaunch_session,
             snapshot_version: snapshot.0,
             app_sha256: snapshot.1,
             supervisor_sha256: snapshot.2,
@@ -811,8 +825,9 @@ fn reconcile_quiescent_transaction(staging: &Path, runner_state: &Path) -> Resul
         .map_err(str::to_string)?
     {
         AcceptedUpdateAction::ReconcileInstalled | AcceptedUpdateAction::ReconcileNewer => {
-            finish_update(staging, runner_state)?;
             reconcile_installed_service(&app_path)?;
+            relaunch_after_machine_update(&app_path, transaction.relaunch_session)?;
+            finish_update(staging, runner_state)?;
             Ok(true)
         }
         AcceptedUpdateAction::RestoreSnapshot | AcceptedUpdateAction::Exhausted => {
@@ -839,8 +854,9 @@ fn recover_accepted_transaction(staging: &Path, runner_state: &Path, reason: &st
         .map_err(str::to_string)?
     {
         AcceptedUpdateAction::ReconcileInstalled | AcceptedUpdateAction::ReconcileNewer => {
-            finish_update(staging, runner_state)?;
             reconcile_installed_service(&app_path)?;
+            relaunch_after_machine_update(&app_path, transaction.relaunch_session)?;
+            finish_update(staging, runner_state)?;
             log_event("warn", "update_guard_reconciled", reason);
             Ok(())
         }
@@ -989,9 +1005,13 @@ fn drain_update_job(job: &OwnedHandle, deadline: Instant) -> Result<()> {
 }
 
 fn run_update_installer(staging: &Path) -> Result<()> {
-    let mut installer = Command::new(staging.join(UPDATE_PACKAGE_FILE))
-        .args(["/S", "/UPDATE"])
-        .spawn()?;
+    let app_path = installed_app_path()?;
+    let mut command = Command::new(staging.join(UPDATE_PACKAGE_FILE));
+    command.args(["/S", "/UPDATE"]);
+    if machine_update_marker_matches_app(&app_path) {
+        command.arg("/SPALLUSERS");
+    }
+    let mut installer = command.spawn()?;
     let installer_pid = installer.id();
     let deadline = Instant::now() + Duration::from_secs(INSTALLER_TIMEOUT_SECONDS);
     loop {
@@ -1703,6 +1723,22 @@ fn process_identity(pid: u32) -> Option<(u32, PathBuf)> {
     ))
 }
 
+fn relaunch_after_machine_update(app_path: &Path, session_id: Option<u32>) -> Result<()> {
+    let Some(session_id) = session_id else {
+        return Ok(());
+    };
+    if matching_process_sessions(app_path)?.contains(&session_id) {
+        return Ok(());
+    }
+    let pid = launch_in_session(app_path, session_id)?;
+    log_event(
+        "info",
+        "machine_update_app_relaunched",
+        &format!("session={session_id} pid={pid}"),
+    );
+    Ok(())
+}
+
 fn launch_in_session(app_path: &Path, session_id: u32) -> Result<u32> {
     let mut user_token = HANDLE::default();
     unsafe { WTSQueryUserToken(session_id, &mut user_token) }?;
@@ -1850,6 +1886,56 @@ fn install_persistence() -> Result<()> {
         &format!("app={}", app_path.display()),
     );
     Ok(())
+}
+
+fn install_machine_update() -> Result<()> {
+    let supervisor = env::current_exe()?;
+    if supervisor.file_name() != Some(OsStr::new(SUPERVISOR_EXE)) {
+        return Err("machine update enrollment must run from the packaged supervisor".into());
+    }
+    let app_path = installed_app_path()?;
+    validate_program_files_install(&supervisor)?;
+    let program_data = env::var_os("ProgramData").ok_or("ProgramData is unavailable")?;
+    let state = state_dir(Path::new(&program_data));
+    let parent = state.parent().ok_or("machine update state has no parent")?;
+    reject_reparse_components(parent, Path::new(&program_data))?;
+    create_protected_directory(parent, false)?;
+    reject_reparse_components(&state, Path::new(&program_data))?;
+    create_protected_directory(&state, true)?;
+    protect_directory(
+        supervisor
+            .parent()
+            .ok_or("supervisor has no install directory")?,
+    )?;
+    protect_private_directory(&state)?;
+    if !marker_matches_app(&app_path) {
+        let marker = machine_update_marker_path(Path::new(&program_data));
+        fs::write(&marker, app_path.as_os_str().to_string_lossy().as_bytes())?;
+        protect_readable_file(&marker)?;
+    }
+    write_installed_state(&app_path)?;
+    let staging = state.join(UPDATE_STAGING_DIR);
+    if trusted_update_maintenance(&staging)? {
+        register_service(&supervisor)?;
+    } else {
+        create_and_start_service(&supervisor)?;
+    }
+    log_event(
+        "info",
+        "machine_update_installed",
+        &format!("app={}", app_path.display()),
+    );
+    Ok(())
+}
+
+fn machine_update_marker_matches_app(app_path: &Path) -> bool {
+    let Some(program_data) = env::var_os("ProgramData") else {
+        return false;
+    };
+    fs::read_to_string(machine_update_marker_path(Path::new(&program_data)))
+        .ok()
+        .map(|value| PathBuf::from(value.trim()))
+        .is_some_and(|expected| path_eq(&expected, app_path))
 }
 
 fn create_and_start_service(supervisor: &Path) -> Result<()> {
@@ -2017,10 +2103,25 @@ fn prepare_upgrade() -> Result<()> {
 }
 
 pub fn remove_persistence() -> Result<()> {
+    let current = env::current_exe()?;
+    let expected_app = current
+        .parent()
+        .ok_or("removal tool has no installation directory")?
+        .join(APP_EXE);
+    let program_data = env::var_os("ProgramData").ok_or("ProgramData is unavailable")?;
+    let persistence_owner = fs::read_to_string(marker_path(Path::new(&program_data)))
+        .ok()
+        .is_some_and(|owner| path_eq(Path::new(owner.trim()), &expected_app));
+    let update_owner = fs::read_to_string(machine_update_marker_path(Path::new(&program_data)))
+        .ok()
+        .is_some_and(|owner| path_eq(Path::new(owner.trim()), &expected_app));
+    if !persistence_owner && !update_owner {
+        return Err("this installation does not own the machine service registration".into());
+    }
     remove_marker()?;
+    let _ = fs::remove_file(machine_update_marker_path(Path::new(&program_data)));
     remove_service()?;
 
-    let current = env::current_exe()?;
     let install_dir = current
         .parent()
         .ok_or("removal tool has no installation directory")?;
@@ -2352,7 +2453,9 @@ fn installed_app_path() -> Result<PathBuf> {
         return Ok(adjacent);
     }
     let program_data = env::var_os("ProgramData").ok_or("ProgramData is unavailable")?;
-    let marker = fs::read_to_string(marker_path(Path::new(&program_data)))?;
+    let marker = fs::read_to_string(marker_path(Path::new(&program_data))).or_else(|_| {
+        fs::read_to_string(machine_update_marker_path(Path::new(&program_data)))
+    })?;
     let app = PathBuf::from(marker.trim());
     if !app.is_file() {
         return Err(format!("installed app is missing: {}", app.display()).into());
@@ -2374,7 +2477,9 @@ fn installed_app_target_path() -> Result<PathBuf> {
         return Ok(adjacent);
     }
     let program_data = env::var_os("ProgramData").ok_or("ProgramData is unavailable")?;
-    let marker = fs::read_to_string(marker_path(Path::new(&program_data)))?;
+    let marker = fs::read_to_string(marker_path(Path::new(&program_data))).or_else(|_| {
+        fs::read_to_string(machine_update_marker_path(Path::new(&program_data)))
+    })?;
     let app = PathBuf::from(marker.trim());
     let program_files = env::var_os("ProgramFiles").ok_or("ProgramFiles is unavailable")?;
     if !is_path_within(&app, Path::new(&program_files)) {

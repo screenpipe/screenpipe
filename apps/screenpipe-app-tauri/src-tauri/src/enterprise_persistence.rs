@@ -56,6 +56,35 @@ fn update_dir() -> PathBuf {
     screenpipe_core::paths::default_screenpipe_data_dir().join("persistence-update")
 }
 
+#[cfg(target_os = "windows")]
+pub fn update_managed() -> bool {
+    installed() || machine_update_installed()
+}
+
+#[cfg(target_os = "windows")]
+fn machine_update_installed() -> bool {
+    let (Some(program_data), Some(program_files), Ok(current_exe)) = (
+        std::env::var_os("ProgramData"),
+        std::env::var_os("ProgramFiles"),
+        std::env::current_exe(),
+    ) else {
+        return false;
+    };
+    windows_install_matches(
+        &Path::new(&program_data)
+            .join("screenpipe")
+            .join("persistence")
+            .join("machine-update-enabled"),
+        &current_exe,
+        Path::new(&program_files),
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn update_managed() -> bool {
+    installed()
+}
+
 fn persistent_artifact_name(version: &str) -> Option<String> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     return Some(format!(
@@ -161,16 +190,33 @@ pub async fn stage_update(
     app: &tauri::AppHandle,
     update: &tauri_plugin_updater::Update,
 ) -> Result<(), String> {
-    let (package_url, artifact_name) =
-        persistent_artifact_url(&update.download_url, &update.version)?;
-    let mut signature_url = package_url.clone();
-    signature_url.set_path(&format!("{}.sig", package_url.path()));
-
+    let machine_update = machine_update_installed();
+    let (package_url, artifact_name) = if machine_update {
+        let name = update
+            .download_url
+            .path_segments()
+            .and_then(|segments| segments.last())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("screenpipe-enterprise-machine-update.exe")
+            .to_string();
+        (update.download_url.clone(), name)
+    } else {
+        persistent_artifact_url(&update.download_url, &update.version)?
+    };
     let headers = update.headers.clone();
-    let (package, signature) = tokio::try_join!(
-        download(package_url, &headers),
-        download(signature_url, &headers)
-    )?;
+    let (package, signature) = if machine_update {
+        (
+            download(package_url, &headers).await?,
+            update.signature.as_bytes().to_vec(),
+        )
+    } else {
+        let mut signature_url = package_url.clone();
+        signature_url.set_path(&format!("{}.sig", package_url.path()));
+        tokio::try_join!(
+            download(package_url, &headers),
+            download(signature_url, &headers)
+        )?
+    };
     // Use the same public key embedded in the signed app as the ordinary
     // updater. Do not keep a second key that can drift during key rotation.
     let public_key = app
