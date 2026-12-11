@@ -317,7 +317,15 @@ pub async fn paired_capture_with_optional_db(
     defer_text_extraction: bool,
     snapshot_image: Option<&DynamicImage>,
 ) -> Result<PairedCaptureOutcome> {
-    paired_capture_for_session(ctx, tree_snapshot, ocr_gate, defer_text_extraction, snapshot_image, false).await
+    paired_capture_for_session(
+        ctx,
+        tree_snapshot,
+        ocr_gate,
+        defer_text_extraction,
+        snapshot_image,
+        false,
+    )
+    .await
 }
 
 pub async fn paired_capture_for_session(
@@ -328,7 +336,15 @@ pub async fn paired_capture_for_session(
     snapshot_image: Option<&DynamicImage>,
     raw_only: bool,
 ) -> Result<PairedCaptureOutcome> {
-    paired_capture_impl(ctx, tree_snapshot, ocr_gate, defer_text_extraction, snapshot_image, raw_only).await
+    paired_capture_impl(
+        ctx,
+        tree_snapshot,
+        ocr_gate,
+        defer_text_extraction,
+        snapshot_image,
+        raw_only,
+    )
+    .await
 }
 
 async fn paired_capture_impl<'a, Db>(

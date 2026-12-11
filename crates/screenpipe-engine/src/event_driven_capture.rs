@@ -3406,7 +3406,8 @@ async fn persist_masked_screenshot(
         ax_screenshot_coherent: false,
         focused_window_bounds: None,
     };
-    let result = paired_capture_for_session(&ctx, None, None, true, snapshot_image, params.raw_only).await?;
+    let result =
+        paired_capture_for_session(&ctx, None, None, true, snapshot_image, params.raw_only).await?;
     if let (Some(sender), PairedCaptureOutcome::Indexed(result)) = (params.semantic_tx, &result) {
         sender.record_capture_gap(result.frame_id, SemanticCaptureGap::TreeMissing);
     }

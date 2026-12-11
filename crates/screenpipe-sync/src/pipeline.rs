@@ -198,7 +198,10 @@ impl TicketedPipeline {
             .await?;
 
         let completion_headers = self.complete(complete_body).await?;
-        Ok(TicketedOutcome { put, completion_headers })
+        Ok(TicketedOutcome {
+            put,
+            completion_headers,
+        })
     }
 
     async fn request_ticket(
@@ -217,7 +220,10 @@ impl TicketedPipeline {
         classify_control_plane(resp, "upload ticket").await
     }
 
-    async fn complete(&self, body: &serde_json::Value) -> Result<reqwest::header::HeaderMap, SyncError> {
+    async fn complete(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<reqwest::header::HeaderMap, SyncError> {
         let resp = self
             .config
             .http
