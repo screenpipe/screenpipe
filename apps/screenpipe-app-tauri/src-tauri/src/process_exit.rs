@@ -42,7 +42,20 @@ while kill -0 "$old_pid" 2>/dev/null && [ "$checks" -lt 100 ]; do
     checks=$((checks + 1))
 done
 /bin/sleep "$settle_seconds"
-exec "$@"
+
+# A successful exec replaces the helper. Retry only if the OS rejects exec,
+# never because a successfully launched app later exits with an error.
+shopt -s execfail
+attempt=1
+while :; do
+    exec "$@"
+    status=$?
+    if [ "$attempt" -ge 4 ]; then
+        exit "$status"
+    fi
+    attempt=$((attempt + 1))
+    /bin/sleep 1
+done
 "#;
 
 #[cfg(any(target_os = "macos", test))]
@@ -56,8 +69,11 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let mut command = Command::new("/bin/sh");
+    let mut command = Command::new("/bin/bash");
     command
+        .env_remove("BASH_ENV")
+        .env_remove("SHELLOPTS")
+        .env_remove("BASHOPTS")
         .arg("-c")
         .arg(MACOS_UPDATER_RELAUNCH_HELPER)
         .arg("screenpipe-updater-relaunch-helper")
@@ -990,5 +1006,50 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             "argument with spaces|literal;$HOME"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn updater_relaunch_helper_retries_when_installation_becomes_launchable() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
+        let bundle = tempfile::tempdir().unwrap();
+        let replacement = bundle.path().join("updated app");
+        let mut child = macos_updater_relaunch_command(
+            &replacement,
+            ["%s", "replacement started"],
+            u32::MAX,
+            std::time::Duration::ZERO,
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let mut launch_error = String::new();
+        stderr.read_line(&mut launch_error).unwrap();
+        assert!(launch_error.contains("updated app"), "{launch_error}");
+        std::os::unix::fs::symlink("/usr/bin/printf", &replacement).unwrap();
+
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", output.status);
+        assert_eq!(output.stdout, b"replacement started");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn updater_relaunch_helper_does_not_retry_after_a_successful_exec() {
+        let output = macos_updater_relaunch_command(
+            std::path::Path::new("/bin/sh"),
+            ["-c", "printf started; exit 127"],
+            u32::MAX,
+            std::time::Duration::ZERO,
+        )
+        .output()
+        .unwrap();
+
+        assert_eq!(output.status.code(), Some(127));
+        assert_eq!(output.stdout, b"started");
     }
 }
