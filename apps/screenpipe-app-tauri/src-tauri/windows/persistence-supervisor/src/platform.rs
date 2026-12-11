@@ -506,20 +506,15 @@ fn try_launch_persistence_update(app_path: &Path) -> Result<bool> {
     crate::validate_update_request(&request, &installed, &published, &packaged)
         .map_err(|error| error.to_string())?;
     let snapshot = create_pre_update_snapshot(app_path, &staging)?;
-    let relaunch_session = if machine_update_marker_matches_app(app_path) {
-        active_interactive_session()?.filter(|session| {
-            matching_process_sessions(app_path)
-                .is_ok_and(|sessions| sessions.contains(session))
-        })
-    } else {
-        None
-    };
+    // Publishing request.json is the user's app handing off a restart. It
+    // exits immediately afterwards and may be gone before validation finishes.
+    let relaunch_profile = machine_update_marker_matches_app(app_path).then_some(profile);
     write_transaction(
         &transaction_path,
         &AcceptedUpdateTransaction {
             request,
             attempts: 0,
-            relaunch_session,
+            relaunch_profile,
             snapshot_version: snapshot.0,
             app_sha256: snapshot.1,
             supervisor_sha256: snapshot.2,
@@ -830,14 +825,15 @@ fn reconcile_quiescent_transaction(staging: &Path, runner_state: &Path) -> Resul
     {
         AcceptedUpdateAction::ReconcileInstalled | AcceptedUpdateAction::ReconcileNewer => {
             reconcile_installed_service(&app_path)?;
-            relaunch_after_machine_update(&app_path, transaction.relaunch_session)?;
+            relaunch_after_machine_update(&app_path, transaction.relaunch_profile.as_deref())?;
             finish_update(staging, runner_state)?;
             Ok(true)
         }
         AcceptedUpdateAction::RestoreSnapshot | AcceptedUpdateAction::Exhausted => {
             restore_pre_update_snapshot(&app_path, staging, &transaction)?;
-            latch_failed_update(staging, runner_state, &transaction.request.version)?;
             reconcile_installed_service(&app_path)?;
+            relaunch_after_machine_update(&app_path, transaction.relaunch_profile.as_deref())?;
+            latch_failed_update(staging, runner_state, &transaction.request.version)?;
             Ok(true)
         }
         AcceptedUpdateAction::Install => Ok(false),
@@ -859,7 +855,7 @@ fn recover_accepted_transaction(staging: &Path, runner_state: &Path, reason: &st
     {
         AcceptedUpdateAction::ReconcileInstalled | AcceptedUpdateAction::ReconcileNewer => {
             reconcile_installed_service(&app_path)?;
-            relaunch_after_machine_update(&app_path, transaction.relaunch_session)?;
+            relaunch_after_machine_update(&app_path, transaction.relaunch_profile.as_deref())?;
             finish_update(staging, runner_state)?;
             log_event("warn", "update_guard_reconciled", reason);
             Ok(())
@@ -868,8 +864,9 @@ fn recover_accepted_transaction(staging: &Path, runner_state: &Path, reason: &st
         | AcceptedUpdateAction::Exhausted
         | AcceptedUpdateAction::Install => {
             restore_pre_update_snapshot(&app_path, staging, &transaction)?;
-            latch_failed_update(staging, runner_state, &transaction.request.version)?;
             reconcile_installed_service(&app_path)?;
+            relaunch_after_machine_update(&app_path, transaction.relaunch_profile.as_deref())?;
+            latch_failed_update(staging, runner_state, &transaction.request.version)?;
             log_event("error", "update_guard_recovered", reason);
             Ok(())
         }
@@ -1740,11 +1737,18 @@ fn process_identity(pid: u32) -> Option<(u32, PathBuf)> {
     ))
 }
 
-fn relaunch_after_machine_update(app_path: &Path, session_id: Option<u32>) -> Result<()> {
-    let Some(session_id) = session_id else {
+fn relaunch_after_machine_update(app_path: &Path, requesting_profile: Option<&Path>) -> Result<()> {
+    let Some(requesting_profile) = requesting_profile else {
         return Ok(());
     };
-    if matching_process_sessions(app_path)?.contains(&session_id) {
+    let Some(session_id) = active_interactive_session()? else {
+        return Ok(());
+    };
+    // A different user can be at the console after logoff or reboot.
+    let active_profile = user_profile_for_session(session_id)?;
+    if !active_profile.is_some_and(|active| path_eq(&active, requesting_profile))
+        || matching_process_sessions(app_path)?.contains(&session_id)
+    {
         return Ok(());
     }
     let pid = launch_in_session(app_path, session_id)?;

@@ -40,8 +40,8 @@ pub struct UpdateRequest {
 pub struct AcceptedUpdateTransaction {
     pub request: UpdateRequest,
     pub attempts: u8,
-    #[serde(default)]
-    pub relaunch_session: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relaunch_profile: Option<PathBuf>,
     pub snapshot_version: String,
     pub app_sha256: String,
     pub supervisor_sha256: String,
@@ -360,7 +360,7 @@ mod tests {
         let mut transaction = AcceptedUpdateTransaction {
             request,
             attempts: 0,
-            relaunch_session: None,
+            relaunch_profile: None,
             snapshot_version: "2.7.9".into(),
             app_sha256: "a".into(),
             supervisor_sha256: "b".into(),
