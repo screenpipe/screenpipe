@@ -1690,21 +1690,18 @@ pub(crate) async fn event_driven_capture_loop(
             }
         }
 
-        // After unlock or wake, invalidate persistent SCStream handles so
-        // the next capture picks up fresh frames instead of stale ones.
+        // Retire stale streams after unlock, wake or display reconfiguration.
+        // A sibling monitor may already be using a fresh screenshot slot.
         // Use spawn_blocking to avoid blocking the tokio thread — the
         // underlying sck_rs::stop_all_streams() is a synchronous C call
         // that can block on system I/O and previously caused deadlocks.
         #[cfg(target_os = "macos")]
         if screenpipe_screen::stream_invalidation::take() {
-            info!(
-                "invalidating persistent streams after unlock/wake for monitor {}",
-                monitor_id
-            );
+            info!("processing stream invalidation on monitor {}", monitor_id);
             let invalidate_result = tokio::time::timeout(
                 Duration::from_secs(5),
                 tokio::task::spawn_blocking(|| {
-                    screenpipe_screen::stream_invalidation::invalidate_streams();
+                    screenpipe_screen::stream_invalidation::invalidate_stale_streams();
                 }),
             )
             .await;
