@@ -947,6 +947,7 @@
   !else
     !ifdef SCREENPIPE_CUSTOM_ENTERPRISE_INSTALLER
       ${If} $InstallScope == "all"
+      ${AndIf} $ExplicitAllUsers = 1
         ; Fresh enrollment is a no-op here; an explicit repair/enrollment of an
         ; already owned machine copy must release the packaged helper first.
         !insertmacro _SP_StopPersistenceService
@@ -996,7 +997,7 @@
       ; Only an explicit all-users choice enrolls the ordinary package in
       ; protected machine servicing. Detecting an old HKLM install is not consent.
       ${If} $InstallScope == "all"
-      ${AndIf} ${FileExists} "$INSTDIR\screenpipe-persistence-supervisor.exe"
+      ${AndIf} $ExplicitAllUsers = 1
         DetailPrint "Registering protected Screenpipe machine updates..."
         nsExec::ExecToLog /TIMEOUT=30000 '"$INSTDIR\screenpipe-persistence-supervisor.exe" install-machine-update'
         Pop $0

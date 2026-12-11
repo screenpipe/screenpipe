@@ -27,10 +27,11 @@ test("enterprise bundle keeps QA build bypasses explicit", () => {
   });
 });
 
-test("ordinary Windows Enterprise package carries only the trusted servicing helpers", () => {
-  expect(enterprise.bundle.resources.filter((resource: string) => resource.includes("persistence")).sort()).toEqual([
-    "target\\x86_64-pc-windows-msvc\\release\\remove-screenpipe-persistence.exe",
-    "target\\x86_64-pc-windows-msvc\\release\\screenpipe-persistence-supervisor.exe",
-  ].map((resource) => resource.replaceAll("\\", "/")).sort());
+test("ordinary Windows package embeds servicing helpers only from the NSIS sibling build", () => {
+  expect(enterprise.bundle.resources.some((resource: string) => resource.includes("persistence"))).toBe(false);
+  const installer = readFileSync(join(tauriRoot, "windows", "enterprise-installer.nsi"), "utf8");
+  expect(installer).toContain('!searchreplace SP_SERVICE_SOURCE "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "screenpipe-persistence-supervisor.exe"');
+  expect(installer).toContain('File /oname=screenpipe-persistence-supervisor.exe "${SP_SERVICE_SOURCE}"');
+  expect(installer).toContain('File /oname=remove-screenpipe-persistence.exe "${SP_REMOVER_SOURCE}"');
   expect(enterprise.bundle.windows.nsis.installerHooks).toBe("windows/hooks.nsh");
 });

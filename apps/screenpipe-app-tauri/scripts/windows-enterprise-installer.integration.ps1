@@ -92,10 +92,7 @@ function Write-FixtureConfig([string] $Path, [string] $Version, [bool] $LegacyMa
   $config = @{
     version = $Version
     bundle = @{
-      resources = @{
-        "target\persistence-resources\x86_64-pc-windows-msvc\screenpipe-persistence-supervisor.exe" = "./"
-        "target\persistence-resources\x86_64-pc-windows-msvc\remove-screenpipe-persistence.exe" = "./"
-      }
+      resources = @()
       externalBin = @()
       windows = @{
         signCommand = $null
