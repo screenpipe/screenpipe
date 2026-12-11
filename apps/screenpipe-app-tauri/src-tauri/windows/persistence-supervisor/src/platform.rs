@@ -810,6 +810,8 @@ fn watch_update_guard_watchdog(guard_pid: u32, guard_created: u64) -> Result<()>
 }
 
 // Returns true once the accepted transaction has reached a terminal state.
+// Retire the transaction before starting the installed service. A service
+// that sees the guard still owns a transaction will acknowledge it and stop.
 // Only the guard calls this, after every process in the installer job has
 // exited, so restore/finalization and another installer can never race a live
 // launcher or extractor descendant.
@@ -824,16 +826,16 @@ fn reconcile_quiescent_transaction(staging: &Path, runner_state: &Path) -> Resul
         .map_err(str::to_string)?
     {
         AcceptedUpdateAction::ReconcileInstalled | AcceptedUpdateAction::ReconcileNewer => {
+            finish_update(staging, runner_state)?;
             reconcile_installed_service(&app_path)?;
             relaunch_after_machine_update(&app_path, transaction.relaunch_profile.as_deref())?;
-            finish_update(staging, runner_state)?;
             Ok(true)
         }
         AcceptedUpdateAction::RestoreSnapshot | AcceptedUpdateAction::Exhausted => {
             restore_pre_update_snapshot(&app_path, staging, &transaction)?;
+            latch_failed_update(staging, runner_state, &transaction.request.version)?;
             reconcile_installed_service(&app_path)?;
             relaunch_after_machine_update(&app_path, transaction.relaunch_profile.as_deref())?;
-            latch_failed_update(staging, runner_state, &transaction.request.version)?;
             Ok(true)
         }
         AcceptedUpdateAction::Install => Ok(false),
@@ -854,9 +856,9 @@ fn recover_accepted_transaction(staging: &Path, runner_state: &Path, reason: &st
         .map_err(str::to_string)?
     {
         AcceptedUpdateAction::ReconcileInstalled | AcceptedUpdateAction::ReconcileNewer => {
+            finish_update(staging, runner_state)?;
             reconcile_installed_service(&app_path)?;
             relaunch_after_machine_update(&app_path, transaction.relaunch_profile.as_deref())?;
-            finish_update(staging, runner_state)?;
             log_event("warn", "update_guard_reconciled", reason);
             Ok(())
         }
@@ -864,9 +866,9 @@ fn recover_accepted_transaction(staging: &Path, runner_state: &Path, reason: &st
         | AcceptedUpdateAction::Exhausted
         | AcceptedUpdateAction::Install => {
             restore_pre_update_snapshot(&app_path, staging, &transaction)?;
+            latch_failed_update(staging, runner_state, &transaction.request.version)?;
             reconcile_installed_service(&app_path)?;
             relaunch_after_machine_update(&app_path, transaction.relaunch_profile.as_deref())?;
-            latch_failed_update(staging, runner_state, &transaction.request.version)?;
             log_event("error", "update_guard_recovered", reason);
             Ok(())
         }
