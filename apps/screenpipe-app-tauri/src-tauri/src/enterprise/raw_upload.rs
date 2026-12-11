@@ -88,7 +88,8 @@ impl Scope {
         };
         loop {
             match self.send_ready(http, &license, key).await {
-                Ok(()) => ledger::wait_for_append().await,
+                Ok(true) => continue,
+                Ok(false) => ledger::wait_for_append().await,
                 Err(error) => {
                     tracing::warn!(%error, "raw upload retained for retry");
                     tokio::time::sleep(retry_delay).await;
@@ -102,11 +103,31 @@ impl Scope {
         http: &Client,
         license: &str,
         key: &VerifiedUploadKey,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let pending = ledger::pending()?;
         if pending.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
+        let (raw_only, comparison): (Vec<_>, Vec<_>) =
+            pending.into_iter().partition(|item| item.raw_only);
+        // Try both groups even when a destination rejects one prefix. A
+        // failed group keeps its own files and is retried on the same uploader.
+        let production = self.send_batch(http, license, key, &raw_only).await;
+        let shadow = self.send_batch(http, license, key, &comparison).await;
+        production.and(shadow).map(|()| true)
+    }
+
+    async fn send_batch(
+        &self,
+        http: &Client,
+        license: &str,
+        key: &VerifiedUploadKey,
+        pending: &[ledger::Pending],
+    ) -> Result<()> {
+        let Some(first) = pending.first() else {
+            return Ok(());
+        };
+        let raw_only = first.raw_only;
         metrics::add(&metrics::UPLOAD_ATTEMPTS, 1);
         let prepare_started = std::time::Instant::now();
         let prepared = (|| -> Result<_> {
@@ -116,7 +137,7 @@ impl Scope {
                 "format": "screenpipe.raw-capture-batch", "version": 1, "batch_id": batch_id,
             }))?;
             plaintext.push(b'\n');
-            for item in &pending {
+            for item in pending {
                 ensure!(
                     item.matches_scope(&self.workspace, &self.device, source),
                     "raw upload package scope mismatch"
@@ -141,7 +162,8 @@ impl Scope {
         );
         let wire_bytes = body.len() as u64;
         let transfer_started = std::time::Instant::now();
-        self.upload_snapshot(http, license, batch_id, body.into())
+        let destination = self
+            .upload_snapshot(http, license, batch_id, body.into(), raw_only)
             .await
             .inspect_err(|_| metrics::add(&metrics::UPLOAD_TRANSFER_FAILURES, 1))?;
         metrics::add(
@@ -151,9 +173,14 @@ impl Scope {
         metrics::add(&metrics::UPLOAD_ACKNOWLEDGED, 1);
         metrics::add(&metrics::UPLOAD_ACKNOWLEDGED_BYTES, wire_bytes);
         metrics::add(&metrics::UPLOAD_ACKNOWLEDGED_PACKAGES, pending.len() as u64);
+        if ledger::record_verified_destination(first, &destination).unwrap_or_else(|error| {
+            tracing::warn!(%error, "could not retain raw upload destination receipt");
+            false
+        }) {
+            crate::enterprise_sync::refresh_raw_cutover_policy();
+        }
         let flush_started = std::time::Instant::now();
-        ledger::flush(&pending)
-            .inspect_err(|_| metrics::add(&metrics::UPLOAD_FLUSH_FAILURES, 1))?;
+        ledger::flush(pending).inspect_err(|_| metrics::add(&metrics::UPLOAD_FLUSH_FAILURES, 1))?;
         metrics::add(
             &metrics::UPLOAD_FLUSH_MS,
             flush_started.elapsed().as_millis() as u64,
@@ -167,12 +194,19 @@ impl Scope {
         url: Url,
         license: &str,
         batch: Uuid,
+        raw_only: bool,
     ) -> reqwest::RequestBuilder {
-        http.post(url)
+        let request = http
+            .post(url)
             .header("X-License-Key", license)
             .header("X-Stable-Device-Id", &self.device)
             .header("X-Workspace-Id", &self.workspace)
-            .header("X-Batch-Id", batch.to_string())
+            .header("X-Batch-Id", batch.to_string());
+        if raw_only {
+            request.header("X-Screenpipe-Raw-Only", "1")
+        } else {
+            request
+        }
     }
 
     async fn upload_snapshot(
@@ -181,16 +215,27 @@ impl Scope {
         license: &str,
         batch: Uuid,
         body: bytes::Bytes,
-    ) -> Result<()> {
+        raw_only: bool,
+    ) -> Result<String> {
         let url = self.endpoint("raw-uploads");
-        let control = |data: Value| self.request(http, url.clone(), license, batch).json(&data);
+        let control = |data: Value| {
+            self.request(http, url.clone(), license, batch, raw_only)
+                .json(&data)
+        };
         let upload: Multipart = control(json!({"action": "start", "size": body.len()}))
             .send()
             .await?
             .error_for_status()?
             .json()
             .await?;
-        let outcome = self.upload_parts(http, license, batch, &upload, body).await;
+        let outcome = if raw_only && !upload.raw_only {
+            Err(anyhow::anyhow!(
+                "raw upload endpoint did not confirm raw-only storage"
+            ))
+        } else {
+            self.upload_parts(http, license, batch, &upload, body, raw_only)
+                .await
+        };
         if outcome.is_err() {
             // Abort is best effort. An absent response must never flush the ledger.
             let _ = control(json!({"action": "abort", "upload_id": upload.upload_id,
@@ -198,7 +243,7 @@ impl Scope {
             .send()
             .await;
         }
-        outcome
+        outcome.map(|()| upload.destination_id)
     }
 
     async fn upload_parts(
@@ -208,10 +253,14 @@ impl Scope {
         batch: Uuid,
         upload: &Multipart,
         body: bytes::Bytes,
+        raw_only: bool,
     ) -> Result<()> {
         ensure!(upload.part_size > 0, "invalid raw upload part size");
         let url = self.endpoint("raw-uploads");
-        let control = |data: Value| self.request(http, url.clone(), license, batch).json(&data);
+        let control = |data: Value| {
+            self.request(http, url.clone(), license, batch, raw_only)
+                .json(&data)
+        };
         let mut parts = Vec::new();
         let parts_count = body.len().div_ceil(upload.part_size);
         for (index, offset) in (0..body.len()).step_by(upload.part_size).enumerate() {
@@ -261,7 +310,7 @@ impl Scope {
                         .append_pair("upload_id", &upload.upload_id)
                         .append_pair("destination_id", &upload.destination_id);
                     let response = self
-                        .request(http, block_url, license, batch)
+                        .request(http, block_url, license, batch, raw_only)
                         .header("Content-Type", "application/octet-stream")
                         .body(bytes)
                         .send()
@@ -292,6 +341,8 @@ impl Scope {
 
 #[derive(Deserialize)]
 struct Multipart {
+    #[serde(default)]
+    raw_only: bool,
     upload_id: String,
     destination_id: String,
     part_size: usize,
@@ -380,6 +431,45 @@ mod tests {
         matchers::{header, method, path, query_param},
         Mock, MockServer, ResponseTemplate,
     };
+
+    #[tokio::test]
+    async fn raw_only_upload_requires_the_existing_ticket_to_confirm_its_prefix() {
+        let server = MockServer::start().await;
+        let scope = Scope {
+            policy: Url::parse(&format!("{}/api/enterprise/policy", server.uri())).unwrap(),
+            workspace: "test".into(),
+            device: "sp_device_v1_11111111111111111111111111111111".into(),
+        };
+        Mock::given(method("POST"))
+            .and(path("/api/enterprise/raw-uploads"))
+            .and(header("X-Screenpipe-Raw-Only", "1"))
+            .respond_with(|req: &wiremock::Request| {
+                let fields: Value = req.body_json().unwrap();
+                match fields["action"].as_str().unwrap() {
+                    "start" => ResponseTemplate::new(200).set_body_json(json!({
+                        "upload_id": "ticket", "destination_id": "bucket", "part_size": 4096,
+                        "transport": "azure_block",
+                    })),
+                    "abort" => ResponseTemplate::new(204),
+                    _ => panic!(
+                        "only start and abort should reach a server without raw-only support"
+                    ),
+                }
+            })
+            .expect(2)
+            .mount(&server)
+            .await;
+        let result = scope
+            .upload_snapshot(
+                &Client::new(),
+                "test-license",
+                Uuid::new_v4(),
+                bytes::Bytes::from_static(b"retained"),
+                true,
+            )
+            .await;
+        assert!(result.unwrap_err().to_string().contains("did not confirm"));
+    }
 
     #[tokio::test]
     async fn raw_upload_retries_a_fresh_snapshot_and_flushes_only_on_204() {

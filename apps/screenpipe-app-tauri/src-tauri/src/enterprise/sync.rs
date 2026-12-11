@@ -1236,6 +1236,7 @@ async fn post_jsonl_with_identity(
                 headers.insert("x-screenpipe-device-label", header_val);
             }
         }
+        headers.insert("x-screenpipe-raw-cutover", reqwest::header::HeaderValue::from_static(crate::enterprise_sync::raw_cutover_header()));
         headers.insert("x-screenpipe-ingest-transfer", "1".parse().unwrap());
         if backfill {
             headers.insert("x-screenpipe-backfill", "1".parse().unwrap());
@@ -1250,7 +1251,7 @@ async fn post_jsonl_with_identity(
             "content_length": body.len(), "sha256": screenpipe_core::sync::crypto::compute_checksum(&body)});
         let mut complete = ticket.clone();
         complete["action"] = serde_json::json!("complete");
-        TicketedPipeline::new(
+        let receipt = TicketedPipeline::new(
             TicketedConfig::new(url, url)
                 .with_http(client.clone())
                 .with_control_headers(headers)
@@ -1258,12 +1259,14 @@ async fn post_jsonl_with_identity(
         )
         .upload(&body, "application/x-ndjson", &ticket, &complete)
         .await?;
+        crate::enterprise_sync::observe_raw_cutover_ack(&receipt.completion_headers);
         return Ok(());
     }
     let mut request = client
         .post(url)
         .header("X-License-Key", license_key)
         .header("Content-Type", "application/x-ndjson")
+        .header("X-Screenpipe-Raw-Cutover", crate::enterprise_sync::raw_cutover_header())
         .header("X-Screenpipe-Version", env!("CARGO_PKG_VERSION"))
         .header("X-Screenpipe-Platform", std::env::consts::OS)
         .header(BUSINESS_INPUT_EVENTS_HEADER, BUSINESS_INPUT_EVENTS_FORMAT);
@@ -1291,6 +1294,7 @@ async fn post_jsonl_with_identity(
 
     let status = resp.status();
     if status.is_success() {
+        crate::enterprise_sync::observe_raw_cutover_ack(resp.headers());
         return Ok(());
     }
     if status == reqwest::StatusCode::FORBIDDEN {

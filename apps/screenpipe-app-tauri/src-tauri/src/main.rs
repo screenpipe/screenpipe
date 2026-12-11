@@ -2195,11 +2195,13 @@ async fn main() {
 
                             info!("Starting server core + capture on dedicated runtime...");
 
+                            let vision_metrics = Arc::new(screenpipe_screen::PipelineMetrics::new());
                             let raw_shutdown = crate::recording::start_raw_capture_before_database(
                                 &app_for_server,
                                 &config,
                                 &capture_arc,
                                 &wants_recording,
+                                vision_metrics.clone(),
                             )
                             .await;
                             let (runtime_lifetime, runtime_finished) = tokio::sync::oneshot::channel();
@@ -2211,6 +2213,7 @@ async fn main() {
                                 history_access.clone(),
                                 &app_for_server,
                                 runtime_lifetime,
+                                vision_metrics,
                             )
                             .await
                             {
@@ -2257,12 +2260,14 @@ async fn main() {
                             // value from app launch. Hold the slot across
                             // check/start/assign so a racing stop_capture wins.
                             let mut capture_guard = capture_arc.lock().await;
-                            if capture_guard.as_ref().is_some_and(capture_session::CaptureSession::runs_without_database) {
+                            let keep_raw = capture_session::CaptureSession::wants_raw_only(&config)
+                                && capture_guard.as_ref().is_some_and(capture_session::CaptureSession::is_raw_only);
+                            if !keep_raw && capture_guard.as_ref().is_some_and(capture_session::CaptureSession::runs_without_database) {
                                 if let Some(capture) = capture_guard.take() {
                                     capture.stop_with_reason("derived_database_ready").await;
                                 }
                             }
-                            let capture = if wants_recording
+                            let capture = if !keep_raw && wants_recording
                                 .load(std::sync::atomic::Ordering::SeqCst)
                             {
                                 match capture_session::CaptureSession::start(

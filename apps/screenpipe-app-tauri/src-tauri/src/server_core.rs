@@ -349,6 +349,7 @@ impl ServerCore {
         history_access: screenpipe_engine::history_access::HistoryAccessPolicy,
         app: &tauri::AppHandle,
         runtime_lifetime: tokio::sync::oneshot::Sender<()>,
+        vision_metrics: Arc<screenpipe_screen::PipelineMetrics>,
     ) -> Result<Self, String> {
         screenpipe_engine::meeting_watcher::set_capture_stopped(true);
         screenpipe_core::health_diagnostics::begin_startup(&config.data_dir);
@@ -627,8 +628,6 @@ impl ServerCore {
         let audio_manager = Arc::new(audio_manager);
 
         // --- Shared state ---
-        let vision_metrics = Arc::new(screenpipe_screen::PipelineMetrics::new());
-
         let initial_power_pref = config
             .power_mode
             .as_deref()
