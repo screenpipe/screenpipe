@@ -707,7 +707,7 @@ The current desktop source does not bundle a Spanish interface translation. Wher
   - **Lean**: also strips heavier text (elements, accessibility JSON, ui events), keeps searchable text and memories
   - **All**: keeps everything until the cutoff
 
-  To keep storage in check: pick a tighter retention mode in **settings → storage**, lower capture FPS, exclude apps you do not need, or run **compact database** to reclaim space. Enterprise deployments can set retention policies as part of their config.
+  To keep storage in check: pick a tighter retention mode in **settings → storage**, lower capture FPS, exclude apps you do not need, or call `POST /data/compact` to reclaim space. Enterprise deployments can set retention policies as part of their config.
 </Expandable>
 
 <Expandable title="Does Screenpipe phone home or send telemetry?">
