@@ -611,8 +611,7 @@ pub(crate) mod tests {
                 "mismatch at index {idx} session_id"
             );
             assert_eq!(
-                raw["relative_ms"],
-                row.relative_ms,
+                raw["relative_ms"], row.relative_ms,
                 "mismatch at index {idx} relative_ms"
             );
             assert_eq!(
@@ -639,8 +638,14 @@ pub(crate) mod tests {
             assert_eq!(raw["window_title"], json!(row.window_title));
             assert_eq!(raw["browser_url"], json!(row.browser_url));
             let elem = row.element.as_ref();
-            assert_eq!(raw["element_role"], json!(elem.and_then(|e| e.role.as_ref())));
-            assert_eq!(raw["element_name"], json!(elem.and_then(|e| e.name.as_ref())));
+            assert_eq!(
+                raw["element_role"],
+                json!(elem.and_then(|e| e.role.as_ref()))
+            );
+            assert_eq!(
+                raw["element_name"],
+                json!(elem.and_then(|e| e.name.as_ref()))
+            );
             assert_eq!(
                 raw["element_value"],
                 json!(elem.and_then(|e| e.value.as_ref()))
@@ -664,14 +669,23 @@ pub(crate) mod tests {
         }
     }
 
-    fn parse_ui_events_from_jsonl_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Value> {
-        let mut entries = Vec::new();
-        for line in lines {
+    fn parse_ordered_ui_events_from_batch_jsonl(text: &str) -> Vec<Value> {
+        let mut packages: Vec<(u64, Vec<Value>)> = Vec::new();
+        let mut current_seq = 0_u64;
+        let mut current_entries: Vec<Value> = Vec::new();
+        for line in text.lines() {
             if line.trim().is_empty() {
                 continue;
             }
             let obj: Value = serde_json::from_str(line).unwrap();
-            if obj.get("format").is_some() {
+            if obj.get("format").and_then(Value::as_str) == Some("screenpipe.raw-capture-batch") {
+                continue;
+            }
+            if obj.get("format").and_then(Value::as_str) == Some("screenpipe.raw-capture-ledger") {
+                if !current_entries.is_empty() {
+                    packages.push((current_seq, std::mem::take(&mut current_entries)));
+                }
+                current_seq = obj["context"]["sequence"].as_u64().unwrap_or(0);
                 continue;
             }
             if obj.get("kind").and_then(Value::as_str) == Some("screenpipe.ui_event") {
@@ -680,19 +694,37 @@ pub(crate) mod tests {
                 assert_eq!(obj["encoding"], "utf8");
                 let payload: Value =
                     serde_json::from_str(obj["payload"].as_str().unwrap()).unwrap();
-                entries.push(payload);
+                current_entries.push(payload);
             }
         }
-        entries
+        if !current_entries.is_empty() {
+            packages.push((current_seq, current_entries));
+        }
+        packages.sort_by_key(|(seq, _)| *seq);
+        packages
+            .into_iter()
+            .flat_map(|(_, entries)| entries)
+            .collect()
+    }
+
+    fn read_ordered_pending_ui_events() -> Vec<Value> {
+        let mut items = ledger::pending().unwrap();
+        items.sort_by_key(|item| {
+            let text = String::from_utf8(ledger::read(item).unwrap()).unwrap();
+            let header: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+            header["context"]["sequence"].as_u64().unwrap_or(u64::MAX)
+        });
+        let mut combined = String::new();
+        for item in &items {
+            combined.push_str(&String::from_utf8(ledger::read(item).unwrap()).unwrap());
+        }
+        parse_ordered_ui_events_from_batch_jsonl(&combined)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ui_event_shadow_upload_matches_sqlite_and_stored_ciphertext() {
         use screenpipe_a11y::{ElementContext, EventData, UiEvent};
-        use screenpipe_engine::{
-            run_ui_recorder_session_for_test, RawUiEventPolicy, RawUiEventPolicySource,
-            UiRecorderConfig,
-        };
+        use screenpipe_engine::{run_ui_recorder_session_for_test, UiRecorderConfig};
         use std::collections::VecDeque;
         use std::sync::{
             atomic::{AtomicBool, Ordering},
@@ -819,10 +851,8 @@ pub(crate) mod tests {
             Some(db.clone()),
             UiRecorderConfig {
                 enabled: true,
-                pii_removal_scope: screenpipe_core::pii_removal::PiiRemovalScope::Disabled,
                 capture_keystrokes: true,
                 batch_timeout_ms: 20,
-                raw_ui_event_policy: RawUiEventPolicySource::constant(RawUiEventPolicy::Enterprise),
                 ..Default::default()
             },
             Vec::new(),
@@ -857,14 +887,15 @@ pub(crate) mod tests {
             .await
             .unwrap();
         sql_rows.sort_by_key(|r| r.id);
-        assert_eq!(sql_rows.len(), 4, "enriched click must appear once in SQLite");
+        assert_eq!(
+            sql_rows.len(),
+            4,
+            "enriched click must appear once in SQLite"
+        );
 
-        // Compare pre-encryption ledger batch directly against SQLite rows.
-        let pending_before = ledger::pending().unwrap();
-        assert_eq!(pending_before.len(), 1);
-        let pre_encrypt_bytes = ledger::read(&pending_before[0]).unwrap();
-        let pre_encrypt_entries =
-            parse_ui_events_from_jsonl_lines(std::str::from_utf8(&pre_encrypt_bytes).unwrap().lines());
+        // Compare pre-encryption ledger packages directly against SQLite rows.
+        assert!(!ledger::pending().unwrap().is_empty());
+        let pre_encrypt_entries = read_ordered_pending_ui_events();
         assert_sql_rows_match_ui_event_entries(&sql_rows, &pre_encrypt_entries);
 
         // Encrypt + upload through raw_upload::Scope::send_ready to Shadow storage.
@@ -919,7 +950,8 @@ pub(crate) mod tests {
 
         let requests = server.received_requests().await.unwrap();
         let complete_req = requests.iter().find(|r| action("complete")(r)).unwrap();
-        let batch_id = Uuid::parse_str(complete_req.headers["x-batch-id"].to_str().unwrap()).unwrap();
+        let batch_id =
+            Uuid::parse_str(complete_req.headers["x-batch-id"].to_str().unwrap()).unwrap();
         let uploaded_size = complete_req.body_json::<Value>().unwrap()["size"]
             .as_u64()
             .unwrap() as usize;
@@ -932,7 +964,7 @@ pub(crate) mod tests {
         assert!(!String::from_utf8_lossy(&retrieved_bytes).contains("shadow-clipboard-payload"));
 
         let decrypted = decrypt_batch_object(&private, &scope, source, batch_id, &retrieved_bytes);
-        let decrypted_entries = parse_ui_events_from_jsonl_lines(decrypted.lines());
+        let decrypted_entries = parse_ordered_ui_events_from_batch_jsonl(&decrypted);
         assert_sql_rows_match_ui_event_entries(&sql_rows, &decrypted_entries);
 
         db.close().await;
@@ -943,10 +975,7 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "exercises real Win32 desktop window, input hooks, clipboard, SQLite, and Shadow upload"]
     async fn windows_native_ui_events_match_sqlite_and_shadow_upload() {
-        use screenpipe_engine::{
-            start_ui_recording_with_optional_db, RawUiEventPolicy, RawUiEventPolicySource,
-            UiRecorderConfig,
-        };
+        use screenpipe_engine::{start_ui_recording_with_optional_db, UiRecorderConfig};
         use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};
 
@@ -1028,7 +1057,6 @@ pub(crate) mod tests {
             Some(db.clone()),
             UiRecorderConfig {
                 enabled: true,
-                pii_removal_scope: screenpipe_core::pii_removal::PiiRemovalScope::Disabled,
                 capture_keystrokes: true,
                 capture_text: true,
                 capture_clipboard: true,
@@ -1037,7 +1065,6 @@ pub(crate) mod tests {
                 capture_context: true,
                 batch_size: 50,
                 batch_timeout_ms: 200,
-                raw_ui_event_policy: RawUiEventPolicySource::constant(RawUiEventPolicy::Enterprise),
                 ..Default::default()
             },
             None,
@@ -1183,10 +1210,7 @@ $form.Add_Shown({{
             .await
             .unwrap();
         sql_rows.sort_by_key(|r| r.id);
-        let event_types: Vec<String> = sql_rows
-            .iter()
-            .map(|r| r.event_type.to_string())
-            .collect();
+        let event_types: Vec<String> = sql_rows.iter().map(|r| r.event_type.to_string()).collect();
         println!("WINDOWS_NATIVE_SQLITE_EVENT_TYPES={event_types:?}");
 
         assert!(
@@ -1210,8 +1234,7 @@ $form.Add_Shown({{
         assert_eq!(btn_clicks, 1, "enriched button click must appear once");
         assert!(
             sql_rows.iter().any(|r| {
-                r.event_type == screenpipe_db::UiEventType::Key
-                    && r.key_code == Some(VK_F5 as u16)
+                r.event_type == screenpipe_db::UiEventType::Key && r.key_code == Some(VK_F5 as u16)
             }),
             "missing native F5 key event"
         );
@@ -1234,23 +1257,12 @@ $form.Add_Shown({{
             "missing native clipboard event 'shadow-win-clipboard-1464'"
         );
 
-        // Read exact pre-encryption batch from local spool in package sequence order and match SQLite 1-for-1.
-        let mut pending_items = ledger::pending().unwrap();
+        // Read exact pre-encryption packages from local spool in sequence order and match SQLite 1-for-1.
         assert!(
-            !pending_items.is_empty(),
+            !ledger::pending().unwrap().is_empty(),
             "raw capture ledger must have pending UI-event packages"
         );
-        pending_items.sort_by_key(|item| {
-            let text = String::from_utf8(ledger::read(item).unwrap()).unwrap();
-            let header: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
-            header["context"]["sequence"].as_u64().unwrap_or(u64::MAX)
-        });
-        let mut pre_encrypt_entries = Vec::new();
-        for item in &pending_items {
-            let bytes = ledger::read(item).unwrap();
-            pre_encrypt_entries
-                .extend(parse_ui_events_from_jsonl_lines(std::str::from_utf8(&bytes).unwrap().lines()));
-        }
+        let pre_encrypt_entries = read_ordered_pending_ui_events();
         assert_sql_rows_match_ui_event_entries(&sql_rows, &pre_encrypt_entries);
         println!(
             "WINDOWS_PRE_ENCRYPT_SQLITE_MATCH=ok rows={}",
@@ -1323,35 +1335,7 @@ $form.Add_Shown({{
         assert!(!String::from_utf8_lossy(&retrieved_bytes).contains("shadow-win-clipboard-1464"));
 
         let decrypted = decrypt_batch_object(&private, &scope, source, batch_id, &retrieved_bytes);
-        let mut decrypted_packages: Vec<(u64, Vec<Value>)> = Vec::new();
-        let mut current_seq = 0_u64;
-        let mut current_entries: Vec<Value> = Vec::new();
-        for line in decrypted.lines() {
-            let v: Value = serde_json::from_str(line).unwrap();
-            if v.get("format").and_then(Value::as_str) == Some("screenpipe.raw-capture-batch") {
-                continue;
-            }
-            if v.get("format").and_then(Value::as_str) == Some("screenpipe.raw-capture-ledger") {
-                if !current_entries.is_empty() {
-                    decrypted_packages.push((current_seq, std::mem::take(&mut current_entries)));
-                }
-                current_seq = v["context"]["sequence"].as_u64().unwrap_or(0);
-                continue;
-            }
-            if v.get("kind").and_then(Value::as_str) == Some("screenpipe.ui_event") {
-                let payload: Value =
-                    serde_json::from_str(v["payload"].as_str().unwrap()).unwrap();
-                current_entries.push(payload);
-            }
-        }
-        if !current_entries.is_empty() {
-            decrypted_packages.push((current_seq, current_entries));
-        }
-        decrypted_packages.sort_by_key(|(seq, _)| *seq);
-        let decrypted_entries: Vec<Value> = decrypted_packages
-            .into_iter()
-            .flat_map(|(_, entries)| entries)
-            .collect();
+        let decrypted_entries = parse_ordered_ui_events_from_batch_jsonl(&decrypted);
         assert_sql_rows_match_ui_event_entries(&sql_rows, &decrypted_entries);
         println!(
             "WINDOWS_SHADOW_CIPHERTEXT_VERIFIED=ok batch_id={batch_id} sha256={ciphertext_sha256} rows={}",

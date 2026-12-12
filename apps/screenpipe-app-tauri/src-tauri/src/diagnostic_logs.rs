@@ -89,7 +89,9 @@ fn owned_log_files(files: Vec<LogFile>) -> Vec<LogFile> {
         .collect();
     let newest_app_log = files
         .iter()
-        .filter(|file| file.name == "screenpipe-app.log" || is_dated_rolling_log(&file.name, "screenpipe-app."))
+        .filter(|file| {
+            file.name == "screenpipe-app.log" || is_dated_rolling_log(&file.name, "screenpipe-app.")
+        })
         .max_by_key(|file| file.modified_at)
         .map(|file| file.path.clone());
     // Keep the latest app log in the bounded bundle alongside the retained
@@ -641,10 +643,18 @@ mod tests {
         tokio::fs::write(
             root.path().join("screenpipe.2026-11-05.1.log"),
             format!("{emitted}\npassword=hunter2\n"),
-        ).await.unwrap();
-        tokio::fs::write(root.path().join("screenpipe.2026-11-05.log"), "INFO recorder restarted\n")
-            .await.unwrap();
-        let report = collect_redacted_from_dirs(&[root.path().to_path_buf()]).await.unwrap();
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(
+            root.path().join("screenpipe.2026-11-05.log"),
+            "INFO recorder restarted\n",
+        )
+        .await
+        .unwrap();
+        let report = collect_redacted_from_dirs(&[root.path().to_path_buf()])
+            .await
+            .unwrap();
         assert!(report.contains("window-filtered screenshot withheld"));
         assert!(report.contains("window privacy policy changed during capture"));
         assert!(report.contains("monitor_id=2"));
@@ -735,8 +745,14 @@ mod tests {
     #[tokio::test]
     async fn recording_stop_failure_keeps_trigger_cause_and_outcome_in_support_bundle() {
         let root = tempfile::tempdir().unwrap();
-        crate::capture_session::record_stop_failure(root.path(), "update", &["vision_stop_timeout".into()]);
-        let report = collect_redacted_from_dirs(&[root.path().to_owned()]).await.unwrap();
+        crate::capture_session::record_stop_failure(
+            root.path(),
+            "update",
+            &["vision_stop_timeout".into()],
+        );
+        let report = collect_redacted_from_dirs(&[root.path().to_owned()])
+            .await
+            .unwrap();
         assert!(report.contains("capture_stop_failed"));
         assert!(report.contains("trigger=update"));
         assert!(report.contains("vision_stop_timeout"));
@@ -761,7 +777,11 @@ mod tests {
             &event,
             &serde_json::json!({"ok": true, "recording_event_error": "persistence_failed", "recording_event_storage_code": "42P01"}),
         );
-        crate::enterprise::recording_events::acknowledge(&path, &event, &serde_json::json!({"recording_event_error":"expectation_state_mismatch"}));
+        crate::enterprise::recording_events::acknowledge(
+            &path,
+            &event,
+            &serde_json::json!({"recording_event_error":"expectation_state_mismatch"}),
+        );
         let report = collect_redacted_from_dirs(&[root.path().to_owned()])
             .await
             .unwrap();
@@ -1217,9 +1237,7 @@ mod tests {
             "installer_migration_failed: operation=copy_enterprise_config windows_result=5"
         ));
         assert!(report.contains("recovery=original_app_relaunch_result_0"));
-        assert!(report.contains(
-            "uninstaller_app_data_cleanup_failed: operation=remove_directory"
-        ));
+        assert!(report.contains("uninstaller_app_data_cleanup_failed: operation=remove_directory"));
         assert!(report.contains("path=current_profile_screenpipe_data"));
         assert!(report.contains("windows_result=145 outcome=data_retained"));
         assert!(!report.contains("private-person@example.com"));
@@ -1920,8 +1938,13 @@ mod tests {
             std::fs::write(&path, "retained sync failure").unwrap();
             files.push(log_file(&path, day as u64));
         }
-        for (date, marker, modified) in [("29", "previous app log", 100), ("30", "raw upload startup verification failed", 101)] {
-            let path = dir.path().join(format!("screenpipe-app.2026-11-{date}.log"));
+        for (date, marker, modified) in [
+            ("29", "previous app log", 100),
+            ("30", "raw upload startup verification failed", 101),
+        ] {
+            let path = dir
+                .path()
+                .join(format!("screenpipe-app.2026-11-{date}.log"));
             std::fs::write(&path, marker).unwrap();
             files.push(log_file(&path, modified));
         }
@@ -2185,10 +2208,7 @@ mod tests {
     async fn ui_event_spool_write_failure_reports_pending_count_without_event_content() {
         use screenpipe_a11y::{EventData, UiEvent};
         use screenpipe_core::raw_capture_ledger;
-        use screenpipe_engine::{
-            run_ui_recorder_session_for_test, RawUiEventPolicy, RawUiEventPolicySource,
-            UiRecorderConfig,
-        };
+        use screenpipe_engine::{run_ui_recorder_session_for_test, UiRecorderConfig};
         use std::collections::VecDeque;
         use std::sync::{
             atomic::{AtomicBool, Ordering},
@@ -2269,9 +2289,7 @@ mod tests {
             None,
             UiRecorderConfig {
                 enabled: true,
-                pii_removal_scope: screenpipe_core::pii_removal::PiiRemovalScope::Disabled,
                 batch_timeout_ms: 15,
-                raw_ui_event_policy: RawUiEventPolicySource::constant(RawUiEventPolicy::Enterprise),
                 ..Default::default()
             },
             Vec::new(),

@@ -330,8 +330,7 @@ impl CaptureSession {
             );
             None
         } else {
-            let mut ui_config = config.to_ui_recorder_config();
-            ui_config.raw_ui_event_policy = crate::enterprise_sync::raw_ui_event_policy_source(_app);
+            let ui_config = config.to_ui_recorder_config();
             let db_clone = server.map(|s| s.db.clone());
             match start_ui_recording_with_optional_db(
                 db_clone,

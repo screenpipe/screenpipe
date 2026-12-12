@@ -121,85 +121,38 @@ impl EventBatch {
     }
 }
 
-/// Workspace upload policy applied to permitted UI events before writing to the
-/// raw capture ledger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RawUiEventPolicy {
-    /// Do not write UI events to the raw capture ledger.
-    Disabled,
-    /// Enterprise policy: emit the full permitted captured UI event.
-    Enterprise,
-    /// Business policy: emit `click`, `key`, `text`, and `clipboard` metadata,
-    /// plus `text_content` only when `input_text_since_ms` covers the event timestamp.
-    Business { input_text_since_ms: Option<i64> },
-}
-
-impl RawUiEventPolicy {
-    pub fn from_credential(
-        sync_ui_events: bool,
-        is_managed: bool,
-        license_key: Option<&str>,
-    ) -> Self {
-        if !sync_ui_events {
-            return Self::Disabled;
-        }
-        let Some(key) = license_key.map(str::trim).filter(|key| !key.is_empty()) else {
-            return if is_managed {
-                Self::Enterprise
-            } else {
-                Self::Disabled
-            };
-        };
-        if key.starts_with("PSW-") {
-            return Self::Disabled;
-        }
-        if key.starts_with("RBA-") {
-            return Self::Business {
-                input_text_since_ms: None,
-            };
-        }
-        if let Some(rest) = key.strip_prefix("RBT-") {
-            let since = rest
-                .split_once('-')
-                .filter(|(_, token)| !token.is_empty())
-                .and_then(|(start, _)| start.parse::<i64>().ok());
-            return Self::Business {
-                input_text_since_ms: since,
-            };
-        }
-        Self::Enterprise
+fn merge_click_enrichment(candidate: &mut InsertUiEvent, enrichment: &InsertUiEvent) -> bool {
+    if !is_click_context_enrichment(enrichment)
+        || !click_context_merge_candidate(candidate, enrichment)
+    {
+        return false;
     }
-}
-
-#[derive(Clone)]
-pub struct RawUiEventPolicySource(Arc<dyn Fn() -> RawUiEventPolicy + Send + Sync>);
-
-impl RawUiEventPolicySource {
-    pub fn new(provider: impl Fn() -> RawUiEventPolicy + Send + Sync + 'static) -> Self {
-        Self(Arc::new(provider))
-    }
-
-    pub fn constant(policy: RawUiEventPolicy) -> Self {
-        Self::new(move || policy)
-    }
-
-    pub fn get(&self) -> RawUiEventPolicy {
-        (self.0)()
-    }
-}
-
-impl Default for RawUiEventPolicySource {
-    fn default() -> Self {
-        Self::constant(RawUiEventPolicy::Enterprise)
-    }
-}
-
-impl std::fmt::Debug for RawUiEventPolicySource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("RawUiEventPolicySource")
-            .field(&(self.0)())
-            .finish()
-    }
+    merge_optional(&mut candidate.app_name, enrichment.app_name.clone());
+    merge_optional(&mut candidate.window_title, enrichment.window_title.clone());
+    merge_optional(&mut candidate.browser_url, enrichment.browser_url.clone());
+    merge_optional(&mut candidate.element_role, enrichment.element_role.clone());
+    merge_optional(&mut candidate.element_name, enrichment.element_name.clone());
+    merge_optional(
+        &mut candidate.element_value,
+        enrichment.element_value.clone(),
+    );
+    merge_optional(
+        &mut candidate.element_description,
+        enrichment.element_description.clone(),
+    );
+    merge_optional(
+        &mut candidate.element_automation_id,
+        enrichment.element_automation_id.clone(),
+    );
+    merge_optional(
+        &mut candidate.element_bounds,
+        enrichment.element_bounds.clone(),
+    );
+    merge_optional(
+        &mut candidate.element_ancestors,
+        enrichment.element_ancestors.clone(),
+    );
+    true
 }
 
 fn merge_optional<T>(dst: &mut Option<T>, src: Option<T>) {
@@ -319,9 +272,6 @@ pub struct UiRecorderConfig {
     /// Skip UIA tree captures within this many ms after the most recent
     /// mouse/keyboard input. 0 disables. Ignored when `prioritize_input_latency` is false.
     pub pause_extraction_on_input_ms: u64,
-    /// Policy source deciding how permitted UI events are projected into the
-    /// raw capture ledger when raw uploads are enabled.
-    pub raw_ui_event_policy: RawUiEventPolicySource,
 }
 
 impl Default for UiRecorderConfig {
@@ -361,7 +311,6 @@ impl Default for UiRecorderConfig {
             prioritize_input_latency: false,
             extraction_thread_priority: ExtractionThreadPriority::BelowNormal,
             pause_extraction_on_input_ms: 150,
-            raw_ui_event_policy: RawUiEventPolicySource::default(),
         }
     }
 }
@@ -371,8 +320,11 @@ impl UiRecorderConfig {
     pub fn to_ui_config(&self) -> UiCaptureConfig {
         let mut config = UiCaptureConfig::new();
         config.enabled = self.enabled;
-        config.pii_removal_scope = self.pii_removal_scope;
-        config.apply_pii_removal = self.pii_removal_scope != PiiRemovalScope::Disabled;
+        // Keep the OS capture stream unredacted so the raw capture ledger gets
+        // exact captured inputs for enclave PII redaction. On-device PII
+        // scrubbing runs downstream on the local SQLite path only.
+        config.pii_removal_scope = PiiRemovalScope::Disabled;
+        config.apply_pii_removal = false;
         config.capture_clicks = self.capture_clicks;
         config.capture_mouse_move = self.capture_mouse_move;
         config.capture_text = self.capture_text;
@@ -1128,169 +1080,288 @@ fn spawn_db_sink(
     (sink, handle)
 }
 
-pub fn project_raw_ui_event(event: &InsertUiEvent, policy: RawUiEventPolicy) -> Option<Value> {
-    match policy {
-        RawUiEventPolicy::Disabled => None,
-        RawUiEventPolicy::Enterprise => {
-            let text_length = event.text_content.as_ref().map(|s| s.len() as i32);
-            Some(json!({
-                "timestamp": event.timestamp.to_rfc3339(),
-                "session_id": event.session_id,
-                "relative_ms": event.relative_ms,
-                "event_type": event.event_type.to_string(),
-                "x": event.x,
-                "y": event.y,
-                "delta_x": event.delta_x,
-                "delta_y": event.delta_y,
-                "button": event.button,
-                "click_count": event.click_count,
-                "key_code": event.key_code,
-                "modifiers": event.modifiers,
-                "text_content": event.text_content,
-                "text_length": text_length,
-                "app_name": event.app_name,
-                "app_pid": event.app_pid,
-                "window_title": event.window_title,
-                "browser_url": event.browser_url,
-                "element_role": event.element_role,
-                "element_name": event.element_name,
-                "element_value": event.element_value,
-                "element_description": event.element_description,
-                "element_automation_id": event.element_automation_id,
-                "element_bounds": event.element_bounds,
-                "element_ancestors": event.element_ancestors,
-            }))
+const CLICK_ENRICHMENT_HOLD: Duration = Duration::from_millis(100);
+
+pub fn raw_ui_event_json(event: &InsertUiEvent) -> Value {
+    let text_length = event.text_content.as_ref().map(|s| s.len() as i32);
+    json!({
+        "timestamp": event.timestamp.to_rfc3339(),
+        "session_id": event.session_id,
+        "relative_ms": event.relative_ms,
+        "event_type": event.event_type.to_string(),
+        "x": event.x,
+        "y": event.y,
+        "delta_x": event.delta_x,
+        "delta_y": event.delta_y,
+        "button": event.button,
+        "click_count": event.click_count,
+        "key_code": event.key_code,
+        "modifiers": event.modifiers,
+        "text_content": event.text_content,
+        "text_length": text_length,
+        "app_name": event.app_name,
+        "app_pid": event.app_pid,
+        "window_title": event.window_title,
+        "browser_url": event.browser_url,
+        "element_role": event.element_role,
+        "element_name": event.element_name,
+        "element_value": event.element_value,
+        "element_description": event.element_description,
+        "element_automation_id": event.element_automation_id,
+        "element_bounds": event.element_bounds,
+        "element_ancestors": event.element_ancestors,
+    })
+}
+
+fn redact_ancestors_json_in_place(ancestors_json: &mut String, scope: PiiRemovalScope) {
+    let Ok(mut parsed) = serde_json::from_str::<Value>(ancestors_json) else {
+        return;
+    };
+    let Some(hops) = parsed.as_array_mut() else {
+        return;
+    };
+    let mut changed = false;
+    for hop in hops {
+        if let Some(name) = hop.get("name").and_then(Value::as_str).map(str::to_owned) {
+            let redacted = scope.redact(&name);
+            if redacted != name {
+                hop["name"] = Value::String(redacted);
+                changed = true;
+            }
         }
-        RawUiEventPolicy::Business {
-            input_text_since_ms,
-        } => {
-            if !matches!(
-                event.event_type,
-                screenpipe_db::UiEventType::Click
-                    | screenpipe_db::UiEventType::Key
-                    | screenpipe_db::UiEventType::Text
-                    | screenpipe_db::UiEventType::Clipboard
-            ) {
-                return None;
-            }
-            let share_input_text = input_text_since_ms
-                .is_some_and(|since| event.timestamp.timestamp_millis() >= since);
-            let mut obj = serde_json::Map::new();
-            obj.insert("timestamp".into(), json!(event.timestamp.to_rfc3339()));
-            obj.insert("event_type".into(), json!(event.event_type.to_string()));
-            obj.insert("business_input_metadata".into(), json!(true));
-            if share_input_text {
-                obj.insert("business_input_text".into(), json!(true));
-                if let Some(ref text) = event.text_content {
-                    obj.insert("text_content".into(), json!(text));
-                }
-            }
-            Some(Value::Object(obj))
+    }
+    if changed {
+        if let Ok(serialized) = serde_json::to_string(&parsed) {
+            *ancestors_json = serialized;
         }
     }
 }
 
-async fn flush_raw_ui_events(
-    events: &[InsertUiEvent],
-    policy_source: &RawUiEventPolicySource,
-    session_id: &str,
-    ledger_pending: &mut VecDeque<(DateTime<Utc>, Value)>,
-    ledger_sequence: &mut u64,
+fn redact_ui_event_for_local_db(event: &mut InsertUiEvent, scope: PiiRemovalScope) {
+    match scope {
+        PiiRemovalScope::Disabled => {}
+        PiiRemovalScope::All => {
+            if matches!(
+                event.event_type,
+                screenpipe_db::UiEventType::Text | screenpipe_db::UiEventType::Clipboard
+            ) {
+                if let Some(ref mut text) = event.text_content {
+                    scope.redact_in_place(text);
+                }
+            }
+            if let Some(ref mut val) = event.element_value {
+                scope.redact_in_place(val);
+            }
+            if let Some(ref mut ancestors) = event.element_ancestors {
+                redact_ancestors_json_in_place(ancestors, scope);
+            }
+        }
+        PiiRemovalScope::SecretsOnly => {
+            for text in [
+                &mut event.text_content,
+                &mut event.app_name,
+                &mut event.window_title,
+                &mut event.browser_url,
+                &mut event.element_name,
+                &mut event.element_value,
+                &mut event.element_description,
+                &mut event.element_automation_id,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                scope.redact_in_place(text);
+            }
+            if let Some(ref mut ancestors) = event.element_ancestors {
+                redact_ancestors_json_in_place(ancestors, scope);
+            }
+        }
+    }
+}
+
+struct RawLedgerSinkState {
+    pending: VecDeque<(DateTime<Utc>, Value)>,
+    closed: bool,
+}
+
+struct RawLedgerSink {
+    state: Mutex<RawLedgerSinkState>,
+    notify: tokio::sync::Notify,
+    closed_notify: tokio::sync::Notify,
+}
+
+fn spawn_raw_ledger_sink(
+    session_id: String,
     max_retained: usize,
-) {
-    if !raw_capture_ledger::is_enabled() {
-        ledger_pending.clear();
-        return;
-    }
-
-    let policy = policy_source.get();
-    if policy != RawUiEventPolicy::Disabled {
-        for event in events {
-            if let Some(projected) = project_raw_ui_event(event, policy) {
-                ledger_pending.push_back((event.timestamp, projected));
-            }
-        }
-    } else if events.is_empty() && ledger_pending.is_empty() {
-        return;
-    }
-
-    if ledger_pending.is_empty() {
-        return;
-    }
-
-    if ledger_pending.len() > max_retained {
-        let excess = ledger_pending.len() - max_retained;
-        ledger_pending.drain(..excess);
-    }
-
-    let Some(&(captured_at, _)) = ledger_pending.front() else {
-        return;
-    };
-    let ended_at = ledger_pending
-        .back()
-        .map(|(ts, _)| *ts)
-        .unwrap_or(captured_at);
-    let sequence = *ledger_sequence;
-    let context = json!({
-        "stream_id": session_id,
-        "sequence": sequence,
-        "ended_at": ended_at,
+) -> (Arc<RawLedgerSink>, tokio::task::JoinHandle<()>) {
+    let sink = Arc::new(RawLedgerSink {
+        state: Mutex::new(RawLedgerSinkState {
+            pending: VecDeque::new(),
+            closed: false,
+        }),
+        notify: tokio::sync::Notify::new(),
+        closed_notify: tokio::sync::Notify::new(),
     });
-    let mut entries = Vec::with_capacity(ledger_pending.len());
-    for (_, payload) in ledger_pending.iter() {
-        match serde_json::to_string(payload) {
-            Ok(encoded) => entries.push(json!({
-                "kind": "screenpipe.ui_event",
-                "schema_version": 1,
-                "media_type": "application/json",
-                "encoding": "utf8",
-                "payload": encoded,
-            })),
-            Err(error) => {
-                warn!(
-                    "UI recorder: failed to encode raw UI event entry: {}",
-                    error
-                );
-                return;
+    let sink_clone = Arc::clone(&sink);
+    let handle = tokio::spawn(async move {
+        let mut retained: VecDeque<(DateTime<Utc>, Value)> = VecDeque::new();
+        let mut sequence: u64 = 0;
+
+        loop {
+            let closed = {
+                let mut state = sink_clone.state.lock().unwrap_or_else(|e| e.into_inner());
+                retained.extend(state.pending.drain(..));
+                if retained.len() > max_retained {
+                    let excess = retained.len() - max_retained;
+                    retained.drain(..excess);
+                }
+                state.closed
+            };
+
+            if !raw_capture_ledger::is_enabled() {
+                retained.clear();
+                if closed {
+                    break;
+                }
+                sink_clone.notify.notified().await;
+                continue;
+            }
+
+            if retained.is_empty() {
+                if closed {
+                    break;
+                }
+                sink_clone.notify.notified().await;
+                continue;
+            }
+
+            let captured_at = retained.front().unwrap().0;
+            let ended_at = retained.back().map(|(ts, _)| *ts).unwrap_or(captured_at);
+            let context = json!({
+                "stream_id": session_id,
+                "sequence": sequence,
+                "ended_at": ended_at,
+            });
+            let mut entries = Vec::with_capacity(retained.len());
+            let mut encode_failed = false;
+            for (_, payload) in retained.iter() {
+                match serde_json::to_string(payload) {
+                    Ok(encoded) => entries.push(json!({
+                        "kind": "screenpipe.ui_event",
+                        "schema_version": 1,
+                        "media_type": "application/json",
+                        "encoding": "utf8",
+                        "payload": encoded,
+                    })),
+                    Err(error) => {
+                        warn!(
+                            "UI recorder: failed to encode raw UI event entry: {}",
+                            error
+                        );
+                        encode_failed = true;
+                        break;
+                    }
+                }
+            }
+            if encode_failed {
+                retained.clear();
+                if closed {
+                    break;
+                }
+                continue;
+            }
+
+            let appended = tokio::task::spawn_blocking(move || {
+                raw_capture_ledger::append(captured_at, context, entries)
+            })
+            .await;
+
+            match appended {
+                Ok(Ok(())) => {
+                    retained.clear();
+                    sequence += 1;
+                    raw_capture_ledger::record_ui_event_spool_recovered();
+                    if closed {
+                        let empty = sink_clone
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .pending
+                            .is_empty();
+                        if empty {
+                            break;
+                        }
+                    }
+                }
+                Ok(Err(error)) => {
+                    let queued = sink_clone
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pending
+                        .len();
+                    let pending_events = retained.len().saturating_add(queued).min(max_retained);
+                    raw_capture_ledger::record_ui_event_spool_failure(&error, pending_events);
+                    let diag = raw_capture_ledger::ui_event_spool_diagnostic();
+                    warn!(
+                        operation = "ui_event_spool_write",
+                        error_kind = diag.as_ref().map_or("other", |d| d.error_kind.as_str()),
+                        os_error = ?diag.as_ref().and_then(|d| d.os_error),
+                        pending_events,
+                        "raw UI event spool write failed"
+                    );
+                    if closed {
+                        if queued > 0 {
+                            continue;
+                        }
+                        break;
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                        _ = sink_clone.closed_notify.notified() => {}
+                    }
+                }
+                Err(join_error) => {
+                    let error = anyhow::Error::new(join_error);
+                    let queued = sink_clone
+                        .state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pending
+                        .len();
+                    let pending_events = retained.len().saturating_add(queued).min(max_retained);
+                    raw_capture_ledger::record_ui_event_spool_failure(&error, pending_events);
+                    warn!(
+                        operation = "ui_event_spool_write",
+                        error_kind = "join_error",
+                        pending_events,
+                        "raw UI event spool write task failed"
+                    );
+                    if closed {
+                        break;
+                    }
+                }
             }
         }
-    }
+    });
+    (sink, handle)
+}
 
-    let appended = tokio::task::spawn_blocking(move || {
-        raw_capture_ledger::append(captured_at, context, entries)
-    })
-    .await;
-
-    match appended {
-        Ok(Ok(())) => {
-            ledger_pending.clear();
-            *ledger_sequence += 1;
-            raw_capture_ledger::record_ui_event_spool_recovered();
-        }
-        Ok(Err(error)) => {
-            let pending_events = ledger_pending.len();
-            raw_capture_ledger::record_ui_event_spool_failure(&error, pending_events);
-            let diag = raw_capture_ledger::ui_event_spool_diagnostic();
-            warn!(
-                operation = "ui_event_spool_write",
-                error_kind = diag.as_ref().map_or("other", |d| d.error_kind.as_str()),
-                os_error = ?diag.as_ref().and_then(|d| d.os_error),
-                pending_events,
-                "raw UI event spool write failed"
-            );
-        }
-        Err(join_error) => {
-            let error = anyhow::Error::new(join_error);
-            let pending_events = ledger_pending.len();
-            raw_capture_ledger::record_ui_event_spool_failure(&error, pending_events);
-            warn!(
-                operation = "ui_event_spool_write",
-                error_kind = "join_error",
-                pending_events,
-                "raw UI event spool write task failed"
-            );
-        }
+fn enqueue_raw_event(event: &InsertUiEvent, sink: &Arc<RawLedgerSink>, max_retained: usize) {
+    if !raw_capture_ledger::is_enabled() {
+        let mut state = sink.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending.clear();
+        return;
     }
+    let payload = raw_ui_event_json(event);
+    let mut state = sink.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.pending.push_back((event.timestamp, payload));
+    if state.pending.len() > max_retained {
+        let excess = state.pending.len() - max_retained;
+        state.pending.drain(..excess);
+    }
+    drop(state);
+    sink.notify.notify_one();
 }
 
 #[doc(hidden)]
@@ -1301,20 +1372,24 @@ pub async fn run_ui_recorder_session_for_test(
     ignored_urls: Vec<UrlRule>,
     included_urls: Vec<DomainRule>,
     stop_flag: Arc<AtomicBool>,
-    recv_timeout_fn: impl FnMut(Duration) -> Option<UiEvent>,
+    recv_timeout_fn: impl FnMut(Duration) -> Option<UiEvent> + Send + 'static,
 ) {
-    run_ui_recorder_session(
-        db,
-        config,
-        None,
-        None,
-        ignored_windows,
-        ignored_urls,
-        included_urls,
-        stop_flag,
-        recv_timeout_fn,
-    )
-    .await;
+    let worker_stop = stop_flag.clone();
+    let handle = spawn_ui_recorder_worker(stop_flag, async move {
+        run_ui_recorder_session(
+            db,
+            config,
+            None,
+            None,
+            ignored_windows,
+            ignored_urls,
+            included_urls,
+            worker_stop,
+            recv_timeout_fn,
+        )
+        .await;
+    });
+    let _ = handle.await;
 }
 
 async fn run_ui_recorder_session(
@@ -1334,6 +1409,8 @@ async fn run_ui_recorder_session(
     let record_keyboard_events = config.record_keyboard_events;
     let record_clipboard_events = config.record_clipboard_events;
     let record_click_events = config.record_click_events;
+    let capture_context = config.capture_context;
+    let pii_removal_scope = config.pii_removal_scope;
     let trigger_gates = TriggerGates;
     let ignored_patterns = WindowPattern::parse_list(&ignored_windows);
     let url_policy = screenpipe_a11y::url_filter::UrlPolicy::new(&ignored_urls, &included_urls);
@@ -1341,12 +1418,14 @@ async fn run_ui_recorder_session(
     let session_id = Uuid::new_v4().to_string();
     info!("UI recording session started: {}", session_id);
 
-    let mut batch = EventBatch::with_capacity(batch_size);
-    let mut ledger_pending: VecDeque<(DateTime<Utc>, Value)> = VecDeque::new();
-    let mut ledger_sequence: u64 = 0;
-    let mut last_flush = std::time::Instant::now();
     let max_retained = batch_size.saturating_mul(2).max(200);
     let max_batch_age = Duration::from_secs(30);
+
+    let (raw_sink, raw_task) = spawn_raw_ledger_sink(session_id.clone(), max_retained);
+    let mut pending_raw_click: Option<(InsertUiEvent, Instant)> = None;
+
+    let mut batch = EventBatch::with_capacity(if db.is_some() { batch_size } else { 0 });
+    let mut last_flush = std::time::Instant::now();
 
     let db_has_sink = db.is_some();
     let mut db_sink_and_task = db.map(|db_manager| {
@@ -1380,9 +1459,9 @@ async fn run_ui_recorder_session(
 
         let mut recv_timeout =
             next_ui_event_recv_timeout(&batch, last_flush, batch_timeout, &scroll_burst);
-        if !ledger_pending.is_empty() {
+        if let Some((_, held_at)) = pending_raw_click.as_ref() {
             recv_timeout = recv_timeout.min(min_positive_timeout(
-                batch_timeout.saturating_sub(last_flush.elapsed()),
+                CLICK_ENRICHMENT_HOLD.saturating_sub(held_at.elapsed()),
             ));
         }
 
@@ -1393,118 +1472,129 @@ async fn run_ui_recorder_session(
                 {
                     continue;
                 }
-                let mut db_event = event.to_db_insert(Some(session_id.clone()));
+                let raw_event = event.to_db_insert(Some(session_id.clone()));
                 cancel_scroll_on_focus_change(
                     &mut scroll_burst,
-                    &db_event,
+                    &raw_event,
                     &mut batch,
                     linker_tx.as_ref(),
                 );
-                let is_ignored = ui_event_is_ignored(&db_event, &ignored_patterns, &url_policy);
+                let is_ignored = ui_event_is_ignored(&raw_event, &ignored_patterns, &url_policy);
                 let should_record_event = record_input_events
                     && !is_ignored
                     && should_record_input_event(
-                        &db_event,
+                        &raw_event,
                         record_keyboard_events,
                         record_clipboard_events,
                         record_click_events,
                     );
-                if should_record_event && config.pii_removal_scope == PiiRemovalScope::SecretsOnly {
-                    for text in [
-                        &mut db_event.text_content,
-                        &mut db_event.app_name,
-                        &mut db_event.window_title,
-                        &mut db_event.browser_url,
-                        &mut db_event.element_name,
-                        &mut db_event.element_value,
-                        &mut db_event.element_description,
-                        &mut db_event.element_automation_id,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    {
-                        config.pii_removal_scope.redact_in_place(text);
-                    }
-                }
-                if should_record_event && batch.try_merge_click_context(&db_event) {
-                    continue;
-                }
-
-                let is_scroll = matches!(db_event.event_type, screenpipe_db::UiEventType::Scroll);
-                let trigger_kind =
-                    capture_trigger_kind_with_ignored(&db_event, is_ignored, trigger_gates);
-                let has_trigger_receivers = capture_trigger_tx
-                    .as_ref()
-                    .map(|tx| tx.receiver_count() > 0)
-                    .unwrap_or(false);
-                let want_corr_id = db_has_sink
-                    && should_record_event
-                    && (trigger_kind.is_some()
-                        || (is_scroll && scroll_burst.accepts_scroll(&db_event)))
-                    && has_trigger_receivers
-                    && linker_tx.is_some();
-                let mut correlation_id = if want_corr_id {
-                    Some(next_correlation_id())
-                } else {
-                    None
-                };
-
-                if is_scroll {
-                    if let Some(corr_id) = correlation_id {
-                        if let Some(full_ids) = scroll_burst.record(corr_id) {
-                            dispatch_scroll_capture(
-                                full_ids,
-                                capture_trigger_tx.as_ref(),
-                                linker_tx.as_ref(),
-                            );
-                        }
-                    }
-                } else if let (Some(ref trigger_tx), Some(trigger)) =
-                    (&capture_trigger_tx, trigger_kind)
-                {
-                    use crate::event_driven_capture::CaptureTriggerMsg;
-                    let msg = match correlation_id {
-                        Some(corr_id) => CaptureTriggerMsg::with_correlation(trigger, corr_id),
-                        None => CaptureTriggerMsg::new(trigger),
-                    };
-                    if trigger_tx.send(msg).is_err() {
-                        correlation_id = None;
-                    }
-                }
 
                 if should_record_event {
-                    batch.push(db_event, correlation_id);
+                    // 1. Immediate Raw Capture Ledger boundary: commit unredacted
+                    // raw capture as soon as admitted (holding only an unattributed
+                    // click up to 100ms for its async AX/UIA hit-test enrichment).
+                    let mut merged_click = false;
+                    if let Some((mut held_click, _)) = pending_raw_click.take() {
+                        if merge_click_enrichment(&mut held_click, &raw_event) {
+                            enqueue_raw_event(&held_click, &raw_sink, max_retained);
+                            merged_click = true;
+                        } else {
+                            enqueue_raw_event(&held_click, &raw_sink, max_retained);
+                        }
+                    }
+                    if !merged_click {
+                        if raw_event.event_type == screenpipe_db::UiEventType::Click
+                            && !is_click_context_enrichment(&raw_event)
+                            && capture_context
+                        {
+                            pending_raw_click = Some((raw_event.clone(), Instant::now()));
+                        } else {
+                            enqueue_raw_event(&raw_event, &raw_sink, max_retained);
+                        }
+                    }
+
+                    // 2. Local SQLite path: apply on-device PII redaction only here.
+                    if db_has_sink {
+                        let mut db_event = raw_event.clone();
+                        redact_ui_event_for_local_db(&mut db_event, pii_removal_scope);
+                        if batch.try_merge_click_context(&db_event) {
+                            continue;
+                        }
+                        let is_scroll =
+                            matches!(db_event.event_type, screenpipe_db::UiEventType::Scroll);
+                        let trigger_kind =
+                            capture_trigger_kind_with_ignored(&db_event, is_ignored, trigger_gates);
+                        let has_trigger_receivers = capture_trigger_tx
+                            .as_ref()
+                            .map(|tx| tx.receiver_count() > 0)
+                            .unwrap_or(false);
+                        let want_corr_id = (trigger_kind.is_some()
+                            || (is_scroll && scroll_burst.accepts_scroll(&db_event)))
+                            && has_trigger_receivers
+                            && linker_tx.is_some();
+                        let mut correlation_id = if want_corr_id {
+                            Some(next_correlation_id())
+                        } else {
+                            None
+                        };
+                        if is_scroll {
+                            if let Some(corr_id) = correlation_id {
+                                if let Some(full_ids) = scroll_burst.record(corr_id) {
+                                    dispatch_scroll_capture(
+                                        full_ids,
+                                        capture_trigger_tx.as_ref(),
+                                        linker_tx.as_ref(),
+                                    );
+                                }
+                            }
+                        } else if let (Some(ref trigger_tx), Some(trigger)) =
+                            (&capture_trigger_tx, trigger_kind)
+                        {
+                            use crate::event_driven_capture::CaptureTriggerMsg;
+                            let msg = match correlation_id {
+                                Some(corr_id) => {
+                                    CaptureTriggerMsg::with_correlation(trigger, corr_id)
+                                }
+                                None => CaptureTriggerMsg::new(trigger),
+                            };
+                            if trigger_tx.send(msg).is_err() {
+                                correlation_id = None;
+                            }
+                        }
+                        batch.push(db_event, correlation_id);
+                        if batch.len() >= batch_size {
+                            let cut = batch.take();
+                            enqueue_db_batch(cut, &db_sink_and_task);
+                            last_flush = std::time::Instant::now();
+                        }
+                        continue;
+                    } else if merged_click {
+                        continue;
+                    }
                 }
 
-                if batch.len() >= batch_size {
-                    let cut = batch.take();
-                    flush_raw_ui_events(
-                        &cut.events,
-                        &config.raw_ui_event_policy,
-                        &session_id,
-                        &mut ledger_pending,
-                        &mut ledger_sequence,
-                        max_retained,
-                    )
-                    .await;
-                    enqueue_db_batch(cut, &db_sink_and_task);
-                    last_flush = std::time::Instant::now();
+                // Trigger-only or database-free capture triggers (no correlation_id needed).
+                let is_scroll = matches!(raw_event.event_type, screenpipe_db::UiEventType::Scroll);
+                if !is_scroll {
+                    if let (Some(ref trigger_tx), Some(trigger)) = (
+                        &capture_trigger_tx,
+                        capture_trigger_kind_with_ignored(&raw_event, is_ignored, trigger_gates),
+                    ) {
+                        use crate::event_driven_capture::CaptureTriggerMsg;
+                        let _ = trigger_tx.send(CaptureTriggerMsg::new(trigger));
+                    }
                 }
             }
             None => {
-                if (!batch.is_empty() || !ledger_pending.is_empty())
-                    && last_flush.elapsed() >= batch_timeout
-                {
+                if let Some((_, held_at)) = pending_raw_click.as_ref() {
+                    if held_at.elapsed() >= CLICK_ENRICHMENT_HOLD {
+                        if let Some((held_click, _)) = pending_raw_click.take() {
+                            enqueue_raw_event(&held_click, &raw_sink, max_retained);
+                        }
+                    }
+                }
+                if !batch.is_empty() && last_flush.elapsed() >= batch_timeout {
                     let cut = batch.take();
-                    flush_raw_ui_events(
-                        &cut.events,
-                        &config.raw_ui_event_policy,
-                        &session_id,
-                        &mut ledger_pending,
-                        &mut ledger_sequence,
-                        max_retained,
-                    )
-                    .await;
                     enqueue_db_batch(cut, &db_sink_and_task);
                     last_flush = std::time::Instant::now();
                 }
@@ -1517,17 +1607,19 @@ async fn run_ui_recorder_session(
     }
 
     // Final flush on normal stop
-    if !batch.is_empty() || !ledger_pending.is_empty() {
+    if let Some((held_click, _)) = pending_raw_click.take() {
+        enqueue_raw_event(&held_click, &raw_sink, max_retained);
+    }
+    {
+        let mut state = raw_sink.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+    }
+    raw_sink.notify.notify_one();
+    raw_sink.closed_notify.notify_one();
+    let _ = tokio::time::timeout(Duration::from_secs(3), raw_task).await;
+
+    if !batch.is_empty() {
         let cut = batch.take();
-        flush_raw_ui_events(
-            &cut.events,
-            &config.raw_ui_event_policy,
-            &session_id,
-            &mut ledger_pending,
-            &mut ledger_sequence,
-            max_retained,
-        )
-        .await;
         enqueue_db_batch(cut, &db_sink_and_task);
     }
 
@@ -3387,141 +3479,163 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn database_free_session_writes_enriched_clicks_keys_text_and_clipboard_once() {
+    async fn database_free_session_writes_unredacted_events_immediately_at_capture_boundary() {
         use screenpipe_a11y::{ElementContext, EventData};
 
         let _guard = LedgerTestGuard::acquire();
         let spool = tempfile::tempdir().unwrap();
         raw_capture_ledger::configure(
             spool.path().to_path_buf(),
-            "ws-enterprise".into(),
+            "ws-raw-unified".into(),
             "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
         )
         .unwrap();
 
+        // Keep batch_timeout_ms huge (60s) and default PiiRemovalScope::All enabled:
+        // raw ledger writes must STILL commit immediately without waiting for SQLite
+        // batching, and must preserve 100% unredacted text for enclave redaction.
+        let config = UiRecorderConfig {
+            enabled: true,
+            capture_keystrokes: true,
+            batch_size: 100,
+            batch_timeout_ms: 60_000,
+            ..Default::default()
+        };
+        assert_eq!(config.pii_removal_scope, PiiRemovalScope::All);
+        assert!(
+            !config.to_ui_config().apply_pii_removal,
+            "screenpipe-a11y must not scrub raw capture events before the ledger"
+        );
+
         let base = chrono::DateTime::parse_from_rfc3339("2026-12-12T01:00:00.000Z")
             .unwrap()
             .with_timezone(&Utc);
-        let events = VecDeque::from(vec![
-            // Raw click followed 15ms later by AX click enrichment -> must merge into 1 entry
-            make_ui_event(
-                base,
-                10,
-                EventData::Click {
-                    x: 420,
-                    y: 280,
-                    button: 0,
-                    click_count: 1,
-                    modifiers: 0,
-                },
-                Some("Arc"),
-                Some("Quarterly Plan"),
-                None,
-                None,
-            ),
-            make_ui_event(
-                base + chrono::Duration::milliseconds(15),
-                25,
-                EventData::Click {
-                    x: 420,
-                    y: 280,
-                    button: 0,
-                    click_count: 1,
-                    modifiers: 0,
-                },
-                Some("Arc"),
-                Some("Quarterly Plan"),
-                Some("https://app.example.com/plan"),
-                Some(ElementContext {
-                    role: "AXButton".into(),
-                    name: Some("Save Draft".into()),
-                    value: None,
-                    description: Some("Save button".into()),
-                    automation_id: Some("btn-save".into()),
-                    bounds: None,
-                    ancestors: None,
-                }),
-            ),
-            // Keystroke
-            make_ui_event(
-                base + chrono::Duration::milliseconds(40),
-                50,
-                EventData::Key {
-                    key_code: 36,
-                    modifiers: 2,
-                },
-                Some("Arc"),
-                Some("Quarterly Plan"),
-                Some("https://app.example.com/plan"),
-                None,
-            ),
-            // Typed text
-            make_ui_event(
-                base + chrono::Duration::milliseconds(80),
-                90,
-                EventData::Text {
-                    content: "ship raw ledger".into(),
-                    char_count: Some(15),
-                },
-                Some("Arc"),
-                Some("Quarterly Plan"),
-                Some("https://app.example.com/plan"),
-                None,
-            ),
-            // Clipboard content
-            make_ui_event(
-                base + chrono::Duration::milliseconds(120),
-                130,
-                EventData::Clipboard {
-                    operation: 'v',
-                    content: Some("pasted-clipboard-payload".into()),
-                },
-                Some("Arc"),
-                Some("Quarterly Plan"),
-                Some("https://app.example.com/plan"),
-                None,
-            ),
-        ]);
-
-        let queue = Arc::new(Mutex::new(events));
+        let (tx, rx) = std::sync::mpsc::channel::<UiEvent>();
         let stop = Arc::new(AtomicBool::new(false));
-        let stop_for_recv = stop.clone();
-        let queue_for_recv = queue.clone();
+        let stop_for_worker = stop.clone();
 
-        let config = UiRecorderConfig {
-            enabled: true,
-            pii_removal_scope: PiiRemovalScope::Disabled,
-            capture_keystrokes: true,
-            batch_size: 50,
-            batch_timeout_ms: 25,
-            raw_ui_event_policy: RawUiEventPolicySource::constant(RawUiEventPolicy::Enterprise),
-            ..Default::default()
-        };
+        let session = tokio::spawn(async move {
+            run_ui_recorder_session_for_test(
+                None,
+                config,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                stop_for_worker,
+                move |timeout| rx.recv_timeout(timeout).ok(),
+            )
+            .await;
+        });
 
-        run_ui_recorder_session_for_test(
-            None,
-            config,
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            stop,
-            move |_timeout| {
-                let mut q = queue_for_recv.lock().unwrap();
-                if let Some(ev) = q.pop_front() {
-                    Some(ev)
-                } else {
-                    stop_for_recv.store(true, Ordering::SeqCst);
-                    None
-                }
+        // Raw click followed 15ms later by AX click enrichment -> merges into 1 entry
+        tx.send(make_ui_event(
+            base,
+            10,
+            EventData::Click {
+                x: 420,
+                y: 280,
+                button: 0,
+                click_count: 1,
+                modifiers: 0,
             },
-        )
-        .await;
+            Some("Arc"),
+            Some("Quarterly Plan"),
+            None,
+            None,
+        ))
+        .unwrap();
+        tx.send(make_ui_event(
+            base + chrono::Duration::milliseconds(15),
+            25,
+            EventData::Click {
+                x: 420,
+                y: 280,
+                button: 0,
+                click_count: 1,
+                modifiers: 0,
+            },
+            Some("Arc"),
+            Some("Quarterly Plan"),
+            Some("https://app.example.com/plan"),
+            Some(ElementContext {
+                role: "AXButton".into(),
+                name: Some("Save Draft".into()),
+                value: Some("owner ezra@screenpipe.test".into()),
+                description: Some("Save button".into()),
+                automation_id: Some("btn-save".into()),
+                bounds: None,
+                ancestors: None,
+            }),
+        ))
+        .unwrap();
+        tx.send(make_ui_event(
+            base + chrono::Duration::milliseconds(40),
+            50,
+            EventData::Key {
+                key_code: 36,
+                modifiers: 2,
+            },
+            Some("Arc"),
+            Some("Quarterly Plan"),
+            Some("https://app.example.com/plan"),
+            None,
+        ))
+        .unwrap();
+        tx.send(make_ui_event(
+            base + chrono::Duration::milliseconds(80),
+            90,
+            EventData::Text {
+                content: "reach ezra@screenpipe.test at 415-555-0199".into(),
+                char_count: Some(42),
+            },
+            Some("Arc"),
+            Some("Quarterly Plan"),
+            Some("https://app.example.com/plan"),
+            None,
+        ))
+        .unwrap();
+        tx.send(make_ui_event(
+            base + chrono::Duration::milliseconds(120),
+            130,
+            EventData::Clipboard {
+                operation: 'v',
+                content: Some("card 4532-0151-1283-0366".into()),
+            },
+            Some("Arc"),
+            Some("Quarterly Plan"),
+            Some("https://app.example.com/plan"),
+            None,
+        ))
+        .unwrap();
+
+        // Must commit to the raw ledger immediately while session is STILL live
+        // (without waiting for the 60s SQLite batch_timeout_ms).
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let entries: Vec<Value> = read_spooled_ui_events()
+                .into_iter()
+                .flat_map(|(_, e)| e)
+                .collect();
+            if entries.len() == 4 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "raw ledger must write immediately at capture boundary without waiting for batch_timeout_ms (got {})",
+                entries.len()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        stop.store(true, Ordering::SeqCst);
+        session.await.unwrap();
 
         let packages = read_spooled_ui_events();
-        assert_eq!(packages.len(), 1);
-        let (header, entries) = &packages[0];
-        assert_eq!(header["context"]["sequence"], 0);
-        assert!(header["context"].get("app_name").is_none());
+        assert!(!packages.is_empty());
+        for (header, _) in &packages {
+            assert!(header["context"].get("app_name").is_none());
+        }
+        let entries: Vec<Value> = packages.into_iter().flat_map(|(_, e)| e).collect();
         assert_eq!(entries.len(), 4, "enriched click must appear once");
 
         assert_eq!(entries[0]["event_type"], "click");
@@ -3530,6 +3644,7 @@ mod tests {
         assert_eq!(entries[0]["browser_url"], "https://app.example.com/plan");
         assert_eq!(entries[0]["element_role"], "AXButton");
         assert_eq!(entries[0]["element_name"], "Save Draft");
+        assert_eq!(entries[0]["element_value"], "owner ezra@screenpipe.test");
         assert_eq!(entries[0]["element_automation_id"], "btn-save");
 
         assert_eq!(entries[1]["event_type"], "key");
@@ -3537,16 +3652,21 @@ mod tests {
         assert_eq!(entries[1]["modifiers"], 2);
 
         assert_eq!(entries[2]["event_type"], "text");
-        assert_eq!(entries[2]["text_content"], "ship raw ledger");
-        assert_eq!(entries[2]["text_length"], 15);
+        assert_eq!(
+            entries[2]["text_content"], "reach ezra@screenpipe.test at 415-555-0199",
+            "raw ledger must keep unredacted text for enclave redaction"
+        );
 
         assert_eq!(entries[3]["event_type"], "clipboard");
         assert_eq!(entries[3]["modifiers"], 'v' as u8);
-        assert_eq!(entries[3]["text_content"], "pasted-clipboard-payload");
+        assert_eq!(
+            entries[3]["text_content"], "card 4532-0151-1283-0366",
+            "raw ledger must keep unredacted clipboard for enclave redaction"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn stalled_sqlite_writer_does_not_block_or_duplicate_raw_ledger_batches() {
+    async fn stalled_sqlite_writer_and_local_db_pii_redaction_do_not_affect_raw_ledger() {
         use screenpipe_a11y::EventData;
         use sqlx::{Connection, Row};
 
@@ -3585,11 +3705,11 @@ mod tests {
 
         let config = UiRecorderConfig {
             enabled: true,
-            pii_removal_scope: PiiRemovalScope::Disabled,
+            pii_removal_scope: PiiRemovalScope::All,
             capture_keystrokes: true,
+            capture_context: false,
             batch_size: 2,
             batch_timeout_ms: 25,
-            raw_ui_event_policy: RawUiEventPolicySource::constant(RawUiEventPolicy::Enterprise),
             ..Default::default()
         };
 
@@ -3607,7 +3727,6 @@ mod tests {
             .await;
         });
 
-        // Batch 1 (2 events -> hits batch_size=2 immediately while SQLite is locked)
         tx.send(make_ui_event(
             base,
             10,
@@ -3637,14 +3756,12 @@ mod tests {
             None,
         ))
         .unwrap();
-
-        // Batch 2 (2 more events while SQLite is STILL locked -> proves later appends aren't blocked)
         tx.send(make_ui_event(
             base + chrono::Duration::milliseconds(50),
             60,
             EventData::Text {
-                content: "shadow-typed-input".into(),
-                char_count: Some(18),
+                content: "contact ezra@screenpipe.test".into(),
+                char_count: Some(28),
             },
             Some("Code"),
             Some("main.rs"),
@@ -3657,7 +3774,7 @@ mod tests {
             90,
             EventData::Clipboard {
                 operation: 'c',
-                content: Some("shadow-copied-secret".into()),
+                content: Some("phone 415-555-0199".into()),
             },
             Some("Code"),
             Some("main.rs"),
@@ -3666,15 +3783,16 @@ mod tests {
         ))
         .unwrap();
 
-        // Wait until both raw packages land on disk WHILE SQLite is still holding BEGIN IMMEDIATE.
+        // Wait until all 4 raw events land on disk WHILE SQLite is still holding BEGIN IMMEDIATE.
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            if raw_capture_ledger::pending().unwrap().len() == 2 {
+            let count: usize = read_spooled_ui_events().iter().map(|(_, e)| e.len()).sum();
+            if count == 4 {
                 break;
             }
             assert!(
                 Instant::now() < deadline,
-                "raw ledger appends must complete while SQLite writer is stalled"
+                "raw ledger appends must complete while SQLite writer is stalled (got {count})"
             );
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
@@ -3690,7 +3808,6 @@ mod tests {
         sqlx::query("ROLLBACK").execute(&mut blocker).await.unwrap();
         drop(blocker);
 
-        // Wait for SQLite writer to drain all 4 events.
         let db_deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ui_events")
@@ -3710,22 +3827,40 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         session.await.unwrap();
 
-        // Verify raw ledger STILL has each batch committed once (no duplicates from SQLite retry).
-        let packages = read_spooled_ui_events();
-        assert_eq!(packages.len(), 2);
-        let ledger_entries: Vec<Value> = packages.into_iter().flat_map(|(_, e)| e).collect();
+        // Verify raw ledger STILL has each event committed once and UNREDACTED.
+        let ledger_entries: Vec<Value> = read_spooled_ui_events()
+            .into_iter()
+            .flat_map(|(_, e)| e)
+            .collect();
         assert_eq!(ledger_entries.len(), 4);
+        assert_eq!(
+            ledger_entries[2]["text_content"],
+            "contact ezra@screenpipe.test"
+        );
+        assert_eq!(ledger_entries[3]["text_content"], "phone 415-555-0199");
 
-        // Match SQLite rows field-for-field against the raw ledger entries.
+        // Verify local SQLite rows match structural fields AND received local PII redaction.
         let sql_rows = sqlx::query(
             "SELECT timestamp, session_id, relative_ms, event_type, x, y, key_code, modifiers,
-                    text_content, text_length, app_name, window_title
+                    text_content, app_name, window_title
              FROM ui_events ORDER BY id ASC",
         )
         .fetch_all(&db.pool)
         .await
         .unwrap();
         assert_eq!(sql_rows.len(), 4);
+        assert_eq!(
+            sql_rows[2]
+                .get::<Option<String>, _>("text_content")
+                .as_deref(),
+            Some("contact [EMAIL]")
+        );
+        assert_eq!(
+            sql_rows[3]
+                .get::<Option<String>, _>("text_content")
+                .as_deref(),
+            Some("phone [PHONE]")
+        );
         for (row, raw) in sql_rows.iter().zip(ledger_entries.iter()) {
             assert_eq!(raw["timestamp"], row.get::<String, _>("timestamp"));
             assert_eq!(
@@ -3745,14 +3880,6 @@ mod tests {
                 json!(row.get::<Option<i32>, _>("modifiers"))
             );
             assert_eq!(
-                raw["text_content"],
-                json!(row.get::<Option<String>, _>("text_content"))
-            );
-            assert_eq!(
-                raw["text_length"],
-                json!(row.get::<Option<i32>, _>("text_length"))
-            );
-            assert_eq!(
                 raw["app_name"],
                 json!(row.get::<Option<String>, _>("app_name"))
             );
@@ -3766,7 +3893,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn business_projection_consent_boundary_exclusions_pause_and_disabled_ledger() {
+    async fn raw_ledger_respects_disabled_spool_exclusions_trigger_gates_and_pause() {
         use screenpipe_a11y::{ElementContext, EventData};
 
         let _guard = LedgerTestGuard::acquire();
@@ -3774,7 +3901,6 @@ mod tests {
         let base = chrono::DateTime::parse_from_rfc3339("2026-12-12T03:00:00.000Z")
             .unwrap()
             .with_timezone(&Utc);
-        let consent_ms = (base + chrono::Duration::milliseconds(50)).timestamp_millis();
 
         // 1. Raw uploads disabled -> nothing written
         raw_capture_ledger::disable();
@@ -3816,20 +3942,14 @@ mod tests {
         .await;
         assert!(raw_capture_ledger::pending().unwrap().is_empty());
 
-        // 2. Business RBA- (metadata-only) + exclusions + trigger-only + DRM pause/resume
+        // 2. Exclusions + trigger-only + DRM pause/resume -> excluded data stays out,
+        // permitted event carries identical full raw payload regardless of workspace tier.
         raw_capture_ledger::configure(
             spool.path().to_path_buf(),
-            "ws-business".into(),
+            "ws-any-tier".into(),
             "sp_device_v1_11111111111111111111111111111111".into(),
         )
         .unwrap();
-        let rba_policy = RawUiEventPolicy::from_credential(true, false, Some("RBA-abcdef"));
-        assert_eq!(
-            rba_policy,
-            RawUiEventPolicy::Business {
-                input_text_since_ms: None
-            }
-        );
 
         let events = VecDeque::from(vec![
             // Excluded window -> omitted
@@ -3861,36 +3981,42 @@ mod tests {
                 Some("https://payroll.secret.internal/admin"),
                 None,
             ),
-            // Trigger-only mouse move -> omitted from storage
+            // Trigger-only click when record_click_events=false -> omitted from storage
             make_ui_event(
                 base + chrono::Duration::milliseconds(15),
                 18,
-                EventData::Move { x: 50, y: 60 },
-                Some("Chrome"),
-                Some("Public Tab"),
-                Some("https://docs.example.com"),
-                None,
-            ),
-            // WindowFocus -> non-Business event type, omitted from Business ledger
-            make_ui_event(
-                base + chrono::Duration::milliseconds(20),
-                25,
-                EventData::WindowFocus {
-                    app: "Chrome".into(),
-                    title: Some("Public Tab".into()),
+                EventData::Click {
+                    x: 50,
+                    y: 60,
+                    button: 0,
+                    click_count: 1,
+                    modifiers: 0,
                 },
                 Some("Chrome"),
                 Some("Public Tab"),
                 Some("https://docs.example.com"),
                 None,
             ),
-            // Permitted Text under RBA- -> metadata only (no text_content, no app/window/url/element)
+            // Trigger-only keyboard when record_keyboard_events=false -> omitted from storage
+            make_ui_event(
+                base + chrono::Duration::milliseconds(20),
+                22,
+                EventData::Text {
+                    content: "keyboard-disabled-secret".into(),
+                    char_count: Some(24),
+                },
+                Some("Chrome"),
+                Some("Public Tab"),
+                Some("https://docs.example.com"),
+                None,
+            ),
+            // Permitted clipboard -> full unredacted raw event written
             make_ui_event(
                 base + chrono::Duration::milliseconds(30),
                 35,
-                EventData::Text {
-                    content: "rba-typed-secret".into(),
-                    char_count: Some(16),
+                EventData::Clipboard {
+                    operation: 'c',
+                    content: Some("allowed-unredacted-ezra@screenpipe.test".into()),
                 },
                 Some("Chrome"),
                 Some("Public Tab"),
@@ -3898,7 +4024,7 @@ mod tests {
                 Some(ElementContext {
                     role: "AXTextField".into(),
                     name: Some("SearchInput".into()),
-                    value: Some("rba-typed-secret".into()),
+                    value: Some("allowed-unredacted-ezra@screenpipe.test".into()),
                     description: None,
                     automation_id: None,
                     bounds: None,
@@ -3916,10 +4042,10 @@ mod tests {
             None,
             UiRecorderConfig {
                 enabled: true,
-                pii_removal_scope: PiiRemovalScope::Disabled,
+                record_click_events: false,
+                record_keyboard_events: false,
                 capture_keystrokes: true,
                 batch_timeout_ms: 15,
-                raw_ui_event_policy: RawUiEventPolicySource::constant(rba_policy),
                 ..Default::default()
             },
             vec!["1Password".into()],
@@ -3959,115 +4085,31 @@ mod tests {
         assert_eq!(raw_items.len(), 1);
         let raw_file_str =
             String::from_utf8(raw_capture_ledger::read(&raw_items[0]).unwrap()).unwrap();
-        // Inspect raw package headers AND payloads for excluded data
         for forbidden in [
             "excluded-window-secret",
             "1Password",
             "payroll.secret.internal",
             "paused-drm-secret",
-            "rba-typed-secret",
-            "Public Tab",
-            "docs.example.com",
-            "SearchInput",
+            "keyboard-disabled-secret",
         ] {
             assert!(
                 !raw_file_str.contains(forbidden),
                 "raw package leaked {forbidden}: {raw_file_str}"
             );
         }
-        let packages = read_spooled_ui_events();
-        assert_eq!(packages[0].1.len(), 1);
+        let entries: Vec<Value> = read_spooled_ui_events()
+            .into_iter()
+            .flat_map(|(_, e)| e)
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["event_type"], "clipboard");
         assert_eq!(
-            packages[0].1[0],
-            json!({
-                "timestamp": (base + chrono::Duration::milliseconds(30)).to_rfc3339(),
-                "event_type": "text",
-                "business_input_metadata": true,
-            })
+            entries[0]["text_content"],
+            "allowed-unredacted-ezra@screenpipe.test"
         );
-        raw_capture_ledger::flush(&raw_items).unwrap();
-
-        // 3. Business RBT-<since>- input-text consent boundary + trigger-only keyboard gate
-        let rbt_key = format!("RBT-{consent_ms}-0123456789abcdef");
-        let rbt_policy = RawUiEventPolicy::from_credential(true, false, Some(&rbt_key));
-        assert_eq!(
-            rbt_policy,
-            RawUiEventPolicy::Business {
-                input_text_since_ms: Some(consent_ms),
-            }
-        );
-
-        let rbt_events = VecDeque::from(vec![
-            // Before consent timestamp -> metadata only, no text_content
-            make_ui_event(
-                base + chrono::Duration::milliseconds(49),
-                49,
-                EventData::Text {
-                    content: "before-consent-secret".into(),
-                    char_count: Some(21),
-                },
-                Some("Slack"),
-                Some("DM"),
-                None,
-                None,
-            ),
-            // At/after consent timestamp -> includes text_content, still omits app/window
-            make_ui_event(
-                base + chrono::Duration::milliseconds(50),
-                50,
-                EventData::Text {
-                    content: "after-consent-allowed".into(),
-                    char_count: Some(21),
-                },
-                Some("Slack"),
-                Some("DM"),
-                None,
-                None,
-            ),
-        ]);
-        let queue = Arc::new(Mutex::new(rbt_events));
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_clone = stop.clone();
-        let queue_clone = queue.clone();
-        run_ui_recorder_session_for_test(
-            None,
-            UiRecorderConfig {
-                enabled: true,
-                pii_removal_scope: PiiRemovalScope::Disabled,
-                batch_timeout_ms: 15,
-                raw_ui_event_policy: RawUiEventPolicySource::constant(rbt_policy),
-                ..Default::default()
-            },
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            stop,
-            move |_| {
-                let mut q = queue_clone.lock().unwrap();
-                if let Some(ev) = q.pop_front() {
-                    Some(ev)
-                } else {
-                    stop_clone.store(true, Ordering::SeqCst);
-                    None
-                }
-            },
-        )
-        .await;
-
-        let rbt_items = raw_capture_ledger::pending().unwrap();
-        let rbt_raw_str =
-            String::from_utf8(raw_capture_ledger::read(&rbt_items[0]).unwrap()).unwrap();
-        assert!(!rbt_raw_str.contains("before-consent-secret"));
-        assert!(!rbt_raw_str.contains("Slack"));
-        assert!(!rbt_raw_str.contains("\"DM\""));
-        assert!(rbt_raw_str.contains("after-consent-allowed"));
-        let rbt_packages = read_spooled_ui_events();
-        assert_eq!(rbt_packages[0].1.len(), 2);
-        assert!(rbt_packages[0].1[0].get("text_content").is_none());
-        assert_eq!(
-            rbt_packages[0].1[1]["text_content"],
-            "after-consent-allowed"
-        );
-        assert_eq!(rbt_packages[0].1[1]["business_input_text"], true);
+        assert_eq!(entries[0]["app_name"], "Chrome");
+        assert_eq!(entries[0]["window_title"], "Public Tab");
+        assert_eq!(entries[0]["browser_url"], "https://docs.example.com");
+        assert_eq!(entries[0]["element_name"], "SearchInput");
     }
 }
