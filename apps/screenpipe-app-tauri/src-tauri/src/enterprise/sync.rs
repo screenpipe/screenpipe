@@ -2714,8 +2714,10 @@ pub fn snapshot_from_jpeg(frame_id: i64, timestamp: String, jpeg: &[u8]) -> Opti
     })
 }
 
-/// Keep small images inline; send larger originals directly to workspace
-/// storage so the API envelope never dictates screenshot resolution or quality.
+/// Keep custom control planes compatible with the original inline protocol.
+const FRAME_UPLOAD_PATH: &str = "/api/enterprise/frame-uploads";
+const FRAME_DIRECT_UPLOAD_CONCURRENCY: usize = 4;
+
 async fn upload_frame_batch(
     cfg: &EnterpriseSyncConfig,
     http: &reqwest::Client,
@@ -2724,64 +2726,141 @@ async fn upload_frame_batch(
     let base = control_plane_base(&cfg.ingest_url).ok_or(EnterpriseSyncError::BackfillImages(
         "screenshot_endpoint_unavailable",
     ))?;
-    let url = format!("{base}/api/enterprise/frame-uploads");
+    let url = format!("{base}{FRAME_UPLOAD_PATH}");
+    if alternate_enterprise_endpoint(&url, FRAME_UPLOAD_PATH).is_some() {
+        return upload_ticketed_frame_batch(cfg, http, &url, batch).await;
+    }
+
     let body = serde_json::to_vec(&serde_json::json!({"frames": batch}))
         .map_err(|_| EnterpriseSyncError::BackfillImages("screenshot_processing_failed"))?;
     if body.len() > FRAME_UPLOAD_REQUEST_BYTES && batch.len() == 1 && batch[0].image_b64.is_some() {
-        use base64::Engine as _;
-        use reqwest::header::HeaderMap;
-        use screenpipe_sync::pipeline::{TicketedConfig, TicketedPipeline};
-        let entry = &batch[0];
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(entry.image_b64.as_ref().unwrap())
-            .map_err(|_| EnterpriseSyncError::BackfillImages("screenshot_processing_failed"))?;
-        let mut manifest = serde_json::json!({"action": "ticket", "frame_id": entry.frame_id,
-            "content_length": bytes.len(), "sha256": screenpipe_core::sync::crypto::compute_checksum(&bytes)});
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "x-license-key",
-            cfg.license_key
-                .parse()
-                .map_err(|_| EnterpriseSyncError::BackfillImages("screenshot_upload_failed"))?,
-        );
-        headers.insert(
-            "x-device-id",
-            cfg.device_id
-                .parse()
-                .map_err(|_| EnterpriseSyncError::BackfillImages("screenshot_invalid_frame"))?,
-        );
-        let pins = match &cfg.upload_mode {
-            EnterpriseUploadMode::DirectReadable(direct) => direct.pinned_hosts.clone(),
-            EnterpriseUploadMode::HostedIngest => Vec::new(),
-            _ => {
-                return Err(EnterpriseSyncError::BackfillImages(
-                    "screenshot_storage_mode_blocked",
-                ))
-            }
-        };
-        let pipeline = TicketedPipeline::new(
-            TicketedConfig::new(url.clone(), url)
-                .with_http(http.clone())
-                .with_control_headers(headers)
-                .with_pinned_upload_hosts(pins),
-        );
-        let ticket = manifest.clone();
-        manifest["action"] = serde_json::json!("complete");
-        if let Err(error) = pipeline
-            .upload(&bytes, "image/jpeg", &ticket, &manifest)
-            .await
-        {
-            warn!(frame_id = entry.frame_id, bytes = bytes.len(), error = %error,
-                "full-quality screenshot upload failed; screenshot remains pending");
-            return Err(EnterpriseSyncError::Ingest(format!(
-                "screenshot_upload_failed: {error}"
-            )));
-        }
-        return Ok(FrameUploadAck {
-            stored: vec![entry.frame_id],
-            ..Default::default()
-        });
+        return upload_ticketed_frame_batch(cfg, http, &url, batch).await;
     }
+    post_frame_acknowledgements(cfg, http, &url, body).await
+}
+
+async fn upload_ticketed_frame_batch(
+    cfg: &EnterpriseSyncConfig,
+    http: &reqwest::Client,
+    url: &str,
+    batch: &[FrameUploadEntry],
+) -> Result<FrameUploadAck, EnterpriseSyncError> {
+    use futures::{stream::FuturesUnordered, StreamExt};
+    use reqwest::header::HeaderMap;
+    use screenpipe_sync::pipeline::{TicketedConfig, TicketedPipeline};
+
+    let pins = match &cfg.upload_mode {
+        EnterpriseUploadMode::DirectReadable(direct) => direct.pinned_hosts.clone(),
+        EnterpriseUploadMode::HostedIngest => Vec::new(),
+        _ => {
+            return Err(EnterpriseSyncError::BackfillImages(
+                "screenshot_storage_mode_blocked",
+            ))
+        }
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-license-key",
+        cfg.license_key
+            .parse()
+            .map_err(|_| EnterpriseSyncError::BackfillImages("screenshot_upload_failed"))?,
+    );
+    headers.insert(
+        "x-device-id",
+        cfg.device_id
+            .parse()
+            .map_err(|_| EnterpriseSyncError::BackfillImages("screenshot_invalid_frame"))?,
+    );
+    let pipeline = TicketedPipeline::new(
+        TicketedConfig::new(url.to_owned(), url.to_owned())
+            .with_http(http.clone())
+            .with_control_headers(headers)
+            .with_pinned_upload_hosts(pins),
+    );
+
+    // Terminal missing-frame reports still need their ordinary server acknowledgement.
+    // Only the reports go inline. JPEG bytes go exclusively to signed storage URLs.
+    let (images, reports): (Vec<_>, Vec<_>) =
+        batch.iter().partition(|entry| entry.image_b64.is_some());
+    let mut ack = if reports.is_empty() {
+        FrameUploadAck::default()
+    } else {
+        let body = serde_json::to_vec(&serde_json::json!({"frames": reports}))
+            .map_err(|_| EnterpriseSyncError::BackfillImages("screenshot_processing_failed"))?;
+        let mut response = post_frame_acknowledgements(cfg, http, url, body).await?;
+        // A report must not acknowledge an image that still needs its PUT.
+        response.stored.clear();
+        response
+    };
+
+    for window in images.chunks(FRAME_DIRECT_UPLOAD_CONCURRENCY) {
+        let mut uploads = FuturesUnordered::new();
+        for entry in window {
+            uploads.push(upload_ticketed_frame(&pipeline, entry));
+        }
+        while let Some((frame_id, result)) = uploads.next().await {
+            match result {
+                Ok(()) => ack.stored.push(frame_id),
+                Err(reason) => ack.failed.push(FrameUploadFailure {
+                    frame_id: Some(frame_id),
+                    reason: reason.into(),
+                }),
+            }
+        }
+    }
+    Ok(ack)
+}
+
+async fn upload_ticketed_frame(
+    pipeline: &screenpipe_sync::pipeline::TicketedPipeline,
+    entry: &FrameUploadEntry,
+) -> (i64, Result<(), &'static str>) {
+    use base64::Engine as _;
+
+    let frame_id = entry.frame_id;
+    let Some(bytes) = entry
+        .image_b64
+        .as_deref()
+        .and_then(|image| base64::engine::general_purpose::STANDARD.decode(image).ok())
+    else {
+        return (frame_id, Err("screenshot_processing_failed"));
+    };
+    let ticket = serde_json::json!({
+        "action": "ticket",
+        "frame_id": frame_id,
+        "content_length": bytes.len(),
+        "sha256": screenpipe_core::sync::crypto::compute_checksum(&bytes),
+    });
+    let mut complete = ticket.clone();
+    complete["action"] = serde_json::json!("complete");
+    let result = pipeline
+        .upload(&bytes, "image/jpeg", &ticket, &complete)
+        .await
+        .map(|_| ())
+        .map_err(|error| {
+            // Storage errors can include the presigned URL or its response body.
+            let detail = match error {
+                screenpipe_sync::SyncError::StorageRejected(_) => {
+                    "storage rejected the screenshot upload".to_owned()
+                }
+                screenpipe_sync::SyncError::StorageTransient(_) => {
+                    "screenshot storage temporarily unavailable".to_owned()
+                }
+                error => error.to_string(),
+            };
+            warn!(frame_id, bytes = bytes.len(), error = %detail,
+                "full-quality screenshot upload failed; screenshot remains pending");
+            "screenshot_upload_failed"
+        });
+    (frame_id, result)
+}
+
+async fn post_frame_acknowledgements(
+    cfg: &EnterpriseSyncConfig,
+    http: &reqwest::Client,
+    url: &str,
+    body: Vec<u8>,
+) -> Result<FrameUploadAck, EnterpriseSyncError> {
     let response = http
         .post(url)
         .header("X-License-Key", &cfg.license_key)
@@ -9530,6 +9609,100 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn normal_screenshot_batch_uploads_only_jpegs_to_storage_and_retries_unacknowledged_frames(
+    ) {
+        use wiremock::{matchers::*, Mock, MockServer, ResponseTemplate};
+
+        let control = MockServer::start().await;
+        let storage = MockServer::start().await;
+        let tmp = TempDir::new().unwrap();
+        let cfg = frame_test_cfg(&control.uri(), &tmp);
+        let url = format!("{}{FRAME_UPLOAD_PATH}", control.uri());
+        let jpeg = synth_jpeg(160, 90);
+        let checksum = screenpipe_core::sync::crypto::compute_checksum(&jpeg);
+
+        for (frame_id, attempts) in [(1, 1), (2, 2)] {
+            let manifest = serde_json::json!({
+                "action": "ticket", "frame_id": frame_id,
+                "content_length": jpeg.len(), "sha256": checksum,
+            });
+            Mock::given(method("POST"))
+                .and(path(FRAME_UPLOAD_PATH))
+                .and(body_json(manifest))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "method": "PUT", "upload_url": format!("{}/frame/{frame_id}", storage.uri()),
+                    "headers": {},
+                })))
+                .expect(attempts)
+                .mount(&control)
+                .await;
+            let expected = jpeg.clone();
+            Mock::given(method("PUT"))
+                .and(path(format!("/frame/{frame_id}")))
+                .respond_with(move |request: &wiremock::Request| {
+                    assert_eq!(request.body, expected);
+                    assert!(!request.headers.contains_key("x-license-key"));
+                    assert!(!request.headers.contains_key("x-device-id"));
+                    ResponseTemplate::new(200)
+                })
+                .expect(attempts)
+                .mount(&storage)
+                .await;
+            let calls = AtomicUsize::new(0);
+            Mock::given(method("POST"))
+                .and(path(FRAME_UPLOAD_PATH))
+                .and(body_json(serde_json::json!({
+                    "action": "complete", "frame_id": frame_id,
+                    "content_length": jpeg.len(), "sha256": checksum,
+                })))
+                .respond_with(move |_: &wiremock::Request| {
+                    if frame_id == 2 && calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return ResponseTemplate::new(409);
+                    }
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"stored":[frame_id],"failed":[]}))
+                })
+                .expect(attempts)
+                .mount(&control)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path(FRAME_UPLOAD_PATH))
+            .and(body_json(
+                serde_json::json!({"frames":[{"frame_id":3,"error":"not_found"}]}),
+            ))
+            // Even an unrelated stored ID in a report response cannot bypass the image PUT.
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"stored":[2],"unavailable":[3]})),
+            )
+            .expect(1)
+            .mount(&control)
+            .await;
+
+        let pending = FrameUploadEntry::image(2, &jpeg);
+        let batch = [
+            FrameUploadEntry::image(1, &jpeg),
+            pending.clone(),
+            FrameUploadEntry::err(3, "not_found"),
+        ];
+        let http = reqwest::Client::new();
+        let ack = upload_ticketed_frame_batch(&cfg, &http, &url, &batch)
+            .await
+            .unwrap();
+        assert_eq!(ack.stored, vec![1]);
+        assert_eq!(ack.unavailable, vec![3]);
+        assert_eq!(ack.failed.len(), 1);
+        assert_eq!(ack.failed[0].frame_id, Some(2));
+
+        let retried = upload_ticketed_frame_batch(&cfg, &http, &url, &[pending])
+            .await
+            .unwrap();
+        assert_eq!(retried.stored, vec![2]);
+        assert!(retried.failed.is_empty());
+    }
+
+    #[tokio::test]
     async fn full_quality_screenshot_retries_without_loss() {
         let dir = TempDir::new().unwrap();
         check_large_frame_upload_failure(dir.path()).await;
@@ -9581,10 +9754,12 @@ pub(crate) mod tests {
             .with_writer(std::sync::Mutex::new(file))
             .finish();
         let http = reqwest::Client::new();
-        assert!(upload_frame_batch(&cfg, &http, &entries)
+        let failed = upload_frame_batch(&cfg, &http, &entries)
             .with_subscriber(subscriber)
             .await
-            .is_err());
+            .unwrap();
+        assert!(failed.stored.is_empty());
+        assert_eq!(failed.failed[0].frame_id, Some(1));
         let ack = upload_frame_batch(&cfg, &http, &entries).await.unwrap();
         assert_eq!(ack.stored, vec![1]);
         assert!(ack.unavailable.is_empty());
