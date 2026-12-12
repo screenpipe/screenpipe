@@ -24,6 +24,10 @@ import {
   getClaudeConfigPath,
   getCodexConfigPath,
   getCursorMcpConfigPath,
+  getInstalledMcpVersion,
+  isCodexMcpInstalled,
+  isCursorMcpInstalled,
+  isGrokMcpInstalled,
 } from "@/lib/hooks/use-hardcoded-tiles";
 import {
   installExternalAgentSkills,
@@ -1116,6 +1120,27 @@ export async function disconnectAiTool(id: ConnectAllToolId): Promise<void> {
   if (mcpError) throw mcpError;
 }
 
+/** Check for an installed Screenpipe entry, rather than a writable config. */
+export async function isAiToolConnected(id: ConnectAllToolId): Promise<boolean> {
+  switch (id) {
+    case "claude": return Boolean(await getInstalledMcpVersion());
+    case "claude-code": return isClaudeCodeMcpInstalled();
+    case "codex": return isCodexMcpInstalled();
+    case "cursor": return isCursorMcpInstalled();
+    case "grokbot": return isGrokMcpInstalled();
+    case "gemini": return isGeminiMcpInstalled();
+    case "openclaw": return isOpenclawMcpInstalled();
+    case "hermes": return isHermesMcpInstalled();
+    case "runner": return isRunnerMcpInstalled();
+    case "windsurf": return isWindsurfMcpInstalled();
+    case "vscode": return isVscodeMcpInstalled();
+    case "opencode": return isOpencodeMcpInstalled();
+    case "antigravity":
+    case "cline":
+    case "kiro": return isLocalJsonMcpInstalled(id);
+  }
+}
+
 export type AiToolOperationFailure = {
   id: ConnectAllToolId;
   error: unknown;
@@ -1145,15 +1170,15 @@ export async function connectAiToolTargets(
     }
   }
 
-  // Claude Desktop and Claude Code share ~/.claude/skills. A failed sibling
-  // rolls that directory back, so restore it when either MCP config succeeded.
-  const claudeOnly = targets.every((id) => id === "claude" || id === "claude-code");
-  if (claudeOnly && succeeded.length > 0 && failed.length > 0) {
+  // A failing Claude installer rolls back the skills shared by both variants.
+  const isClaude = (id: ConnectAllToolId) => id === "claude" || id === "claude-code";
+  const connectedClaude = succeeded.find(isClaude);
+  if (connectedClaude && failed.some(({ id }) => isClaude(id))) {
     try {
       await installExternalAgentSkills("claude");
     } catch (error) {
-      failed.push({ id: "claude", error });
-      succeeded.length = 0;
+      failed.push({ id: connectedClaude, error });
+      return { succeeded: succeeded.filter((id) => id !== connectedClaude), failed };
     }
   }
   return { succeeded, failed };

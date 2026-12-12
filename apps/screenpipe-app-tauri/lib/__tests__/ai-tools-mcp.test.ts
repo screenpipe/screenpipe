@@ -142,6 +142,7 @@ import {
   detectAiTools,
   connectAiTool,
   connectAiToolTargets,
+  isAiToolConnected,
   disconnectAiTool,
   disconnectAiToolTargets,
   friendlyToolError,
@@ -463,7 +464,9 @@ describe("Claude Code MCP", () => {
     fsMock.files.set(CLAUDE_CODE, "{}\n");
 
     await expect(detectAiTools()).resolves.toContain("claude-code");
+    await expect(isAiToolConnected("claude-code")).resolves.toBe(false);
     await connectAiTool("claude-code");
+    await expect(isAiToolConnected("claude-code")).resolves.toBe(true);
 
     const entry = JSON.parse(fsMock.files.get(CLAUDE_CODE)!).mcpServers.screenpipe;
     expect(entry.command).toBe("/app/bun");
@@ -471,13 +474,13 @@ describe("Claude Code MCP", () => {
     expect(skillsMock.installExternalAgentSkills).toHaveBeenCalledWith("claude");
   });
 
-  it("keeps the shared skill when only one Claude config can connect", async () => {
+  it("keeps the shared Claude skill when a Claude config fails in a mixed batch", async () => {
     fsMock.files.set(CLAUDE_DESKTOP, "{}\n");
     fsMock.files.set(CLAUDE_CODE, "broken{");
 
-    const result = await connectAiToolTargets(["claude", "claude-code"]);
+    const result = await connectAiToolTargets(["claude", "claude-code", "cursor"]);
 
-    expect(result.succeeded).toEqual(["claude"]);
+    expect(result.succeeded).toEqual(["claude", "cursor"]);
     expect(result.failed.map(({ id }) => id)).toEqual(["claude-code"]);
     expect(JSON.parse(fsMock.files.get(CLAUDE_DESKTOP)!).mcpServers.screenpipe).toBeTruthy();
     expect(fsMock.files.get(CLAUDE_CODE)).toBe("broken{");

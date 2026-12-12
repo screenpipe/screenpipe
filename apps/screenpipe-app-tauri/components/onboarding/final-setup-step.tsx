@@ -21,7 +21,7 @@ import { localizeDefinitions } from "@/lib/i18n/definitions";
 const DEFAULTS = [
   { slug: "digital-clone", label: msg("Remember my work", {}), description: "", bundled: false },
   { slug: "speaker-reconciliation", label: msg("Recognize meeting speakers", {}), description: "", bundled: true },
-  { slug: "skill-learning", label: msg("Improve my skills", {}), description: msg("Learns from work and AI chat previews.", {}), bundled: true },
+  { slug: "skill-learning", label: msg("Improve my skills", {}), description: msg("Learns from recorded activity.", {}), bundled: true },
   { slug: "daily-email-summary", label: msg("Email my daily recap", {}), description: msg("Sent each evening.", {}), bundled: false },
 ];
 

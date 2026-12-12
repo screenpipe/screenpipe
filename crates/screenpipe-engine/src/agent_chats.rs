@@ -41,9 +41,16 @@ impl SearchInput {
         if !(1..=50).contains(&limit) {
             return Err("limit must be from 1 to 50");
         }
+        if self
+            .sources
+            .iter()
+            .any(|source| *source != ChatSource::Screenpipe)
+        {
+            return Err("Chat search supports conversations saved in Screenpipe");
+        }
         Ok(ChatSearchRequest {
             query: self.query,
-            sources: self.sources,
+            sources: vec![ChatSource::Screenpipe],
             limit: Some(limit),
         })
     }
@@ -139,14 +146,14 @@ mod tests {
 
     #[test]
     fn validates_search_before_discovery() {
-        let input: SearchInput = serde_json::from_value(
-            json!({"query":"decision","sources":["claude","codex"],"limit":5}),
-        )
-        .unwrap();
+        let input: SearchInput =
+            serde_json::from_value(json!({"query":"decision","limit":5})).unwrap();
         let request = input.into_request().unwrap();
         assert_eq!(request.query, "decision");
-        assert_eq!(request.sources, vec![ChatSource::Claude, ChatSource::Codex]);
+        assert_eq!(request.sources, vec![ChatSource::Screenpipe]);
         assert_eq!(request.limit, Some(5));
+        let external: SearchInput = serde_json::from_value(json!({"sources":["codex"]})).unwrap();
+        assert!(external.into_request().is_err());
         for value in [
             json!({"sources":["unknown"]}),
             json!({"limit":-1}),
@@ -154,6 +161,8 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<SearchInput>(value).is_err());
         }
+        let external: SearchInput = serde_json::from_value(json!({"sources":["codex"]})).unwrap();
+        assert!(external.into_request().is_err());
         for value in [
             json!({"limit":0}),
             json!({"limit":51}),

@@ -331,13 +331,10 @@ npx @modelcontextprotocol/inspector npx screenpipe-mcp
 
 ### search-chats
 
-Search existing local Screenpipe, Codex, Claude Code, Cursor, and Gemini CLI
-conversations through the connected engine. The external tool reuses the core
-search behind the internal `screenpipe-chats` skill. It never sends messages,
-resumes agents, or accesses the enterprise team API.
+Search conversations saved in Screenpipe, including previously imported Claude Code and Codex chats. The tool is read-only.
 
 - `query`: optional phrase, title, workspace, or exact ID (up to 1,000 characters).
-- `sources`: optional array of `screenpipe`, `codex`, `claude`, `cursor`, `gemini`.
+- `sources`: optional array containing `screenpipe`.
 - `limit`: 1–50, default 10. Omit query to list recent conversations.
 - Returns source, ID, title, bounded preview, workspace, and update timestamp.
   Matching includes transcript text, but this is not full transcript retrieval.

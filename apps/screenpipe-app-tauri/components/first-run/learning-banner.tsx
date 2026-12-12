@@ -24,6 +24,7 @@ import type { AgentHandoffTarget } from "@/lib/first-run/agent-handoff";
 import { useGT } from "gt-react";
 
 
+
 function FirstRunConnectedAgentsFooter({
   lead,
   targets,
@@ -57,7 +58,7 @@ function FirstRunConnectedAgentsFooter({
         }
       >
         <span className="font-medium text-foreground">{lead}</span>{" "}
-        We connected {names} for you. Ask about your day anytime.
+        {names} can search Screenpipe on this device.
       </p>
       <div className={centered ? "mt-3 flex justify-center" : ""}>
         <AgentHandoffPicker

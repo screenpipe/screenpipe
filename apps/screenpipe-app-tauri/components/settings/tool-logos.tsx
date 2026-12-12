@@ -40,3 +40,13 @@ export function CursorLogo({ className }: { className?: string }) {
     </svg>
   );
 }
+
+export function GrokLogo({ className }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg" className={className}>
+      <rect width="512" height="512" rx="115" fill="#000"/>
+      <path fill="#fff" d="M318 150h54L216 362h-54z"/>
+      <path fill="#fff" d="M300 244h52v118h-52z"/>
+    </svg>
+  );
+}
