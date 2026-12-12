@@ -1247,7 +1247,10 @@ async fn flush_raw_ui_events(
                 "payload": encoded,
             })),
             Err(error) => {
-                warn!("UI recorder: failed to encode raw UI event entry: {}", error);
+                warn!(
+                    "UI recorder: failed to encode raw UI event entry: {}",
+                    error
+                );
                 return;
             }
         }
@@ -1427,8 +1430,7 @@ async fn run_ui_recorder_session(
                     continue;
                 }
 
-                let is_scroll =
-                    matches!(db_event.event_type, screenpipe_db::UiEventType::Scroll);
+                let is_scroll = matches!(db_event.event_type, screenpipe_db::UiEventType::Scroll);
                 let trigger_kind =
                     capture_trigger_kind_with_ignored(&db_event, is_ignored, trigger_gates);
                 let has_trigger_receivers = capture_trigger_tx
@@ -3379,9 +3381,8 @@ mod tests {
             }
             packages.push((header, decoded_entries));
         }
-        packages.sort_by_key(|(header, _)| {
-            header["context"]["sequence"].as_u64().unwrap_or(u64::MAX)
-        });
+        packages
+            .sort_by_key(|(header, _)| header["context"]["sequence"].as_u64().unwrap_or(u64::MAX));
         packages
     }
 
@@ -3567,10 +3568,9 @@ mod tests {
         );
 
         // Acquire an exclusive SQLite write transaction so insert_ui_events_batch stalls.
-        let mut blocker =
-            sqlx::SqliteConnection::connect(&format!("sqlite:{}", db_path.display()))
-                .await
-                .unwrap();
+        let mut blocker = sqlx::SqliteConnection::connect(&format!("sqlite:{}", db_path.display()))
+            .await
+            .unwrap();
         sqlx::query("BEGIN IMMEDIATE")
             .execute(&mut blocker)
             .await
@@ -3687,10 +3687,7 @@ mod tests {
         assert_eq!(committed_while_locked, 0);
 
         // Release SQLite lock and stop recorder cleanly.
-        sqlx::query("ROLLBACK")
-            .execute(&mut blocker)
-            .await
-            .unwrap();
+        sqlx::query("ROLLBACK").execute(&mut blocker).await.unwrap();
         drop(blocker);
 
         // Wait for SQLite writer to drain all 4 events.
@@ -3731,13 +3728,22 @@ mod tests {
         assert_eq!(sql_rows.len(), 4);
         for (row, raw) in sql_rows.iter().zip(ledger_entries.iter()) {
             assert_eq!(raw["timestamp"], row.get::<String, _>("timestamp"));
-            assert_eq!(raw["session_id"], json!(row.get::<Option<String>, _>("session_id")));
+            assert_eq!(
+                raw["session_id"],
+                json!(row.get::<Option<String>, _>("session_id"))
+            );
             assert_eq!(raw["relative_ms"], row.get::<i64, _>("relative_ms"));
             assert_eq!(raw["event_type"], row.get::<String, _>("event_type"));
             assert_eq!(raw["x"], json!(row.get::<Option<i32>, _>("x")));
             assert_eq!(raw["y"], json!(row.get::<Option<i32>, _>("y")));
-            assert_eq!(raw["key_code"], json!(row.get::<Option<i32>, _>("key_code")));
-            assert_eq!(raw["modifiers"], json!(row.get::<Option<i32>, _>("modifiers")));
+            assert_eq!(
+                raw["key_code"],
+                json!(row.get::<Option<i32>, _>("key_code"))
+            );
+            assert_eq!(
+                raw["modifiers"],
+                json!(row.get::<Option<i32>, _>("modifiers"))
+            );
             assert_eq!(
                 raw["text_content"],
                 json!(row.get::<Option<String>, _>("text_content"))
