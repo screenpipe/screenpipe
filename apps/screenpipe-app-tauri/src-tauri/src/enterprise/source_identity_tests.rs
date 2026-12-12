@@ -118,6 +118,96 @@ async fn registration(server: &MockServer, source: &str) {
 }
 
 #[tokio::test]
+async fn connection_backoff_preserves_pending_upload_and_resets_after_success() {
+    let _env_lock = super::tests::ENV_LOCK.lock().unwrap();
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(&server, &dir);
+    let reachable = cfg.ingest_url.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let unavailable = format!(
+        "http://{}/api/enterprise/ingest",
+        listener.local_addr().unwrap()
+    );
+    drop(listener);
+    cfg.ingest_url = unavailable.clone();
+
+    Mock::given(method("GET"))
+        .and(path("/api/enterprise/storage-binding/mode"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"desired_mode": "hosted_ingest"})),
+        )
+        .mount(&server)
+        .await;
+    registration(&server, FIRST).await;
+    Mock::given(method("POST"))
+        .and(path("/api/enterprise/ingest"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let local = Local::new();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut cursor = Cursor::default();
+    cursor.save(&cfg.cursor_path).unwrap();
+    let checkpoint = std::fs::read(&cfg.cursor_path).unwrap();
+    let mut backoff = ConnectionBackoff::default();
+
+    let mut window = CONNECTION_RETRY_INITIAL;
+    for _ in 0..6 {
+        let (result, retry) = run_reported_sync_burst(
+            &mut cfg,
+            &mut cursor,
+            &local,
+            &http,
+            &SavedOrAccountLicenseKeyRecovery,
+            &mut backoff,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(EnterpriseSyncError::Connection(ref cause)) if cause.contains("register device source"))
+        );
+        assert!((window / 2..=window).contains(&retry));
+        let diagnostic = std::fs::read_to_string(dir.path().join(diagnostics::LOG_NAME)).unwrap();
+        assert!(diagnostic.contains("pending data retained"));
+        assert!(diagnostic.contains(&format!("retry in {} seconds", retry.as_secs_f64())));
+        assert_eq!(std::fs::read(&cfg.cursor_path).unwrap(), checkpoint);
+        assert!(local.reads.lock().unwrap().is_empty());
+        window = (window * 2).min(SYNC_INTERVAL);
+    }
+
+    cfg.ingest_url = reachable;
+    let (result, next_poll) = run_reported_sync_burst(
+        &mut cfg,
+        &mut cursor,
+        &local,
+        &http,
+        &SavedOrAccountLicenseKeyRecovery,
+        &mut backoff,
+    )
+    .await;
+    assert_eq!(result.unwrap().total.frames, 1);
+    assert_eq!(next_poll, SYNC_INTERVAL);
+    assert_eq!(Cursor::load(&cfg.cursor_path).boundary.frames, 1);
+
+    cfg.ingest_url = unavailable;
+    let (result, retry) = run_reported_sync_burst(
+        &mut cfg,
+        &mut cursor,
+        &local,
+        &http,
+        &SavedOrAccountLicenseKeyRecovery,
+        &mut backoff,
+    )
+    .await;
+    assert!(matches!(result, Err(EnterpriseSyncError::Connection(_))));
+    assert!((CONNECTION_RETRY_INITIAL / 2..=CONNECTION_RETRY_INITIAL).contains(&retry));
+    assert_eq!(Cursor::load(&cfg.cursor_path).boundary.frames, 1);
+}
+
+#[tokio::test]
 async fn existing_device_migration_preserves_every_cursor_and_retries_failed_settings_save() {
     let server = MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();

@@ -20,7 +20,7 @@
 //! # Edge cases handled
 //!
 //! - **Empty batch** — skip POST; confirmed deletions still advance the scan boundary
-//! - **Network failure** — retain the cursor and retry on the normal sync cycle
+//! - **Connection failure** — retain the cursor and retry with jittered backoff
 //! - **4xx auth failure** — use the signed-in employee account to fetch the
 //!   rotated device key, then retry without advancing the cursor
 //! - **5xx server error** — retry on the normal sync cycle (transient, can recover)
@@ -68,6 +68,27 @@ pub(super) fn direct_write_only_for_test() -> EnterpriseUploadMode {
 
 /// How often we wake up and try to sync.
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(5 * 60);
+pub(crate) const CONNECTION_RETRY_INITIAL: Duration = Duration::from_secs(30);
+
+/// Grow the retry window without delaying recovery beyond the normal sync cycle.
+#[derive(Default)]
+pub(crate) struct ConnectionBackoff {
+    window: Duration,
+}
+
+impl ConnectionBackoff {
+    pub(crate) fn record_failure(&mut self) -> Duration {
+        self.window = (self.window * 2).clamp(CONNECTION_RETRY_INITIAL, SYNC_INTERVAL);
+        // Use the upper half of the window to spread devices out without an immediate retry.
+        let half_ms = (self.window / 2).as_millis() as u64;
+        let random = uuid::Uuid::new_v4().as_u128() as u64;
+        Duration::from_millis(half_ms + random % (half_ms + 1))
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.window = Duration::ZERO;
+    }
+}
 
 /// First-run backfill window. Anything older than this on a fresh device is
 /// considered "not enterprise's data" and skipped.
@@ -264,10 +285,15 @@ impl EnterpriseSyncConfig {
     /// → uploads start" flow possible without any env-var setup on the
     /// customer's machine.
     pub async fn resolve_upload_mode(&mut self) -> Result<(), EnterpriseSyncError> {
-        if let Some(resolved) =
-            EnterpriseUploadMode::resolve(&self.license_key, &self.ingest_url).await?
-        {
-            self.upload_mode = resolved;
+        match EnterpriseUploadMode::resolve(&self.license_key, &self.ingest_url).await {
+            Ok(Some(resolved)) => self.upload_mode = resolved,
+            Ok(None) => {}
+            Err(error @ EnterpriseSyncError::Connection(_))
+                if !matches!(self.upload_mode, EnterpriseUploadMode::Blocked(_)) =>
+            {
+                warn!(%error, "enterprise sync: preserving the last known upload mode");
+            }
+            Err(error) => return Err(error),
         }
         Ok(())
     }
@@ -822,6 +848,8 @@ pub enum EnterpriseSyncError {
     LocalApi(String),
     #[error("ingest request failed: {0}")]
     Ingest(String),
+    #[error("ingest request failed: {0}")]
+    Connection(String),
     #[error("ingest auth rejected (license invalid / revoked)")]
     IngestAuthRejected,
     #[error("centralized data not enabled for this org")]
@@ -906,20 +934,6 @@ pub fn split_jsonl_requests(body: Vec<u8>, target_bytes: usize) -> Vec<Vec<u8>> 
 
 // ─── Ingest HTTP ────────────────────────────────────────────────────────────
 
-/// Preserve transport/decode causes before crossing the string error boundary.
-/// Reqwest's Display omits its source chain; request URLs can contain secrets.
-pub(crate) fn http_error_detail(operation: &str, error: reqwest::Error) -> String {
-    let error = error.without_url();
-    let mut detail = format!("{operation}: {error}");
-    let mut source = std::error::Error::source(&error);
-    while let Some(cause) = source {
-        detail.push_str(": ");
-        detail.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    detail
-}
-
 /// The two built-in origins serve the same Enterprise control plane. Match
 /// the complete URL so custom hosts, paths, ports and queries stay untouched.
 pub(crate) fn alternate_enterprise_endpoint(endpoint: &str, expected_path: &str) -> Option<String> {
@@ -934,13 +948,25 @@ pub(crate) fn alternate_enterprise_endpoint(endpoint: &str, expected_path: &str)
     (path == expected_path).then(|| format!("{other_origin}{path}"))
 }
 
+pub(crate) use screenpipe_sync::error::{http_error_detail, is_connection_error};
+
+fn ingest_request_error(operation: &str, error: reqwest::Error) -> EnterpriseSyncError {
+    let connection = is_connection_error(&error);
+    let cause = http_error_detail(operation, error);
+    if connection {
+        EnterpriseSyncError::Connection(cause)
+    } else {
+        EnterpriseSyncError::Ingest(cause)
+    }
+}
+
 async fn send_enterprise_upload_request(
     client: &reqwest::Client,
     request: reqwest::RequestBuilder,
     endpoint: &str,
     expected_path: &str,
     operation: &str,
-) -> Result<reqwest::Response, String> {
+) -> Result<reqwest::Response, EnterpriseSyncError> {
     let alternate = alternate_enterprise_endpoint(endpoint, expected_path);
     send_with_enterprise_transport_fallback(client, request, alternate.as_deref(), operation).await
 }
@@ -950,10 +976,10 @@ async fn send_with_enterprise_transport_fallback(
     request: reqwest::RequestBuilder,
     alternate: Option<&str>,
     operation: &str,
-) -> Result<reqwest::Response, String> {
+) -> Result<reqwest::Response, EnterpriseSyncError> {
     let request = request
         .build()
-        .map_err(|error| http_error_detail(operation, error))?;
+        .map_err(|error| ingest_request_error(operation, error))?;
     let read_only = request.method() == reqwest::Method::GET;
     let fallback = alternate.and_then(|endpoint| {
         let mut fallback = request.try_clone()?;
@@ -967,14 +993,20 @@ async fn send_with_enterprise_transport_fallback(
             // establishing the connection failed before any data was sent.
             let fallback =
                 fallback.filter(|_| error.is_connect() || (read_only && error.is_request()));
-            let cause = http_error_detail(operation, error);
             let Some(fallback) = fallback else {
-                return Err(cause);
+                return Err(ingest_request_error(operation, error));
             };
+            let cause = http_error_detail(operation, error);
             warn!("enterprise sync: {cause}; trying alternate endpoint");
             client.execute(fallback).await.map_err(|error| {
+                let connection = is_connection_error(&error);
                 let alternate = http_error_detail("alternate Enterprise request", error);
-                format!("{cause}; {alternate}")
+                let detail = format!("{cause}; {alternate}");
+                if connection {
+                    EnterpriseSyncError::Connection(detail)
+                } else {
+                    EnterpriseSyncError::Ingest(detail)
+                }
             })
         }
     }
@@ -1145,7 +1177,10 @@ mod upload_transport_tests {
         )
         .await
         .unwrap_err();
-        assert!(error.contains("timed out"), "{error}");
+        assert!(
+            matches!(&error, EnterpriseSyncError::Connection(detail) if detail.contains("timed out")),
+            "{error}"
+        );
         assert_eq!(alternate.received_requests().await.unwrap().len(), 1);
         alternate.verify().await;
     }
@@ -1286,8 +1321,7 @@ async fn post_jsonl_with_identity(
         "/api/enterprise/ingest",
         "upload telemetry",
     )
-    .await
-    .map_err(EnterpriseSyncError::Ingest)?;
+    .await?;
 
     let status = resp.status();
     if status.is_success() {
@@ -1341,7 +1375,7 @@ async fn migrate_device_identity(
     let response = http.post(format!("{base}/api/enterprise/device-identity-migration"))
         .header("X-License-Key", &cfg.license_key)
         .json(&serde_json::json!({"source_id": source_id, "device_id": stable_id, "migrate_from": cfg.device_id}))
-        .send().await.map_err(|e| EnterpriseSyncError::Ingest(http_error_detail("migrate device identity", e)))?;
+        .send().await.map_err(|e| ingest_request_error("migrate device identity", e))?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Err(EnterpriseSyncError::IngestAuthRejected);
     }
@@ -1439,8 +1473,7 @@ async fn prepare_upload_identity(
         "/api/enterprise/device-sources",
         "register device source",
     )
-    .await
-    .map_err(EnterpriseSyncError::Ingest)?;
+    .await?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Err(EnterpriseSyncError::IngestAuthRejected);
     }
@@ -1450,7 +1483,7 @@ async fn prepare_upload_identity(
         ));
     }
     let registered: serde_json::Value = response.json().await.map_err(|e| {
-        EnterpriseSyncError::Ingest(http_error_detail("decode device source registration", e))
+        ingest_request_error("decode device source registration", e)
     })?;
     if registered["version"] != 1
         || registered["source_id"] != source_id
@@ -3385,22 +3418,28 @@ async fn run_reported_sync_burst<R: LicenseKeyRecovery + ?Sized>(
     local: &dyn LocalApiClient,
     http: &reqwest::Client,
     recovery: &R,
-) -> Result<SyncBurstReport, EnterpriseSyncError> {
+    backoff: &mut ConnectionBackoff,
+) -> (Result<SyncBurstReport, EnterpriseSyncError>, Duration) {
     let result = run_sync_burst_with_recovery(cfg, cursor, local, http, recovery).await;
+    let retry = match &result {
+        Err(EnterpriseSyncError::Connection(_)) => backoff.record_failure(),
+        Ok(_) => {
+            backoff.reset();
+            SYNC_INTERVAL
+        }
+        Err(EnterpriseSyncError::IngestAuthRejected) => RETRY_WHILE_WAITING_FOR_ACCOUNT,
+        Err(_) => SYNC_INTERVAL,
+    };
     if let Err(error) = &result {
-        let retry = match error {
-            EnterpriseSyncError::IngestAuthRejected => RETRY_WHILE_WAITING_FOR_ACCOUNT,
-            _ => SYNC_INTERVAL,
-        };
         let detail = format!(
             "{error}; upload did not complete, pending data retained; retry in {} seconds",
-            retry.as_secs()
+            retry.as_secs_f64()
         );
         if let Err(persist_error) = diagnostics::retain(cfg, &detail).await {
             warn!(%persist_error, %error, "enterprise sync: failed to retain upload diagnostic");
         }
     }
-    result
+    (result, retry)
 }
 
 fn apply_rotated_device_config(
@@ -3577,6 +3616,7 @@ pub async fn run(
         return;
     }
     let mut cursor = Cursor::load(&cfg.cursor_path);
+    let mut connection_backoff = ConnectionBackoff::default();
     let recovery = SavedOrAccountLicenseKeyRecovery;
     let _screenshot_worker = screenshot_delivery::Worker(tokio::spawn(screenshot_delivery::run(
         cfg.clone(),
@@ -3601,8 +3641,15 @@ pub async fn run(
         // the last safe mode.
         let license_key_before_tick = cfg.license_key.clone();
         let device_id_before_tick = cfg.device_id.clone();
-        let result =
-            run_reported_sync_burst(&mut cfg, &mut cursor, local.as_ref(), &http, &recovery).await;
+        let (result, retry_delay) = run_reported_sync_burst(
+            &mut cfg,
+            &mut cursor,
+            local.as_ref(),
+            &http,
+            &recovery,
+            &mut connection_backoff,
+        )
+        .await;
 
         if cfg.license_key != license_key_before_tick || cfg.device_id != device_id_before_tick {
             // The log poller owns a cloned config, so restart it with the
@@ -3637,7 +3684,7 @@ pub async fn run(
                 warn!(
                     "enterprise sync: tick failed ({}); pending work retained, retrying in {}s",
                     error,
-                    SYNC_INTERVAL.as_secs()
+                    retry_delay.as_secs_f64()
                 );
             }
             Ok(_) => {}
@@ -3677,15 +3724,7 @@ pub async fn run(
                     Err(error) => warn!("enterprise backfill: will retry: {}", error),
                 }
             }
-            Err(EnterpriseSyncError::IngestAuthRejected) => {
-                if sleep_or_shutdown(RETRY_WHILE_WAITING_FOR_ACCOUNT, &mut shutdown).await {
-                    break;
-                }
-                continue;
-            }
-            // Retry from the durable cursor on the ordinary sync cycle. A
-            // history of failures must not postpone recovery after the local
-            // database, network, or organization policy becomes healthy.
+            // Retry from the durable cursor with the interval selected for this failure.
             Err(_) => {}
         }
 
@@ -3698,7 +3737,7 @@ pub async fn run(
             tokio::task::yield_now().await;
             continue;
         }
-        if sleep_or_shutdown(SYNC_INTERVAL, &mut shutdown).await {
+        if sleep_or_shutdown(retry_delay, &mut shutdown).await {
             break;
         }
     }
@@ -4082,9 +4121,17 @@ pub(crate) mod tests {
         );
         let recovery = TestLicenseKeyRecovery::unavailable(reads.clone());
         let http = enterprise_http_client();
-        let error = run_reported_sync_burst(&mut cfg, &mut cursor, &local, &http, &recovery)
-            .await
-            .unwrap_err();
+        let error = run_reported_sync_burst(
+            &mut cfg,
+            &mut cursor,
+            &local,
+            &http,
+            &recovery,
+            &mut ConnectionBackoff::default(),
+        )
+        .await
+        .0
+        .unwrap_err();
         assert!(error
             .to_string()
             .contains("upload destination pin not configured"));
@@ -4156,11 +4203,17 @@ pub(crate) mod tests {
                 | "/api/enterprise/ingest"
         )));
         // A support refresh cannot turn the upload pin failure into admission.
-        assert!(
-            run_reported_sync_burst(&mut cfg, &mut cursor, &local, &http, &recovery)
-                .await
-                .is_err()
-        );
+        assert!(run_reported_sync_burst(
+            &mut cfg,
+            &mut cursor,
+            &local,
+            &http,
+            &recovery,
+            &mut ConnectionBackoff::default()
+        )
+        .await
+        .0
+        .is_err());
         assert_eq!(reads.load(Ordering::SeqCst), 0);
         assert_eq!(std::fs::read(&cfg.cursor_path).unwrap(), checkpoint);
     }
@@ -5401,8 +5454,10 @@ pub(crate) mod tests {
             &local,
             &reqwest::Client::new(),
             &recovery,
+            &mut ConnectionBackoff::default(),
         )
         .await
+        .0
         .unwrap_err();
         assert!(matches!(error, EnterpriseSyncError::IngestServerError(503)));
         let saved = Cursor::load(&cfg.cursor_path);
@@ -6955,11 +7010,17 @@ pub(crate) mod tests {
         let prior_file = std::fs::read(&cfg.cursor_path).unwrap();
         let prior = serde_json::to_value(&cursor).unwrap();
         let http = enterprise_http_client();
-        assert!(
-            run_reported_sync_burst(&mut cfg, &mut cursor, &local, &http, &recovery)
-                .await
-                .is_err()
-        );
+        assert!(run_reported_sync_burst(
+            &mut cfg,
+            &mut cursor,
+            &local,
+            &http,
+            &recovery,
+            &mut ConnectionBackoff::default()
+        )
+        .await
+        .0
+        .is_err());
         assert_eq!(serde_json::to_value(&cursor).unwrap(), prior);
         assert_eq!(std::fs::read(&cfg.cursor_path).unwrap(), prior_file);
         assert_eq!(reads.load(Ordering::SeqCst), 2); // frame and audio reads
@@ -7074,7 +7135,7 @@ pub(crate) mod tests {
         let error = post_jsonl(&http, &url, "private-license", b"{}\n".to_vec())
             .await
             .unwrap_err();
-        assert!(matches!(error, EnterpriseSyncError::Ingest(_)));
+        assert!(matches!(error, EnterpriseSyncError::Connection(_)));
         let detail = error.to_string();
         assert!(detail.contains("upload telemetry"));
         assert!(detail.to_lowercase().contains("refused"), "{detail}");
@@ -7649,11 +7710,17 @@ pub(crate) mod tests {
         );
         local.1.store(true, Ordering::SeqCst);
         let recovery = TestLicenseKeyRecovery::unavailable(Arc::new(AtomicUsize::new(0)));
-        assert!(
-            run_reported_sync_burst(&mut cfg, &mut cursor, &local, &http, &recovery)
-                .await
-                .is_err()
-        );
+        assert!(run_reported_sync_burst(
+            &mut cfg,
+            &mut cursor,
+            &local,
+            &http,
+            &recovery,
+            &mut ConnectionBackoff::default()
+        )
+        .await
+        .0
+        .is_err());
         let checkpoint = Cursor::load(&cfg.cursor_path).boundary.starred_sequence;
         server.reset().await;
         wiremock::Mock::given(wiremock::matchers::method("GET"))
