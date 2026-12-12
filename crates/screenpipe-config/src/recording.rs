@@ -18,7 +18,18 @@ fn default_screenshot_frame_rate() -> u32 {
 fn deserialize_screenshot_frame_rate<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<u32, D::Error> {
-    let fps = u32::deserialize(deserializer)?;
+    // Accept any JSON number. Stores written before this setting was a whole
+    // number (or by JS writers that persist an untyped `number`) can hold a
+    // fractional rate such as `0.5`; rejecting it here failed the entire
+    // flattened `SettingsStore` and forced snapshot recovery / defaults.
+    // Round up so the stored preference is never sampled below what was asked.
+    let raw = f64::deserialize(deserializer)?;
+    if !raw.is_finite() || raw <= 0.0 || raw.ceil() > MAX_SCREENSHOT_FRAME_RATE as f64 {
+        return Err(serde::de::Error::custom(format!(
+            "screenshotFrameRate {raw} fps is outside the native range 1..={MAX_SCREENSHOT_FRAME_RATE} fps; select a positive whole frame rate in that range"
+        )));
+    }
+    let fps = raw.ceil() as u32;
     // CMTime's timescale is a positive signed 32-bit integer. These are native
     // representation boundaries, not a product capture-rate ceiling.
     if fps == 0 || fps > MAX_SCREENSHOT_FRAME_RATE {
@@ -1762,7 +1773,8 @@ mod screenshot_frame_rate_tests {
         for fps in [
             serde_json::json!(0),
             serde_json::json!(-1),
-            serde_json::json!(1.5),
+            serde_json::json!(0.0),
+            serde_json::json!(-0.5),
             serde_json::json!(i32::MAX as u32 + 1),
         ] {
             assert!(serde_json::from_value::<RecordingSettings>(
@@ -1770,5 +1782,34 @@ mod screenshot_frame_rate_tests {
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn fractional_legacy_frame_rates_round_up_instead_of_failing_the_store() {
+        for (raw, expected) in [(0.5_f64, 1_u32), (1.5, 2), (2.0, 2)] {
+            let settings: RecordingSettings =
+                serde_json::from_value(serde_json::json!({"screenshotFrameRate": raw})).unwrap();
+            assert_eq!(settings.screenshot_frame_rate, expected);
+        }
+    }
+
+    #[test]
+    fn flattened_store_with_fractional_frame_rate_still_loads() {
+        // Mirrors SettingsStore embedding RecordingSettings via #[serde(flatten)].
+        #[derive(Deserialize)]
+        struct Store {
+            #[serde(flatten)]
+            recording: RecordingSettings,
+            #[serde(rename = "devMode", default)]
+            dev_mode: bool,
+        }
+        let store: Store = serde_json::from_value(serde_json::json!({
+            "fps": 0.5,
+            "screenshotFrameRate": 0.5,
+            "devMode": true,
+        }))
+        .unwrap();
+        assert!(store.dev_mode);
+        assert_eq!(store.recording.screenshot_frame_rate, 1);
     }
 }
