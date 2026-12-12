@@ -23,7 +23,7 @@ use screenpipe_audio::transcription::stt::{
     OpenAICompatibleConfig, DEFAULT_OPENAI_COMPATIBLE_ENDPOINT, DEFAULT_OPENAI_COMPATIBLE_MODEL,
 };
 use screenpipe_engine::{
-    start_meeting_watcher, start_ui_recording,
+    start_meeting_watcher, start_ui_recording_with_optional_db,
     vision_manager::{start_monitor_watcher, stop_monitor_watcher, VisionManager},
     RecordingConfig,
 };
@@ -329,10 +329,11 @@ impl CaptureSession {
                 PermissionEvent::needed(PermissionKind::Accessibility),
             );
             None
-        } else if let Some(server) = server {
-            let ui_config = config.to_ui_recorder_config();
-            let db_clone = server.db.clone();
-            match start_ui_recording(
+        } else {
+            let mut ui_config = config.to_ui_recorder_config();
+            ui_config.raw_ui_event_policy = crate::enterprise_sync::raw_ui_event_policy_source(_app);
+            let db_clone = server.map(|s| s.db.clone());
+            match start_ui_recording_with_optional_db(
                 db_clone,
                 ui_config,
                 capture_trigger_tx,
@@ -354,8 +355,6 @@ impl CaptureSession {
                     None
                 }
             }
-        } else {
-            None
         };
 
         if let Some(server) = server {

@@ -1280,6 +1280,21 @@ mod imp {
             .or_else(crate::commands::get_enterprise_license_key)
     }
 
+    pub(crate) fn raw_ui_event_policy_source(
+        app: &tauri::AppHandle,
+    ) -> screenpipe_engine::RawUiEventPolicySource {
+        let is_managed = crate::app_mode::is_managed(app);
+        screenpipe_engine::RawUiEventPolicySource::new(move || {
+            let sync_ui_events = crate::enterprise_policy::current_sync_streams().ui_events;
+            let key = license_key_from_env_or_config();
+            screenpipe_engine::RawUiEventPolicy::from_credential(
+                sync_ui_events,
+                is_managed,
+                key.as_deref(),
+            )
+        })
+    }
+
     pub(crate) fn recording_stream_endpoint(
         app: &tauri::AppHandle,
     ) -> Option<screenpipe_engine::recording_stream::StreamEndpoint> {
@@ -5465,8 +5480,18 @@ pub(crate) use imp::device_id_tests::check_protected_upload_revocations;
 
 #[cfg(feature = "enterprise-support")]
 pub(crate) use imp::{
-    authorize_startup, recording_stream_endpoint, stop_raw_uploader, verify_recording_authorization,
+    authorize_startup, raw_ui_event_policy_source, recording_stream_endpoint, stop_raw_uploader,
+    verify_recording_authorization,
 };
+
+#[cfg(not(feature = "enterprise-support"))]
+pub(crate) fn raw_ui_event_policy_source(
+    _app: &tauri::AppHandle,
+) -> screenpipe_engine::RawUiEventPolicySource {
+    screenpipe_engine::RawUiEventPolicySource::constant(
+        screenpipe_engine::RawUiEventPolicy::Disabled,
+    )
+}
 
 #[cfg(not(feature = "enterprise-support"))]
 pub fn configure_telemetry_context(_app: &tauri::AppHandle) {}

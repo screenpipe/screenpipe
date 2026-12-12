@@ -232,6 +232,12 @@ async fn redact_files_with_migration(
             }
         }
     }
+    if let Some(spool_diag) = screenpipe_core::raw_capture_ledger::ui_event_spool_diagnostic() {
+        use std::fmt::Write as _;
+        if let Ok(encoded) = serde_json::to_string(&spool_diag) {
+            let _ = writeln!(raw, "=== Raw UI event spool diagnostics ===\n{encoded}");
+        }
+    }
     raw.push_str(&build_bundle(files).await);
     let redacted = tokio::time::timeout(
         REDACTION_TIMEOUT,
@@ -2173,5 +2179,146 @@ mod tests {
         assert!(report.contains("platform=Slack Huddle"));
         assert!(report.contains("recording resumed after restart"));
         assert!(!report.contains("private-person@example.com"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ui_event_spool_write_failure_reports_pending_count_without_event_content() {
+        use screenpipe_a11y::{EventData, UiEvent};
+        use screenpipe_core::raw_capture_ledger;
+        use screenpipe_engine::{
+            run_ui_recorder_session_for_test, RawUiEventPolicy, RawUiEventPolicySource,
+            UiRecorderConfig,
+        };
+        use std::collections::VecDeque;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+
+        #[cfg(feature = "enterprise-support")]
+        let _ledger_lock = crate::enterprise::raw_upload::tests::LEDGER_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        struct Cleanup;
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                raw_capture_ledger::disable();
+                raw_capture_ledger::clear_ui_event_spool_diagnostic();
+            }
+        }
+        let _cleanup = Cleanup;
+
+        let root = tempdir().unwrap();
+        let spool_parent = root.path().join("spool");
+        raw_capture_ledger::configure(
+            spool_parent.clone(),
+            "ws-spool-fail".into(),
+            "sp_device_v1_abcdef0123456789abcdef0123456789".into(),
+        )
+        .unwrap();
+
+        // Replace the configured spool directory with a regular file so the
+        // UI-event spool write fails deterministically on every OS.
+        let scoped_dir = std::fs::read_dir(&spool_parent)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::remove_dir_all(&scoped_dir).unwrap();
+        std::fs::write(&scoped_dir, b"blocked-spool").unwrap();
+
+        let now = chrono::Utc::now();
+        let events = VecDeque::from(vec![
+            UiEvent {
+                id: None,
+                timestamp: now,
+                relative_ms: 10,
+                data: EventData::Text {
+                    content: "top-secret-passphrase-98765".into(),
+                    char_count: Some(27),
+                },
+                app_name: Some("SecretVaultApp".into()),
+                window_title: Some("Private Vault Window".into()),
+                browser_url: Some("https://vault.private.example/login".into()),
+                element: None,
+                frame_id: None,
+            },
+            UiEvent {
+                id: None,
+                timestamp: now + chrono::Duration::milliseconds(20),
+                relative_ms: 30,
+                data: EventData::Clipboard {
+                    operation: 'c',
+                    content: Some("clipboard-recovery-phrase-xyz".into()),
+                },
+                app_name: Some("SecretVaultApp".into()),
+                window_title: Some("Private Vault Window".into()),
+                browser_url: Some("https://vault.private.example/login".into()),
+                element: None,
+                frame_id: None,
+            },
+        ]);
+
+        let queue = Arc::new(Mutex::new(events));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = stop.clone();
+        let queue_clone = queue.clone();
+
+        run_ui_recorder_session_for_test(
+            None,
+            UiRecorderConfig {
+                enabled: true,
+                pii_removal_scope: screenpipe_core::pii_removal::PiiRemovalScope::Disabled,
+                batch_timeout_ms: 15,
+                raw_ui_event_policy: RawUiEventPolicySource::constant(RawUiEventPolicy::Enterprise),
+                ..Default::default()
+            },
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            stop,
+            move |_| {
+                let mut q = queue_clone.lock().unwrap();
+                if let Some(ev) = q.pop_front() {
+                    Some(ev)
+                } else {
+                    stop_clone.store(true, Ordering::SeqCst);
+                    None
+                }
+            },
+        )
+        .await;
+
+        let logs_dir = root.path().join("logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        let report = collect_redacted_from_dirs_at_root(&[logs_dir], root.path().to_path_buf())
+            .await
+            .unwrap();
+
+        assert!(
+            report.contains("=== Raw UI event spool diagnostics ==="),
+            "missing spool diagnostic header:\n{report}"
+        );
+        assert!(
+            report.contains("\"operation\":\"ui_event_spool_write\""),
+            "missing failed write operation:\n{report}"
+        );
+        assert!(
+            report.contains("\"pending_events\":2"),
+            "missing pending event count:\n{report}"
+        );
+        for secret in [
+            "top-secret-passphrase-98765",
+            "clipboard-recovery-phrase-xyz",
+            "SecretVaultApp",
+            "Private Vault Window",
+            "vault.private.example",
+        ] {
+            assert!(
+                !report.contains(secret),
+                "support report leaked event content {secret}:\n{report}"
+            );
+        }
     }
 }

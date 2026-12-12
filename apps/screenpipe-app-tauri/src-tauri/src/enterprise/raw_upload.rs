@@ -373,7 +373,7 @@ fn encrypt(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rsa::{pkcs8::EncodePublicKey, RsaPrivateKey};
     use wiremock::{
@@ -381,8 +381,11 @@ mod tests {
         Mock, MockServer, ResponseTemplate,
     };
 
+    pub(crate) static LEDGER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[tokio::test]
     async fn raw_upload_retries_a_fresh_snapshot_and_flushes_only_on_204() {
+        let _ledger_guard = LEDGER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let server = MockServer::start().await;
         let scope = Scope {
             policy: Url::parse(&format!("{}/api/enterprise/policy", server.uri())).unwrap(),
@@ -553,6 +556,809 @@ mod tests {
             assert!(!plaintext.contains("after-second-snapshot"));
         }
         assert_ne!(ids[0], ids[1]);
+        ledger::disable();
+    }
+
+    fn decrypt_batch_object(
+        private: &RsaPrivateKey,
+        scope: &Scope,
+        source: Uuid,
+        batch_id: Uuid,
+        stored_bytes: &[u8],
+    ) -> String {
+        let body: Value = serde_json::from_slice(stored_bytes).unwrap();
+        let decode = |field: &str| STANDARD.decode(body[field].as_str().unwrap()).unwrap();
+        let wrapped = decode("wrapped_data_key_b64");
+        assert_eq!(wrapped.len(), KMS_WRAPPED_KEY_BYTES);
+        let content_key = private
+            .decrypt_blinded(&mut OsRng, Oaep::new::<Sha256>(), &wrapped)
+            .unwrap();
+        let cipher = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &content_key).unwrap());
+        let nonce = Nonce::try_assume_unique_for_key(&decode("nonce_b64")).unwrap();
+        let aad = format!(
+            r#"{{"batch_id":"{}","content_type":"application/jsonl","source_id":"{}","stable_device_id":"{}","workspace_id":"{}"}}"#,
+            batch_id, source, scope.device, scope.workspace
+        );
+        let mut ciphertext = decode("ciphertext_b64");
+        String::from_utf8(
+            cipher
+                .open_in_place(nonce, Aad::from(aad.as_bytes()), &mut ciphertext)
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+
+    fn assert_sql_rows_match_ui_event_entries(
+        sql_rows: &[screenpipe_db::UiEventRecord],
+        entries: &[Value],
+    ) {
+        assert_eq!(
+            sql_rows.len(),
+            entries.len(),
+            "SQLite row count ({}) != raw screenpipe.ui_event entry count ({})",
+            sql_rows.len(),
+            entries.len()
+        );
+        for (idx, (row, raw)) in sql_rows.iter().zip(entries.iter()).enumerate() {
+            let raw_ts = chrono::DateTime::parse_from_rfc3339(raw["timestamp"].as_str().unwrap())
+                .unwrap()
+                .with_timezone(&chrono::Utc);
+            assert_eq!(raw_ts, row.timestamp, "mismatch at index {idx} timestamp");
+            assert_eq!(
+                raw["session_id"],
+                json!(row.session_id),
+                "mismatch at index {idx} session_id"
+            );
+            assert_eq!(
+                raw["relative_ms"],
+                row.relative_ms,
+                "mismatch at index {idx} relative_ms"
+            );
+            assert_eq!(
+                raw["event_type"],
+                row.event_type.to_string(),
+                "mismatch at index {idx} event_type"
+            );
+            assert_eq!(raw["x"], json!(row.x));
+            assert_eq!(raw["y"], json!(row.y));
+            assert_eq!(raw["delta_x"], json!(row.delta_x));
+            assert_eq!(raw["delta_y"], json!(row.delta_y));
+            assert_eq!(raw["button"], json!(row.button));
+            assert_eq!(raw["click_count"], json!(row.click_count));
+            assert_eq!(raw["key_code"], json!(row.key_code));
+            assert_eq!(raw["modifiers"], json!(row.modifiers));
+            assert_eq!(
+                raw["text_content"],
+                json!(row.text_content),
+                "mismatch at index {idx} text_content"
+            );
+            assert_eq!(raw["text_length"], json!(row.text_length));
+            assert_eq!(raw["app_name"], json!(row.app_name));
+            assert_eq!(raw["app_pid"], json!(row.app_pid));
+            assert_eq!(raw["window_title"], json!(row.window_title));
+            assert_eq!(raw["browser_url"], json!(row.browser_url));
+            let elem = row.element.as_ref();
+            assert_eq!(raw["element_role"], json!(elem.and_then(|e| e.role.as_ref())));
+            assert_eq!(raw["element_name"], json!(elem.and_then(|e| e.name.as_ref())));
+            assert_eq!(
+                raw["element_value"],
+                json!(elem.and_then(|e| e.value.as_ref()))
+            );
+            assert_eq!(
+                raw["element_description"],
+                json!(elem.and_then(|e| e.description.as_ref()))
+            );
+            assert_eq!(
+                raw["element_automation_id"],
+                json!(elem.and_then(|e| e.automation_id.as_ref()))
+            );
+            assert_eq!(
+                raw["element_bounds"],
+                json!(elem.and_then(|e| e.bounds.as_ref()))
+            );
+            assert_eq!(
+                raw["element_ancestors"],
+                json!(elem.and_then(|e| e.ancestors.as_ref()))
+            );
+        }
+    }
+
+    fn parse_ui_events_from_jsonl_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Value> {
+        let mut entries = Vec::new();
+        for line in lines {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let obj: Value = serde_json::from_str(line).unwrap();
+            if obj.get("format").is_some() {
+                continue;
+            }
+            if obj.get("kind").and_then(Value::as_str) == Some("screenpipe.ui_event") {
+                assert_eq!(obj["schema_version"], 1);
+                assert_eq!(obj["media_type"], "application/json");
+                assert_eq!(obj["encoding"], "utf8");
+                let payload: Value =
+                    serde_json::from_str(obj["payload"].as_str().unwrap()).unwrap();
+                entries.push(payload);
+            }
+        }
+        entries
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ui_event_shadow_upload_matches_sqlite_and_stored_ciphertext() {
+        use screenpipe_a11y::{ElementContext, EventData, UiEvent};
+        use screenpipe_engine::{
+            run_ui_recorder_session_for_test, RawUiEventPolicy, RawUiEventPolicySource,
+            UiRecorderConfig,
+        };
+        use std::collections::VecDeque;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+
+        let _ledger_guard = LEDGER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ledger::disable();
+        let server = MockServer::start().await;
+        let scope = Scope {
+            policy: Url::parse(&format!("{}/api/enterprise/policy", server.uri())).unwrap(),
+            workspace: "shadow-workspace".into(),
+            device: "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        scope.configure(&dir.path().join("spool")).unwrap();
+        let source = ledger::source_id().unwrap();
+
+        let db = Arc::new(
+            screenpipe_db::DatabaseManager::new(
+                dir.path().join("db.sqlite").to_str().unwrap(),
+                Default::default(),
+            )
+            .await
+            .unwrap(),
+        );
+
+        let base = chrono::DateTime::parse_from_rfc3339("2026-12-12T04:00:00.000Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let events = VecDeque::from(vec![
+            UiEvent {
+                id: None,
+                timestamp: base,
+                relative_ms: 10,
+                data: EventData::Click {
+                    x: 300,
+                    y: 180,
+                    button: 0,
+                    click_count: 1,
+                    modifiers: 0,
+                },
+                app_name: Some("Explorer".into()),
+                window_title: Some("Shadow Check".into()),
+                browser_url: None,
+                element: None,
+                frame_id: None,
+            },
+            UiEvent {
+                id: None,
+                timestamp: base + chrono::Duration::milliseconds(12),
+                relative_ms: 22,
+                data: EventData::Click {
+                    x: 300,
+                    y: 180,
+                    button: 0,
+                    click_count: 1,
+                    modifiers: 0,
+                },
+                app_name: Some("Explorer".into()),
+                window_title: Some("Shadow Check".into()),
+                browser_url: None,
+                element: Some(ElementContext {
+                    role: "Button".into(),
+                    name: Some("Submit".into()),
+                    value: None,
+                    description: None,
+                    automation_id: Some("btnSubmit".into()),
+                    bounds: None,
+                    ancestors: None,
+                }),
+                frame_id: None,
+            },
+            UiEvent {
+                id: None,
+                timestamp: base + chrono::Duration::milliseconds(40),
+                relative_ms: 50,
+                data: EventData::Key {
+                    key_code: 116,
+                    modifiers: 0,
+                },
+                app_name: Some("Explorer".into()),
+                window_title: Some("Shadow Check".into()),
+                browser_url: None,
+                element: None,
+                frame_id: None,
+            },
+            UiEvent {
+                id: None,
+                timestamp: base + chrono::Duration::milliseconds(70),
+                relative_ms: 80,
+                data: EventData::Text {
+                    content: "shadow-typed-payload".into(),
+                    char_count: Some(20),
+                },
+                app_name: Some("Explorer".into()),
+                window_title: Some("Shadow Check".into()),
+                browser_url: None,
+                element: None,
+                frame_id: None,
+            },
+            UiEvent {
+                id: None,
+                timestamp: base + chrono::Duration::milliseconds(100),
+                relative_ms: 110,
+                data: EventData::Clipboard {
+                    operation: 'v',
+                    content: Some("shadow-clipboard-payload".into()),
+                },
+                app_name: Some("Explorer".into()),
+                window_title: Some("Shadow Check".into()),
+                browser_url: None,
+                element: None,
+                frame_id: None,
+            },
+        ]);
+
+        let queue = Arc::new(Mutex::new(events));
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = stop.clone();
+        let queue_clone = queue.clone();
+
+        run_ui_recorder_session_for_test(
+            Some(db.clone()),
+            UiRecorderConfig {
+                enabled: true,
+                pii_removal_scope: screenpipe_core::pii_removal::PiiRemovalScope::Disabled,
+                capture_keystrokes: true,
+                batch_timeout_ms: 20,
+                raw_ui_event_policy: RawUiEventPolicySource::constant(RawUiEventPolicy::Enterprise),
+                ..Default::default()
+            },
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            stop,
+            move |_| {
+                let mut q = queue_clone.lock().unwrap();
+                if let Some(ev) = q.pop_front() {
+                    Some(ev)
+                } else {
+                    stop_clone.store(true, Ordering::SeqCst);
+                    None
+                }
+            },
+        )
+        .await;
+
+        let mut sql_rows = db
+            .search_ui_events_ordered(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                1000,
+                0,
+                screenpipe_db::Order::Ascending,
+                false,
+            )
+            .await
+            .unwrap();
+        sql_rows.sort_by_key(|r| r.id);
+        assert_eq!(sql_rows.len(), 4, "enriched click must appear once in SQLite");
+
+        // Compare pre-encryption ledger batch directly against SQLite rows.
+        let pending_before = ledger::pending().unwrap();
+        assert_eq!(pending_before.len(), 1);
+        let pre_encrypt_bytes = ledger::read(&pending_before[0]).unwrap();
+        let pre_encrypt_entries =
+            parse_ui_events_from_jsonl_lines(std::str::from_utf8(&pre_encrypt_bytes).unwrap().lines());
+        assert_sql_rows_match_ui_event_entries(&sql_rows, &pre_encrypt_entries);
+
+        // Encrypt + upload through raw_upload::Scope::send_ready to Shadow storage.
+        let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
+        let public_der = private.to_public_key().to_public_key_der().unwrap();
+        let key = VerifiedUploadKey {
+            key_arn: "arn:aws:kms:us-west-2:000000000000:key/shadow-test".into(),
+            public_key_der: public_der.as_bytes().into(),
+        };
+
+        let stored_object: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let stored_for_block = stored_object.clone();
+        let action = |name: &'static str| {
+            move |r: &wiremock::Request| r.body_json::<Value>().is_ok_and(|b| b["action"] == name)
+        };
+        Mock::given(method("POST"))
+            .and(path("/api/enterprise/raw-uploads"))
+            .and(action("start"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "transport": "azure_block",
+                "upload_id": "shadow-upload-1",
+                "destination_id": "shadow-dest",
+                "part_size": 1024 * 1024,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/enterprise/raw-uploads"))
+            .and(query_param("action", "block"))
+            .respond_with(move |r: &wiremock::Request| {
+                stored_for_block.lock().unwrap().extend_from_slice(&r.body);
+                ResponseTemplate::new(204)
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/enterprise/raw-uploads"))
+            .and(action("complete"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let http = Client::new();
+        scope
+            .send_ready(&http, "shadow-license", &key)
+            .await
+            .unwrap();
+        assert!(ledger::pending().unwrap().is_empty());
+
+        let requests = server.received_requests().await.unwrap();
+        let complete_req = requests.iter().find(|r| action("complete")(r)).unwrap();
+        let batch_id = Uuid::parse_str(complete_req.headers["x-batch-id"].to_str().unwrap()).unwrap();
+        let uploaded_size = complete_req.body_json::<Value>().unwrap()["size"]
+            .as_u64()
+            .unwrap() as usize;
+
+        let retrieved_bytes = stored_object.lock().unwrap().clone();
+        assert_eq!(retrieved_bytes.len(), uploaded_size);
+        let stored_sha256 = format!("{:x}", Sha256::digest(&retrieved_bytes));
+        assert_eq!(stored_sha256.len(), 64);
+        assert!(!String::from_utf8_lossy(&retrieved_bytes).contains("shadow-typed-payload"));
+        assert!(!String::from_utf8_lossy(&retrieved_bytes).contains("shadow-clipboard-payload"));
+
+        let decrypted = decrypt_batch_object(&private, &scope, source, batch_id, &retrieved_bytes);
+        let decrypted_entries = parse_ui_events_from_jsonl_lines(decrypted.lines());
+        assert_sql_rows_match_ui_event_entries(&sql_rows, &decrypted_entries);
+
+        db.close().await;
+        ledger::disable();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "exercises real Win32 desktop window, input hooks, clipboard, SQLite, and Shadow upload"]
+    async fn windows_native_ui_events_match_sqlite_and_shadow_upload() {
+        use screenpipe_engine::{
+            start_ui_recording_with_optional_db, RawUiEventPolicy, RawUiEventPolicySource,
+            UiRecorderConfig,
+        };
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn SetProcessDPIAware() -> i32;
+            fn SetCursorPos(x: i32, y: i32) -> i32;
+            fn mouse_event(dwFlags: u32, dx: u32, dy: u32, dwData: u32, dwExtraInfo: usize);
+            fn keybd_event(bVk: u8, bScan: u8, dwFlags: u32, dwExtraInfo: usize);
+        }
+        unsafe {
+            SetProcessDPIAware();
+        }
+        const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+        const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+        const KEYEVENTF_KEYUP: u32 = 0x0002;
+        const VK_LCONTROL: u8 = 0xA2;
+        const VK_F5: u8 = 0x74;
+
+        fn tap_key(vk: u8) {
+            unsafe {
+                keybd_event(vk, 0, 0, 0);
+                std::thread::sleep(Duration::from_millis(15));
+                keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+
+        fn click_at(x: i32, y: i32) {
+            unsafe {
+                SetCursorPos(x, y);
+                std::thread::sleep(Duration::from_millis(40));
+                mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                std::thread::sleep(Duration::from_millis(25));
+                mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+            }
+        }
+
+        let _ledger_guard = LEDGER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ledger::disable();
+
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("window-ready.txt");
+        let close_file = dir.path().join("window-close.txt");
+
+        // Set known clipboard text before starting recording + Ctrl+V paste action.
+        let clip_status = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-Sta",
+                "-Command",
+                "Set-Clipboard -Value 'shadow-win-clipboard-1464'",
+            ])
+            .status()
+            .unwrap();
+        assert!(clip_status.success());
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        let server = MockServer::start().await;
+        let scope = Scope {
+            policy: Url::parse(&format!("{}/api/enterprise/policy", server.uri())).unwrap(),
+            workspace: "shadow-win-workspace".into(),
+            device: "sp_device_v1_99887766554433221100ffeeddccbbaa".into(),
+        };
+        scope.configure(&dir.path().join("spool")).unwrap();
+        let source = ledger::source_id().unwrap();
+
+        let db = Arc::new(
+            screenpipe_db::DatabaseManager::new(
+                dir.path().join("db.sqlite").to_str().unwrap(),
+                Default::default(),
+            )
+            .await
+            .unwrap(),
+        );
+
+        let ui_handle = start_ui_recording_with_optional_db(
+            Some(db.clone()),
+            UiRecorderConfig {
+                enabled: true,
+                pii_removal_scope: screenpipe_core::pii_removal::PiiRemovalScope::Disabled,
+                capture_keystrokes: true,
+                capture_text: true,
+                capture_clipboard: true,
+                capture_clipboard_content: true,
+                capture_clicks: true,
+                capture_context: true,
+                batch_size: 50,
+                batch_timeout_ms: 200,
+                raw_ui_event_policy: RawUiEventPolicySource::constant(RawUiEventPolicy::Enterprise),
+                ..Default::default()
+            },
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            false,
+        )
+        .await
+        .expect("start Windows native UI recorder");
+
+        // Give Windows LL hooks and app observer a moment to settle before spawning the window.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let ps_script = format!(
+            r#"
+Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class Dpi {{ [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }}'
+[void][Dpi]::SetProcessDPIAware()
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'SCR1464 Shadow Verification'
+$form.StartPosition = 'Manual'
+$form.Location = New-Object System.Drawing.Point(120, 120)
+$form.Size = New-Object System.Drawing.Size(520, 340)
+$form.TopMost = $true
+
+$btn = New-Object System.Windows.Forms.Button
+$btn.Name = 'VerifyUploadButton'
+$btn.Text = 'VerifyUploadButton'
+$btn.Location = New-Object System.Drawing.Point(40, 40)
+$btn.Size = New-Object System.Drawing.Size(220, 70)
+$form.Controls.Add($btn)
+
+$box = New-Object System.Windows.Forms.TextBox
+$box.Name = 'VerifyInputBox'
+$box.Multiline = $true
+$box.Location = New-Object System.Drawing.Point(40, 140)
+$box.Size = New-Object System.Drawing.Size(400, 120)
+$form.Controls.Add($box)
+
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 100
+$timer.Add_Tick({{
+    if (Test-Path '{close}') {{
+        $timer.Stop()
+        $form.Close()
+    }}
+}})
+$form.Add_Shown({{
+    $form.Activate()
+    $box.Focus()
+    $btnScreen = $btn.PointToScreen((New-Object System.Drawing.Point(110, 35)))
+    $boxScreen = $box.PointToScreen((New-Object System.Drawing.Point(100, 40)))
+    "$($btnScreen.X),$($btnScreen.Y);$($boxScreen.X),$($boxScreen.Y)" | Set-Content -Encoding ASCII '{ready}'
+    $timer.Start()
+}})
+[void]$form.ShowDialog()
+"#,
+            ready = ready_file.to_string_lossy().replace('\'', "''"),
+            close = close_file.to_string_lossy().replace('\'', "''")
+        );
+        let script_path = dir.path().join("fixture-window.ps1");
+        std::fs::write(&script_path, ps_script).unwrap();
+        let mut child = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Sta",
+                "-File",
+                script_path.to_str().unwrap(),
+            ])
+            .spawn()
+            .expect("spawn WinForms target window");
+
+        let wait_deadline = Instant::now() + Duration::from_secs(15);
+        while !ready_file.exists() {
+            assert!(
+                Instant::now() < wait_deadline,
+                "WinForms target window did not become ready"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let coords = std::fs::read_to_string(&ready_file).unwrap();
+        let (btn_xy, box_xy) = coords.trim().split_once(';').unwrap();
+        let (btn_x, btn_y) = btn_xy.split_once(',').unwrap();
+        let (box_x, box_y) = box_xy.split_once(',').unwrap();
+        let (btn_x, btn_y): (i32, i32) = (btn_x.parse().unwrap(), btn_y.parse().unwrap());
+        let (box_x, box_y): (i32, i32) = (box_x.parse().unwrap(), box_y.parse().unwrap());
+
+        // 1. Click VerifyUploadButton (triggers click + UIA click-context enrichment).
+        click_at(btn_x, btn_y);
+        tokio::time::sleep(Duration::from_millis(350)).await;
+
+        // 2. Click VerifyInputBox, tap F5 (key event), type "scr1464" (text event).
+        click_at(box_x, box_y);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        tap_key(VK_F5);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for vk in [b'S', b'C', b'R', b'1', b'4', b'6', b'4'] {
+            tap_key(vk);
+        }
+        // Allow 300ms text aggregation debounce to flush.
+        tokio::time::sleep(Duration::from_millis(550)).await;
+
+        // 3. Ctrl+V paste into VerifyInputBox (triggers clipboard event).
+        unsafe {
+            keybd_event(VK_LCONTROL, 0, 0, 0);
+            std::thread::sleep(Duration::from_millis(20));
+            keybd_event(b'V', 0, 0, 0);
+            std::thread::sleep(Duration::from_millis(20));
+            keybd_event(b'V', 0, KEYEVENTF_KEYUP, 0);
+            std::thread::sleep(Duration::from_millis(20));
+            keybd_event(VK_LCONTROL, 0, KEYEVENTF_KEYUP, 0);
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+
+        // Stop UI recorder cleanly so final pending events flush to both SQLite and ledger.
+        ui_handle.stop();
+        ui_handle.join().await;
+
+        std::fs::write(&close_file, "close").unwrap();
+        let _ = child.wait();
+
+        let mut sql_rows = db
+            .search_ui_events_ordered(
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                1000,
+                0,
+                screenpipe_db::Order::Ascending,
+                false,
+            )
+            .await
+            .unwrap();
+        sql_rows.sort_by_key(|r| r.id);
+        let event_types: Vec<String> = sql_rows
+            .iter()
+            .map(|r| r.event_type.to_string())
+            .collect();
+        println!("WINDOWS_NATIVE_SQLITE_EVENT_TYPES={event_types:?}");
+
+        assert!(
+            sql_rows.iter().any(|r| {
+                r.event_type == screenpipe_db::UiEventType::Click
+                    && r.window_title
+                        .as_deref()
+                        .unwrap_or_default()
+                        .contains("SCR1464 Shadow Verification")
+            }),
+            "missing native click on SCR1464 window: {event_types:?}"
+        );
+        let btn_clicks = sql_rows
+            .iter()
+            .filter(|r| {
+                r.event_type == screenpipe_db::UiEventType::Click
+                    && r.x.is_some_and(|x| (x - btn_x).abs() <= 2)
+                    && r.y.is_some_and(|y| (y - btn_y).abs() <= 2)
+            })
+            .count();
+        assert_eq!(btn_clicks, 1, "enriched button click must appear once");
+        assert!(
+            sql_rows.iter().any(|r| {
+                r.event_type == screenpipe_db::UiEventType::Key
+                    && r.key_code == Some(VK_F5 as u16)
+            }),
+            "missing native F5 key event"
+        );
+        assert!(
+            sql_rows.iter().any(|r| {
+                r.event_type == screenpipe_db::UiEventType::Text
+                    && r.text_content
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_lowercase()
+                        .contains("scr1464")
+            }),
+            "missing native typed text 'scr1464'"
+        );
+        assert!(
+            sql_rows.iter().any(|r| {
+                r.event_type == screenpipe_db::UiEventType::Clipboard
+                    && r.text_content.as_deref() == Some("shadow-win-clipboard-1464")
+            }),
+            "missing native clipboard event 'shadow-win-clipboard-1464'"
+        );
+
+        // Read exact pre-encryption batch from local spool in package sequence order and match SQLite 1-for-1.
+        let mut pending_items = ledger::pending().unwrap();
+        assert!(
+            !pending_items.is_empty(),
+            "raw capture ledger must have pending UI-event packages"
+        );
+        pending_items.sort_by_key(|item| {
+            let text = String::from_utf8(ledger::read(item).unwrap()).unwrap();
+            let header: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+            header["context"]["sequence"].as_u64().unwrap_or(u64::MAX)
+        });
+        let mut pre_encrypt_entries = Vec::new();
+        for item in &pending_items {
+            let bytes = ledger::read(item).unwrap();
+            pre_encrypt_entries
+                .extend(parse_ui_events_from_jsonl_lines(std::str::from_utf8(&bytes).unwrap().lines()));
+        }
+        assert_sql_rows_match_ui_event_entries(&sql_rows, &pre_encrypt_entries);
+        println!(
+            "WINDOWS_PRE_ENCRYPT_SQLITE_MATCH=ok rows={}",
+            sql_rows.len()
+        );
+
+        // Encrypt & upload to Shadow storage endpoint, verify stored ciphertext bytes + SHA-256 + decrypted batch.
+        let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
+        let public_der = private.to_public_key().to_public_key_der().unwrap();
+        let key = VerifiedUploadKey {
+            key_arn: "arn:aws:kms:us-west-2:000000000000:key/shadow-win".into(),
+            public_key_der: public_der.as_bytes().into(),
+        };
+        let stored_object: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let stored_for_put = stored_object.clone();
+        let action = |name: &'static str| {
+            move |r: &wiremock::Request| r.body_json::<Value>().is_ok_and(|b| b["action"] == name)
+        };
+        let put_url = format!("{}/shadow-bucket/object.enc", server.uri());
+        Mock::given(method("POST"))
+            .and(path("/api/enterprise/raw-uploads"))
+            .and(action("start"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "transport": "azure_block",
+                "upload_id": "win-shadow-upload",
+                "destination_id": "win-shadow-dest",
+                "part_size": 4 * 1024 * 1024,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let _ = put_url;
+        Mock::given(method("POST"))
+            .and(path("/api/enterprise/raw-uploads"))
+            .and(query_param("action", "block"))
+            .respond_with(move |r: &wiremock::Request| {
+                stored_for_put.lock().unwrap().extend_from_slice(&r.body);
+                ResponseTemplate::new(204)
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/enterprise/raw-uploads"))
+            .and(action("complete"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let http = Client::new();
+        scope
+            .send_ready(&http, "shadow-win-license", &key)
+            .await
+            .unwrap();
+        assert!(ledger::pending().unwrap().is_empty());
+
+        let requests = server.received_requests().await.unwrap();
+        let complete_req = requests.iter().find(|r| action("complete")(r)).unwrap();
+        let batch_id =
+            Uuid::parse_str(complete_req.headers["x-batch-id"].to_str().unwrap()).unwrap();
+        let expected_size = complete_req.body_json::<Value>().unwrap()["size"]
+            .as_u64()
+            .unwrap() as usize;
+
+        let retrieved_bytes = stored_object.lock().unwrap().clone();
+        assert_eq!(retrieved_bytes.len(), expected_size);
+        let ciphertext_sha256 = format!("{:x}", Sha256::digest(&retrieved_bytes));
+        assert!(!String::from_utf8_lossy(&retrieved_bytes).contains("scr1464"));
+        assert!(!String::from_utf8_lossy(&retrieved_bytes).contains("shadow-win-clipboard-1464"));
+
+        let decrypted = decrypt_batch_object(&private, &scope, source, batch_id, &retrieved_bytes);
+        let mut decrypted_packages: Vec<(u64, Vec<Value>)> = Vec::new();
+        let mut current_seq = 0_u64;
+        let mut current_entries: Vec<Value> = Vec::new();
+        for line in decrypted.lines() {
+            let v: Value = serde_json::from_str(line).unwrap();
+            if v.get("format").and_then(Value::as_str) == Some("screenpipe.raw-capture-batch") {
+                continue;
+            }
+            if v.get("format").and_then(Value::as_str) == Some("screenpipe.raw-capture-ledger") {
+                if !current_entries.is_empty() {
+                    decrypted_packages.push((current_seq, std::mem::take(&mut current_entries)));
+                }
+                current_seq = v["context"]["sequence"].as_u64().unwrap_or(0);
+                continue;
+            }
+            if v.get("kind").and_then(Value::as_str) == Some("screenpipe.ui_event") {
+                let payload: Value =
+                    serde_json::from_str(v["payload"].as_str().unwrap()).unwrap();
+                current_entries.push(payload);
+            }
+        }
+        if !current_entries.is_empty() {
+            decrypted_packages.push((current_seq, current_entries));
+        }
+        decrypted_packages.sort_by_key(|(seq, _)| *seq);
+        let decrypted_entries: Vec<Value> = decrypted_packages
+            .into_iter()
+            .flat_map(|(_, entries)| entries)
+            .collect();
+        assert_sql_rows_match_ui_event_entries(&sql_rows, &decrypted_entries);
+        println!(
+            "WINDOWS_SHADOW_CIPHERTEXT_VERIFIED=ok batch_id={batch_id} sha256={ciphertext_sha256} rows={}",
+            sql_rows.len()
+        );
+
+        db.close().await;
         ledger::disable();
     }
 }
