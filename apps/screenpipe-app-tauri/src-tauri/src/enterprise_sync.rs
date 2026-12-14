@@ -704,6 +704,16 @@ mod imp {
                 .initialized_upload_source_id()
                 .map(str::to_string)
         }
+        async fn legacy_sync_disabled(&self) -> bool {
+            crate::enterprise_policy::raw_only_capture_enabled()
+                && self
+                    .app
+                    .state::<crate::recording::RecordingState>()
+                    .server
+                    .lock()
+                    .await
+                    .is_none()
+        }
         async fn device_identity_migration(
             &self,
             legacy_id: &str,
@@ -1485,6 +1495,8 @@ mod imp {
         require_account_login: bool,
         #[serde(rename = "recordingAllowed", default = "default_recording_allowed")]
         recording_allowed: bool,
+        #[serde(rename = "rawOnly", default)]
+        raw_only: bool,
         #[serde(rename = "syncStreams", default)]
         sync_streams: NativeSyncStreams,
     }
@@ -1501,6 +1513,7 @@ mod imp {
         auto_connect_ai_tools: bool,
         require_account_login: bool,
         recording_allowed: bool,
+        raw_only: bool,
         sync_streams: NativeSyncStreams,
     }
 
@@ -1536,6 +1549,7 @@ mod imp {
                 enforce_auto_start,
                 require_account_login: self.require_account_login,
                 recording_allowed: self.recording_allowed,
+                raw_only: self.raw_only,
                 sync_streams: self.sync_streams,
             }
         }
@@ -2148,6 +2162,7 @@ mod imp {
     > = std::sync::Mutex::new(None);
 
     pub(crate) fn stop_raw_uploader() {
+        crate::enterprise_policy::set_raw_only_mode(false);
         let mut current = RAW_UPLOADER.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, task)) = current.take() {
             task.abort();
@@ -2220,6 +2235,9 @@ mod imp {
                         scope,
                         &crate::config::app_data_dir().join("raw-capture-ledger"),
                         license_key_from_env_or_config,
+                    );
+                    crate::enterprise_policy::set_raw_only_mode(
+                        policy.raw_only && screenpipe_core::raw_capture_ledger::is_enabled(),
                     );
                 } else {
                     stop_raw_uploader();
@@ -2476,7 +2494,10 @@ mod imp {
             let startup_delay =
                 native_policy_startup_delay(crate::enterprise_persistence::installed());
             if !startup_delay.is_zero() {
-                tokio::time::sleep(startup_delay).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(startup_delay) => {},
+                    _ = crate::enterprise_policy::wait_for_policy_outdated() => {},
+                }
             }
             loop {
                 if !crate::app_mode::is_managed(&app) {
@@ -2490,7 +2511,15 @@ mod imp {
                 // startup/restart may replace either after this task starts.
                 let api = local_api_context_from_app(&app);
                 let logs = crate::log_files::get_screenpipe_data_dir(&app).ok();
-                let measurement = measure_recording(&http, &api, logs.as_deref()).await;
+                let server_absent_raw_only = crate::enterprise_policy::raw_only_capture_enabled()
+                    && app
+                        .try_state::<crate::recording::RecordingState>()
+                        .is_some_and(|state| state.server.try_lock().is_ok_and(|g| g.is_none()));
+                let measurement = if server_absent_raw_only {
+                    RecordingMeasurement::default()
+                } else {
+                    measure_recording(&http, &api, logs.as_deref()).await
+                };
                 // Reuse the actual connection pool used by hosted sync and
                 // support. The watcher can run before upload is configured.
                 let sync_client = sync_http.borrow().clone();
@@ -2527,8 +2556,10 @@ mod imp {
                         // Hidden installs may never create the migration UI.
                         // This returns after scheduling native maintenance so
                         // policy revocation continues to be polled while it runs.
-                        crate::storage_migration::maybe_start_hidden_ui_migration(app.clone())
-                            .await;
+                        if !crate::enterprise_policy::raw_only_capture_enabled() {
+                            crate::storage_migration::maybe_start_hidden_ui_migration(app.clone())
+                                .await;
+                        }
                     }
                     NativeAuthorizationResult::RecordingDisabled => {
                         info!("enterprise: recording paused for this device by workspace admin");
@@ -2587,6 +2618,7 @@ mod imp {
 
                 tokio::select! {
                     _ = tokio::time::sleep(next_poll) => {},
+                    _ = crate::enterprise_policy::wait_for_policy_outdated() => {},
                     _ = crate::search_only::lifecycle_changed() => {},
                     _ = crate::enterprise::recording_events::changed() => {},
                 }
@@ -4545,6 +4577,7 @@ mod imp {
                 ]),
                 require_account_login: true,
                 recording_allowed: false,
+                raw_only: false,
                 sync_streams: NativeSyncStreams {
                     frames: true,
                     parsed: true,
@@ -5152,6 +5185,9 @@ mod imp {
 
         #[tokio::test]
         async fn raw_capture_uploader_starts_without_watcher_and_revocation_stops_it() {
+            let _ledger_guard = crate::enterprise::raw_upload::tests::LEDGER_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let root = tempfile::tempdir().unwrap();
             let scope = super::RawScope::new(
                 "https://example.test/api/enterprise/policy",
@@ -5212,6 +5248,106 @@ mod imp {
             assert!(raw_capture_scope(false, &policy, policy_url, device_id).is_none());
             policy.locked_settings.remove("cloudProcessing");
             assert!(raw_capture_scope(true, &policy, policy_url, device_id).is_none());
+        }
+
+        #[tokio::test]
+        async fn raw_only_cutover_policy_and_legacy_ingest_outdated_signal_wake_once_until_switched(
+        ) {
+            use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+            let _ledger_guard = crate::enterprise::raw_upload::tests::LEDGER_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            super::stop_raw_uploader();
+
+            let default_policy = serde_json::from_value::<NativePolicyResponse>(serde_json::json!({
+                "licenseId": "10000000-0000-4000-8000-000000000001",
+                "lockedSettings": { "cloudProcessing": true },
+            }))
+            .unwrap()
+            .into_native_policy();
+            assert!(!default_policy.raw_only);
+
+            let live_policy = serde_json::from_value::<NativePolicyResponse>(serde_json::json!({
+                "licenseId": "10000000-0000-4000-8000-000000000001",
+                "lockedSettings": { "cloudProcessing": true },
+                "rawOnly": true,
+            }))
+            .unwrap()
+            .into_native_policy();
+            assert!(live_policy.raw_only);
+
+            // Before the ledger is enabled, raw_only_capture_enabled stays false even if the flag is set.
+            crate::enterprise_policy::set_raw_only_mode(true);
+            assert!(!crate::enterprise_policy::raw_only_capture_enabled());
+            crate::enterprise_policy::set_raw_only_mode(false);
+
+            // Legacy inline ingest returning policy_outdated wakes the watcher while still on legacy capture.
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "ok": true,
+                    "received_bytes": 32,
+                    "stored_bytes": 32,
+                    "dropped": {},
+                    "key": "enterprise-telemetry/lic/dev/batch.jsonl",
+                    "policy_outdated": true
+                })))
+                .expect(2)
+                .mount(&server)
+                .await;
+
+            let ingest_url = format!("{}/api/enterprise/ingest", server.uri());
+            let client = reqwest::Client::new();
+            let waiter = crate::enterprise_policy::wait_for_policy_outdated();
+            tokio::pin!(waiter);
+            crate::enterprise::sync::post_jsonl(
+                &client,
+                &ingest_url,
+                "ent-key",
+                b"{\"kind\":\"frame\",\"device_id\":\"00000000-0000-4000-8000-000000000001\"}\n"
+                    .to_vec(),
+            )
+            .await
+            .unwrap();
+            tokio::time::timeout(std::time::Duration::from_millis(200), &mut waiter)
+                .await
+                .expect("legacy ingest policy_outdated should wake policy refresh immediately");
+
+            // Once raw_only_capture_enabled is active, draining pre-cutoff legacy backlog does not re-notify.
+            let spool_dir = tempfile::tempdir().unwrap();
+            screenpipe_core::raw_capture_ledger::configure(
+                spool_dir.path().to_path_buf(),
+                "10000000-0000-4000-8000-000000000001".into(),
+                "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
+            )
+            .unwrap();
+            crate::enterprise_policy::set_raw_only_mode(true);
+            assert!(crate::enterprise_policy::raw_only_capture_enabled());
+            assert!(crate::capture_session::CaptureSession::wants_raw_only());
+
+            let quiet_waiter = crate::enterprise_policy::wait_for_policy_outdated();
+            tokio::pin!(quiet_waiter);
+            crate::enterprise::sync::post_jsonl(
+                &client,
+                &ingest_url,
+                "ent-key",
+                b"{\"kind\":\"frame\",\"device_id\":\"00000000-0000-4000-8000-000000000001\"}\n"
+                    .to_vec(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(50), &mut quiet_waiter)
+                    .await
+                    .is_err(),
+                "draining pre-cutoff legacy backlog after switching must not re-wake policy refresh"
+            );
+
+            // Revocation or stopping raw uploader clears raw-only mode.
+            super::stop_raw_uploader();
+            assert!(!crate::enterprise_policy::raw_only_capture_enabled());
+            assert!(!crate::capture_session::CaptureSession::wants_raw_only());
         }
 
         #[test]

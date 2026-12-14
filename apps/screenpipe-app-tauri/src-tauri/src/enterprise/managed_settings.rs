@@ -463,7 +463,11 @@ pub(crate) async fn apply(app: &tauri::AppHandle) -> Result<(), String> {
     }
     let _lifecycle = state.server_lifecycle.lock().await;
     let result = async {
-        if state.capture_intended() || state.server.lock().await.is_some() {
+        if crate::capture_session::CaptureSession::wants_raw_only() {
+            if state.capture_intended() || state.capture.lock().await.is_some() {
+                crate::recording::restart_raw_only_capture_for_settings(&state, app).await?;
+            }
+        } else if state.capture_intended() || state.server.lock().await.is_some() {
             crate::recording::stop_screenpipe_inner_with_reason(&state, "managed_settings_restart")
                 .await?;
             crate::recording::spawn_screenpipe_inner(&state, app.clone()).await?;

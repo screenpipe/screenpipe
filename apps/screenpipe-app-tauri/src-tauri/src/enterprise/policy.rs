@@ -633,8 +633,9 @@ pub fn set_enterprise_policy(hidden_sections: Vec<String>, enforce_auto_start: b
 /// only for a transition, so concurrent grants cannot each resume capture.
 pub(crate) fn update_recording_authorized(authorized: bool) -> bool {
     let previous = RECORDING_AUTHORIZED.swap(authorized, Ordering::SeqCst);
-    #[cfg(feature = "enterprise-support")]
     if !authorized {
+        set_raw_only_mode(false);
+        #[cfg(feature = "enterprise-support")]
         crate::enterprise_sync::stop_raw_uploader();
     }
     if previous != authorized {
@@ -649,6 +650,58 @@ pub(crate) fn update_recording_authorized(authorized: bool) -> bool {
 /// Current process-local Enterprise recording grant.
 pub fn recording_authorized() -> bool {
     RECORDING_AUTHORIZED.load(Ordering::SeqCst)
+}
+
+static RAW_ONLY_MODE: AtomicBool = AtomicBool::new(false);
+static POLICY_OUTDATED_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+pub(crate) fn set_raw_only_mode(enabled: bool) {
+    RAW_ONLY_MODE.store(enabled, Ordering::SeqCst);
+}
+
+pub(crate) fn raw_only_capture_enabled() -> bool {
+    RAW_ONLY_MODE.load(Ordering::SeqCst) && screenpipe_core::raw_capture_ledger::is_enabled()
+}
+
+pub(crate) async fn wait_for_policy_outdated() {
+    POLICY_OUTDATED_NOTIFY.notified().await;
+}
+
+pub(crate) fn notify_policy_outdated() {
+    if !raw_only_capture_enabled() {
+        POLICY_OUTDATED_NOTIFY.notify_one();
+    }
+}
+
+pub(crate) fn observe_policy_outdated_headers(headers: &reqwest::header::HeaderMap) -> bool {
+    let outdated = headers
+        .get("x-screenpipe-policy-outdated")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            let trimmed = value.trim();
+            !trimmed.is_empty() && !matches!(trimmed, "0" | "false")
+        });
+    if outdated {
+        notify_policy_outdated();
+    }
+    outdated
+}
+
+pub(crate) fn observe_policy_outdated_response(
+    headers: &reqwest::header::HeaderMap,
+    body: &[u8],
+) -> bool {
+    if observe_policy_outdated_headers(headers) {
+        return true;
+    }
+    let outdated = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get("policy_outdated").and_then(serde_json::Value::as_bool))
+        == Some(true);
+    if outdated {
+        notify_policy_outdated();
+    }
+    outdated
 }
 
 /// Current startup enrollment policy. The first read restores the last

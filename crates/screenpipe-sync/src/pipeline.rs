@@ -127,6 +127,7 @@ impl TicketedConfig {
 #[derive(Debug, Clone)]
 pub struct TicketedOutcome {
     pub put: PutOutcome,
+    pub completion_headers: reqwest::header::HeaderMap,
 }
 
 #[derive(Debug, Deserialize)]
@@ -196,8 +197,11 @@ impl TicketedPipeline {
             })
             .await?;
 
-        self.complete(complete_body).await?;
-        Ok(TicketedOutcome { put })
+        let completion_headers = self.complete(complete_body).await?;
+        Ok(TicketedOutcome {
+            put,
+            completion_headers,
+        })
     }
 
     async fn request_ticket(
@@ -216,7 +220,10 @@ impl TicketedPipeline {
         classify_control_plane(resp, "upload ticket").await
     }
 
-    async fn complete(&self, body: &serde_json::Value) -> Result<(), SyncError> {
+    async fn complete(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<reqwest::header::HeaderMap, SyncError> {
         let resp = self
             .config
             .http
@@ -229,7 +236,9 @@ impl TicketedPipeline {
         // `complete` is fire-and-confirm — many real ingest endpoints
         // return an empty 200/204 with no body. Status-only classification,
         // no JSON decode. (The ticket call is the one that needs to parse.)
-        classify_status_only(resp, "upload complete").await
+        let headers = resp.headers().clone();
+        classify_status_only(resp, "upload complete").await?;
+        Ok(headers)
     }
 
     fn assert_put_ticket(&self, ticket: &UploadTicketResponse) -> Result<(), SyncError> {
@@ -376,7 +385,11 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/complete"))
             .and(header("x-license-key", "sek_test"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("x-screenpipe-policy-outdated", "1")
+                    .set_body_json(json!({"ok": true})),
+            )
             .expect(1)
             .mount(&control)
             .await;
@@ -400,6 +413,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(outcome.put.bytes_uploaded, 8);
+        assert_eq!(
+            outcome
+                .completion_headers
+                .get("x-screenpipe-policy-outdated")
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
     }
 
     #[tokio::test]

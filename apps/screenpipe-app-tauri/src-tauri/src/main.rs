@@ -2180,16 +2180,20 @@ async fn main() {
 
                             crate::recording::notify_audio_engine_fallback(&store_clone);
 
-                            let resumed_migration = match crate::storage_migration::resume_before_startup(
-                                &app_for_server,
-                                &app_for_server.state::<recording::RecordingState>(),
-                            ).await {
-                                Ok(resumed) => resumed,
-                                Err(error) => {
-                                    crate::health::set_boot_error(&error);
-                                    crate::health::set_recording_status(crate::health::RecordingStatus::Error);
-                                    is_starting_clone.store(false, std::sync::atomic::Ordering::SeqCst);
-                                    return;
+                            let resumed_migration = if capture_session::CaptureSession::wants_raw_only() {
+                                None
+                            } else {
+                                match crate::storage_migration::resume_before_startup(
+                                    &app_for_server,
+                                    &app_for_server.state::<recording::RecordingState>(),
+                                ).await {
+                                    Ok(resumed) => resumed,
+                                    Err(error) => {
+                                        crate::health::set_boot_error(&error);
+                                        crate::health::set_recording_status(crate::health::RecordingStatus::Error);
+                                        is_starting_clone.store(false, std::sync::atomic::Ordering::SeqCst);
+                                        return;
+                                    }
                                 }
                             };
 
@@ -2202,6 +2206,17 @@ async fn main() {
                                 &wants_recording,
                             )
                             .await;
+                            if capture_session::CaptureSession::wants_raw_only() {
+                                info!("Raw-only capture active at startup; skipping SQLite server");
+                                crate::health::set_boot_phase("ready", None);
+                                is_starting_clone
+                                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                                drop(lifecycle_guard);
+                                if let Some(shutdown) = raw_shutdown {
+                                    let _ = shutdown.await;
+                                }
+                                return;
+                            }
                             let (runtime_lifetime, runtime_finished) = tokio::sync::oneshot::channel();
                             let server = match server_core::ServerCore::start(
                                 &config,

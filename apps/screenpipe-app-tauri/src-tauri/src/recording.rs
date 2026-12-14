@@ -923,6 +923,15 @@ async fn start_capture_inner(
     }
     let _reset = ResetGuard(&state.is_starting_capture);
 
+    if state.server.lock().await.is_none() && CaptureSession::wants_raw_only() {
+        let config = build_config(&app)?;
+        let session = CaptureSession::start_without_database(&app, &config).await?;
+        install_capture_session(&mut capture_guard, session);
+        crate::health::set_boot_phase("ready", None);
+        info!("Raw-only capture session started without database");
+        return Ok(());
+    }
+
     // `state.server.is_some()` only means ServerCore was constructed once; it
     // does NOT mean the HTTP serve task is still alive. Long-running sessions
     // can lose the HTTP server across sleep/wake while ServerCore stays in
@@ -1224,9 +1233,26 @@ pub(crate) async fn resume_enterprise_recording(app: &tauri::AppHandle) {
                                     // Drop each slot guard before acquiring the other;
                                     // capture teardown can itself need the server slot.
                                     let server_running = state.server.lock().await.is_some();
-                                    let capture_running = state.capture.lock().await.is_some();
-                                    if server_running && capture_running {
-                                        return Ok(());
+                                    let raw_only_running = state
+                                        .capture
+                                        .lock()
+                                        .await
+                                        .as_ref()
+                                        .map(CaptureSession::runs_without_database);
+                                    let wants_raw_only = CaptureSession::wants_raw_only();
+                                    if wants_raw_only {
+                                        if raw_only_running == Some(true) {
+                                            return Ok(());
+                                        }
+                                        if raw_only_running == Some(false) {
+                                            return reconcile_enterprise_capture(&state, &app)
+                                                .await;
+                                        }
+                                    } else if server_running {
+                                        if raw_only_running == Some(false) {
+                                            return Ok(());
+                                        }
+                                        return reconcile_enterprise_capture(&state, &app).await;
                                     }
                                     let now = std::time::SystemTime::now()
                                         .duration_since(std::time::UNIX_EPOCH)
@@ -1314,12 +1340,16 @@ pub(crate) async fn spawn_screenpipe_inner(
     state: &RecordingState,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let resumed = crate::storage_migration::resume_before_startup(&app, state).await?;
+    let resumed = if CaptureSession::wants_raw_only() {
+        None
+    } else {
+        crate::storage_migration::resume_before_startup(&app, state).await?
+    };
     let result = spawn_screenpipe_after_migration(state, app.clone()).await;
     if let Some(resumed) = resumed {
         crate::storage_migration::finish_startup(&app, resumed, result).await
     } else {
-        if result.is_ok() {
+        if result.is_ok() && !CaptureSession::wants_raw_only() {
             crate::storage_migration::finish_recording_recovery(&app).await?;
         }
         result
@@ -1552,92 +1582,94 @@ async fn spawn_screenpipe_after_migration(
         }
     }
 
-    // A healthy server without our in-process handle belongs to another
-    // Screenpipe instance. Preserve it and ask the user to quit that instance.
-    // Only an owner that fails the Screenpipe health probe may be reclaimed.
-    let settings_key = if store.recording.api_key.is_empty() {
-        None
-    } else {
-        Some(store.recording.api_key.as_str())
-    };
-    let external_owner = state.server.lock().await.is_none();
-    if external_owner && probe_server_health(&health_url, settings_key).await {
-        state.is_starting.store(false, Ordering::SeqCst);
-        state.is_starting_capture.store(false, Ordering::SeqCst);
-        crate::port_conflict::show_healthy_screenpipe(&app, port);
-        return Err(format!(
-            "another healthy screenpipe is already using local port {port}"
-        ));
-    }
-
-    // --- Full start: server + capture ---
-    // A retry of derived database startup must not interrupt the native
-    // session that is already recording without it.
-    {
-        let mut slot = state.capture.lock().await;
-        if slot.as_ref().is_some_and(|session| !session.runs_without_database()) {
-            if let Some(session) = slot.take() {
-                session.stop_with_reason("session_replaced").await;
-            }
+    if !CaptureSession::wants_raw_only() {
+        // A healthy server without our in-process handle belongs to another
+        // Screenpipe instance. Preserve it and ask the user to quit that instance.
+        // Only an owner that fails the Screenpipe health probe may be reclaimed.
+        let settings_key = if store.recording.api_key.is_empty() {
+            None
+        } else {
+            Some(store.recording.api_key.as_str())
+        };
+        let external_owner = state.server.lock().await.is_none();
+        if external_owner && probe_server_health(&health_url, settings_key).await {
+            state.is_starting.store(false, Ordering::SeqCst);
+            state.is_starting_capture.store(false, Ordering::SeqCst);
+            crate::port_conflict::show_healthy_screenpipe(&app, port);
+            return Err(format!(
+                "another healthy screenpipe is already using local port {port}"
+            ));
         }
-    }
-    // Shutdown existing server if any
-    if let Err(error) = shutdown_server(
-        &state.server,
-        &state.server_shutdown,
-        &crate::db_relaunch::active_data_dir(),
-        ServerCore::shutdown,
-    )
-    .await
-    {
-        state.is_starting.store(false, Ordering::SeqCst);
-        state.is_starting_capture.store(false, Ordering::SeqCst);
-        return Err(error);
-    }
 
-    // The health probe above ruled out a healthy Screenpipe owner. Reclaim an
-    // unhealthy or unrelated owner gracefully first, with a forced fallback.
-    if tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        crate::port_conflict::reclaim_owner(port, false),
-    )
-    .await
-    .is_err()
-    {
-        warn!("Timed out while reclaiming unhealthy owner of port {port}");
-    }
-
-    // Wait for port release.
-    let max_poll_iters = if cfg!(windows) { 40 } else { 20 };
-    let mut port_released = false;
-    for i in 0..max_poll_iters {
-        match tokio::net::TcpListener::bind(format!("127.0.0.1:{}", port)).await {
-            Ok(_) => {
-                debug!("Port {} is free after {}ms", port, i * 250);
-                port_released = true;
-                break;
-            }
-            Err(_) => {
-                if i == max_poll_iters - 1 {
-                    warn!(
-                        "Port {} still in use after {}s after reclaim attempt",
-                        port,
-                        max_poll_iters * 250 / 1000
-                    );
-                } else {
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        // --- Full start: server + capture ---
+        // A retry of derived database startup must not interrupt the native
+        // session that is already recording without it.
+        {
+            let mut slot = state.capture.lock().await;
+            if slot.as_ref().is_some_and(|session| !session.runs_without_database()) {
+                if let Some(session) = slot.take() {
+                    session.stop_with_reason("session_replaced").await;
                 }
             }
         }
-    }
-    if !port_released {
-        state.is_starting.store(false, Ordering::SeqCst);
-        state.is_starting_capture.store(false, Ordering::SeqCst);
-        crate::health::set_recording_status(crate::health::RecordingStatus::Error);
-        crate::port_conflict::show_reclaim_failed(&app, port);
-        return Err(format!(
-            "local port {port} is already in use; quit the other screenpipe or app and retry"
-        ));
+        // Shutdown existing server if any
+        if let Err(error) = shutdown_server(
+            &state.server,
+            &state.server_shutdown,
+            &crate::db_relaunch::active_data_dir(),
+            ServerCore::shutdown,
+        )
+        .await
+        {
+            state.is_starting.store(false, Ordering::SeqCst);
+            state.is_starting_capture.store(false, Ordering::SeqCst);
+            return Err(error);
+        }
+
+        // The health probe above ruled out a healthy Screenpipe owner. Reclaim an
+        // unhealthy or unrelated owner gracefully first, with a forced fallback.
+        if tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            crate::port_conflict::reclaim_owner(port, false),
+        )
+        .await
+        .is_err()
+        {
+            warn!("Timed out while reclaiming unhealthy owner of port {port}");
+        }
+
+        // Wait for port release.
+        let max_poll_iters = if cfg!(windows) { 40 } else { 20 };
+        let mut port_released = false;
+        for i in 0..max_poll_iters {
+            match tokio::net::TcpListener::bind(format!("127.0.0.1:{}", port)).await {
+                Ok(_) => {
+                    debug!("Port {} is free after {}ms", port, i * 250);
+                    port_released = true;
+                    break;
+                }
+                Err(_) => {
+                    if i == max_poll_iters - 1 {
+                        warn!(
+                            "Port {} still in use after {}s after reclaim attempt",
+                            port,
+                            max_poll_iters * 250 / 1000
+                        );
+                    } else {
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    }
+                }
+            }
+        }
+        if !port_released {
+            state.is_starting.store(false, Ordering::SeqCst);
+            state.is_starting_capture.store(false, Ordering::SeqCst);
+            crate::health::set_recording_status(crate::health::RecordingStatus::Error);
+            crate::port_conflict::show_reclaim_failed(&app, port);
+            return Err(format!(
+                "local port {port} is already in use; quit the other screenpipe or app and retry"
+            ));
+        }
     }
 
     // Permissions check. The UI-facing status includes the engine's sticky
@@ -1811,6 +1843,16 @@ async fn spawn_screenpipe_after_migration(
                     &wants_recording,
                 )
                 .await;
+
+                if CaptureSession::wants_raw_only() {
+                    info!("raw-only capture active; skipping local database server");
+                    crate::health::set_boot_phase("ready", None);
+                    let _ = result_tx.send(Ok(false));
+                    if let Some(shutdown) = early_shutdown {
+                        let _ = shutdown.await;
+                    }
+                    return;
+                }
 
                 // The history reserve does not apply to the raw spool. Do not
                 // open or reattach history while an authorized raw session is running below it.
@@ -1999,6 +2041,70 @@ async fn spawn_screenpipe_after_migration(
     }
 }
 
+/// Swap between SQLite-backed capture and database-free raw capture in place
+/// while leaving any running `ServerCore` alive so pre-cutoff legacy sync
+/// backlog drains cleanly.
+#[cfg(feature = "enterprise-support")]
+pub(crate) async fn reconcile_enterprise_capture(
+    state: &RecordingState,
+    app: &tauri::AppHandle,
+) -> Result<(), String> {
+    let config = build_config(app)?;
+    let mut slot = state.capture.lock().await;
+    let allowed = || state.capture_intended() && crate::enterprise_policy::recording_authorized();
+    if !allowed() {
+        return Ok(());
+    }
+    let wants_raw_only = CaptureSession::wants_raw_only();
+    if slot
+        .as_ref()
+        .is_some_and(|session| session.runs_without_database() == wants_raw_only)
+    {
+        return Ok(());
+    }
+    if let Some(session) = slot.take() {
+        session
+            .stop_checked_with_reason("enterprise_raw_cutover")
+            .await?;
+    }
+    if !allowed() {
+        return Ok(());
+    }
+    let session = if CaptureSession::wants_raw_only() {
+        CaptureSession::start_without_database(app, &config).await?
+    } else {
+        let server = state.server.lock().await;
+        let server = server
+            .as_ref()
+            .ok_or("recording server stopped during capture handoff")?;
+        CaptureSession::start(app, server, &config, false).await?
+    };
+    install_capture_session(&mut slot, session);
+    crate::health::set_boot_phase("ready", None);
+    Ok(())
+}
+
+#[cfg(feature = "enterprise-support")]
+pub(crate) async fn restart_raw_only_capture_for_settings(
+    state: &RecordingState,
+    app: &tauri::AppHandle,
+) -> Result<(), String> {
+    let config = build_config(app)?;
+    let mut slot = state.capture.lock().await;
+    if let Some(session) = slot.take() {
+        session
+            .stop_checked_with_reason("managed_settings_restart")
+            .await?;
+    }
+    if !state.capture_intended() || !crate::enterprise_policy::recording_authorized() {
+        return Ok(());
+    }
+    let session = CaptureSession::start_without_database(app, &config).await?;
+    install_capture_session(&mut slot, session);
+    crate::health::set_boot_phase("ready", None);
+    Ok(())
+}
+
 /// Internal helper: start capture on an already-running server.
 ///
 /// Lock-first pattern matches `start_capture` so a concurrent `start_capture`
@@ -2021,6 +2127,16 @@ pub(crate) async fn start_capture_internal(
         // A concurrent start_capture beat us to it.
         state.is_starting.store(false, Ordering::SeqCst);
         info!("Capture already started by concurrent caller");
+        return Ok(());
+    }
+
+    if state.server.lock().await.is_none() && CaptureSession::wants_raw_only() {
+        let config = build_config(app)?;
+        let session = CaptureSession::start_without_database(app, &config).await?;
+        install_capture_session(&mut capture_guard, session);
+        crate::health::set_boot_phase("ready", None);
+        state.is_starting.store(false, Ordering::SeqCst);
+        info!("Raw-only capture started without database");
         return Ok(());
     }
 
