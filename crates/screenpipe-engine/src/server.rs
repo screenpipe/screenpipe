@@ -188,7 +188,7 @@ pub struct AppState {
     /// When all permits are taken, pipe requests get 503 instead of queueing.
     pub pipe_query_semaphore: Arc<tokio::sync::Semaphore>,
     /// Enable PII removal from text content
-    pub use_pii_removal: bool,
+    pub pii_removal_scope: screenpipe_core::pii_removal::PiiRemovalScope,
     /// Cloud search client for hybrid local + cloud queries
     pub cloud_search: Arc<crate::cloud_search::CloudSearchClient>,
     /// Cloud sync service handle (if enabled via CLI)
@@ -264,7 +264,7 @@ pub struct SCServer {
     screenpipe_dir: PathBuf,
     vision_disabled: bool,
     audio_disabled: bool,
-    use_pii_removal: bool,
+    pii_removal_scope: screenpipe_core::pii_removal::PiiRemovalScope,
     sync_handle: Option<Arc<SyncServiceHandle>>,
     video_quality: String,
     pipe_manager: Option<crate::pipes_api::SharedPipeManager>,
@@ -379,7 +379,7 @@ impl SCServer {
         vision_disabled: bool,
         audio_disabled: bool,
         audio_manager: Arc<AudioManager>,
-        use_pii_removal: bool,
+        pii_removal_scope: impl Into<screenpipe_core::pii_removal::PiiRemovalScope>,
         video_quality: String,
     ) -> Self {
         let audio_metrics = audio_manager.metrics.clone();
@@ -394,7 +394,7 @@ impl SCServer {
             vision_disabled,
             audio_disabled,
             audio_manager,
-            use_pii_removal,
+            pii_removal_scope: pii_removal_scope.into(),
             sync_handle: None,
             video_quality,
             pipe_manager: None,
@@ -879,7 +879,7 @@ impl SCServer {
             search_query_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 search_query_concurrency(self.db.pool.options().get_max_connections()),
             )),
-            use_pii_removal: self.use_pii_removal,
+            pii_removal_scope: self.pii_removal_scope,
             // Cloud search client (disabled by default, can be enabled via API)
             cloud_search: Arc::new(crate::cloud_search::CloudSearchClient::new()),
             // Cloud sync service handle (from CLI)

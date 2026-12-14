@@ -199,7 +199,7 @@ describe("meeting join notification delivery", () => {
 
     act(() => vi.advanceTimersByTime(31_000));
     expect(
-      screen.getByRole("button", { name: /^join and take notes$/i }),
+      screen.getByRole("button", { name: "Recording options" }),
     ).toBeInTheDocument();
     expect(bridge.hide).not.toHaveBeenCalled();
 
@@ -212,7 +212,8 @@ describe("meeting join notification delivery", () => {
     bridge.execute.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
     render(<NotificationPanelPage />);
     await deliver(meeting);
-    fireEvent.click(screen.getByRole("button", { name: "Join and take notes with HD screen recording" }));
+    fireEvent.click(screen.getByRole("button", { name: "Recording options" }));
+    fireEvent.click(screen.getByRole("button", { name: /Join with HD/ }));
     await waitFor(() => expect(bridge.hide).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("region", { name: "Meeting starting" })).toBeNull();
     await act(async () => finish());
@@ -221,7 +222,8 @@ describe("meeting join notification delivery", () => {
     bridge.execute.mockImplementationOnce(async (_action, context) => context.onScreenDetailError());
     render(<NotificationPanelPage />);
     await deliver(meeting);
-    fireEvent.click(screen.getByRole("button", { name: "Join and take notes with HD screen recording" }));
+    fireEvent.click(screen.getByRole("button", { name: "Recording options" }));
+    fireEvent.click(screen.getByRole("button", { name: /Join with HD/ }));
     await waitFor(() => expect(bridge.show).toHaveBeenCalledTimes(1));
     expect(JSON.parse(bridge.show.mock.calls[0][0])).toMatchObject({ type: "warning", title: "Screen detail could not start" });
     expect(bridge.hide.mock.invocationCallOrder[0]).toBeLessThan(bridge.show.mock.invocationCallOrder[0]);

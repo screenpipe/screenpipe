@@ -20,7 +20,8 @@ use screenpipe_a11y::tree::{
     create_tree_walker, TreeSnapshot, TreeWalkerConfig, TreeWalkerPlatform,
 };
 use screenpipe_core::{
-    pii_removal::remove_pii, raw_capture_ledger, raw_capture_metrics as metrics,
+    pii_removal::{redact_ocr_entries, PiiRemovalScope},
+    raw_capture_ledger, raw_capture_metrics as metrics,
 };
 use screenpipe_db::DatabaseManager;
 use screenpipe_screen::snapshot_writer::SnapshotWriter;
@@ -163,7 +164,7 @@ pub struct CaptureContextWithDb<'a, Db> {
     pub document_path: Option<&'a str>,
     pub focused: bool,
     pub capture_trigger: &'a str,
-    pub use_pii_removal: bool,
+    pub pii_removal_scope: PiiRemovalScope,
     /// Languages for OCR recognition.
     pub languages: Vec<screenpipe_core::Language>,
     /// When Some, this frame references another frame's elements (dedup).
@@ -916,18 +917,11 @@ where
     // Apply PII removal to text before DB insertion (if enabled).
     // This sanitizes emails, API keys, credit cards, SSNs, etc. from OCR/accessibility text
     // so pipes (like obsidian-sync) never see raw PII in search results.
-    let sanitized_text = if ctx.use_pii_removal {
-        final_text.map(remove_pii)
-    } else {
-        final_text.map(|t| t.to_string())
-    };
-    let sanitized_ocr_text = if ctx.use_pii_removal && !ocr_text.is_empty() {
-        remove_pii(&ocr_text)
-    } else {
-        ocr_text.clone()
-    };
-    let sanitized_ocr_json = if ctx.use_pii_removal && !ocr_text.is_empty() {
-        sanitize_ocr_text_json(&ocr_text_json)
+    let scope = ctx.pii_removal_scope;
+    let sanitized_text = final_text.map(|text| scope.redact(text));
+    let sanitized_ocr_text = scope.redact(&ocr_text);
+    let sanitized_ocr_json = if scope != PiiRemovalScope::Disabled && !ocr_text.is_empty() {
+        sanitize_ocr_text_json(&ocr_text_json, scope)
     } else {
         ocr_text_json.clone()
     };
@@ -1358,17 +1352,29 @@ fn a11y_content_is_thin(
     false
 }
 
-/// Sanitize PII from OCR text_json (a JSON string of bounding-box entries).
-/// Parses the JSON array, applies `remove_pii` to each "text" field,
-/// and serializes back. Returns the original string on parse failure.
-fn sanitize_ocr_text_json(text_json: &str) -> String {
-    let Ok(entries) =
-        serde_json::from_str::<Vec<std::collections::HashMap<String, String>>>(text_json)
-    else {
-        return text_json.to_string();
-    };
-    let sanitized = screenpipe_core::pii_removal::remove_pii_from_text_json(&entries);
-    serde_json::to_string(&sanitized).unwrap_or_else(|_| text_json.to_string())
+/// Apply the capture policy to the text in OCR bounding boxes.
+fn sanitize_ocr_text_json(text_json: &str, scope: PiiRemovalScope) -> String {
+    let sanitized = serde_json::from_str::<Vec<std::collections::HashMap<String, String>>>(
+        text_json,
+    )
+    .and_then(|mut entries| {
+        redact_ocr_entries(&mut entries, scope);
+        serde_json::to_string(&entries)
+    });
+    match sanitized {
+        Ok(json) => json,
+        Err(error) if scope == PiiRemovalScope::SecretsOnly => {
+            // Store the independently redacted plain text without positions.
+            // Never log the payload or the error message, which can contain it.
+            warn!(
+                cause = ?error.classify(), line = error.line(), column = error.column(),
+                bytes = text_json.len(),
+                "invalid OCR positions; storing redacted OCR text without positions"
+            );
+            "[]".to_string()
+        }
+        Err(_) => text_json.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -1376,6 +1382,7 @@ mod tests {
     use super::*;
     use image::{DynamicImage, RgbImage};
     use screenpipe_a11y::tree::AccessibilityTreeNode;
+    use screenpipe_core::pii_removal::remove_pii;
     use tempfile::TempDir;
 
     fn test_image() -> Arc<DynamicImage> {
@@ -1403,7 +1410,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "visual_change",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: Some(999_999),
             screenshot_disabled: false,
@@ -1499,7 +1506,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "manual",
-            use_pii_removal: true,
+            pii_removal_scope: PiiRemovalScope::All,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -1615,7 +1622,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "click",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -1654,7 +1661,7 @@ mod tests {
             document_path: None,
             focused: false,
             capture_trigger: "idle",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -1686,6 +1693,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pii_removal_scope_persists_redacted_accessibility_text() -> Result<()> {
+        let tmp = TempDir::new()?;
+        let writer = SnapshotWriter::new(tmp.path(), 80, 1920);
+        let db = DatabaseManager::new("sqlite::memory:", Default::default()).await?;
+        let input = "Jane Example, jane@example.com\npassword: sample-password";
+        for (scope, expected) in [
+            (
+                PiiRemovalScope::All,
+                "Jane Example, [EMAIL]\npassword: [PASSWORD]",
+            ),
+            (
+                PiiRemovalScope::SecretsOnly,
+                "Jane Example, jane@example.com\npassword: [PASSWORD]",
+            ),
+            (PiiRemovalScope::Disabled, input),
+        ] {
+            let ctx = CaptureContext {
+                db: &db,
+                snapshot_writer: &writer,
+                image: test_image(),
+                captured_at: Utc::now(),
+                monitor_id: 0,
+                device_name: "pii_scope_test_monitor",
+                app_name: Some("Text Editor"),
+                window_name: None,
+                browser_url: None,
+                document_path: None,
+                focused: true,
+                capture_trigger: "manual",
+                pii_removal_scope: scope,
+                languages: vec![],
+                elements_ref_frame_id: None,
+                screenshot_disabled: true,
+                in_meeting: false,
+                monitor_hosts_focus: true,
+                ax_screenshot_coherent: true,
+                focused_window_bounds: None,
+            };
+            let mut snapshot = make_snap(vec![AccessibilityTreeNode {
+                text: input.into(),
+                value: Some(input.into()),
+                ..Default::default()
+            }]);
+            if scope == PiiRemovalScope::SecretsOnly {
+                snapshot.redact_secrets();
+            }
+            let result = paired_capture(&ctx, Some(&snapshot), None).await?;
+            let (text, tree) = db.get_frame_accessibility_data(result.frame_id).await?;
+            assert_eq!(text.as_deref(), Some(expected));
+            if scope == PiiRemovalScope::SecretsOnly {
+                let tree: serde_json::Value = serde_json::from_str(&tree.unwrap())?;
+                assert_eq!(tree[0]["value"], expected);
+                assert_eq!(tree[0]["text"], expected);
+            }
+        }
+        db.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn test_paired_capture_screenshot_disabled_skips_snapshot_and_ocr() {
         let tmp = TempDir::new().unwrap();
         let snapshot_writer = SnapshotWriter::new(tmp.path(), 80, 1920);
@@ -1706,7 +1773,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "click",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: true,
@@ -1773,7 +1840,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "app_switch",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -1846,7 +1913,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "idle",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -1887,9 +1954,34 @@ mod tests {
     }
 
     #[test]
+    fn pii_removal_scope_cleans_ocr_text_and_preserves_coordinates() {
+        let entries = r#"[{"text":"jane@example.com password: sample-password","left":"0.2"}]"#;
+        let sanitized = sanitize_ocr_text_json(entries, PiiRemovalScope::SecretsOnly);
+        let entries: serde_json::Value = serde_json::from_str(&sanitized).unwrap();
+        assert_eq!(entries[0]["text"], "jane@example.com password: [PASSWORD]");
+        assert_eq!(entries[0]["left"], "0.2");
+
+        let split_password =
+            r#"[{"text":"password:"},{"text":"sample-password"},{"text":"jane@example.com"}]"#;
+        let sanitized = sanitize_ocr_text_json(split_password, PiiRemovalScope::SecretsOnly);
+        let entries: serde_json::Value = serde_json::from_str(&sanitized).unwrap();
+        assert_eq!(entries[0]["text"], "password:");
+        assert_eq!(entries[1]["text"], "[PASSWORD]");
+        assert_eq!(entries[2]["text"], "jane@example.com");
+
+        let split_key = r#"[{"text":"before -----BEGIN"},{"text":"PRIVATE KEY-----"},{"text":"U1lOVEhFVElD"},{"text":"-----END PRIVATE KEY----- jane@example.com"}]"#;
+        let sanitized = sanitize_ocr_text_json(split_key, PiiRemovalScope::SecretsOnly);
+        let entries: serde_json::Value = serde_json::from_str(&sanitized).unwrap();
+        assert_eq!(entries[0]["text"], "before [PRIVATE_KEY]");
+        assert_eq!(entries[1]["text"], "");
+        assert_eq!(entries[2]["text"], "");
+        assert_eq!(entries[3]["text"], " jane@example.com");
+    }
+
+    #[test]
     fn test_sanitize_ocr_text_json_removes_emails() {
         let json = r#"[{"text":"contact louis@screenpi.pe for info","x":"10","y":"20"}]"#;
-        let result = sanitize_ocr_text_json(json);
+        let result = sanitize_ocr_text_json(json, PiiRemovalScope::All);
         assert!(
             !result.contains("louis@screenpi.pe"),
             "email should be redacted"
@@ -1903,14 +1995,14 @@ mod tests {
     #[test]
     fn test_sanitize_ocr_text_json_preserves_non_pii() {
         let json = r#"[{"text":"hello world","x":"10","y":"20"}]"#;
-        let result = sanitize_ocr_text_json(json);
+        let result = sanitize_ocr_text_json(json, PiiRemovalScope::All);
         assert!(result.contains("hello world"));
     }
 
     #[test]
     fn test_sanitize_ocr_text_json_invalid_json_passthrough() {
         let bad_json = "not json at all";
-        let result = sanitize_ocr_text_json(bad_json);
+        let result = sanitize_ocr_text_json(bad_json, PiiRemovalScope::All);
         assert_eq!(
             result, bad_json,
             "invalid JSON should pass through unchanged"
@@ -1920,7 +2012,7 @@ mod tests {
     #[test]
     fn test_sanitize_ocr_text_json_multiple_entries() {
         let json = r#"[{"text":"user@example.com","x":"0","y":"0"},{"text":"safe text","x":"1","y":"1"},{"text":"key: sk-1234567890abcdef1234567890abcdef","x":"2","y":"2"}]"#;
-        let result = sanitize_ocr_text_json(json);
+        let result = sanitize_ocr_text_json(json, PiiRemovalScope::All);
         assert!(
             !result.contains("user@example.com"),
             "email should be redacted"
@@ -2044,7 +2136,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "focus_change",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: true,
@@ -2374,7 +2466,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "click",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -2419,7 +2511,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "visual_change",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -2465,7 +2557,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "visual_change",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -2515,7 +2607,7 @@ mod tests {
             document_path: Some("/private/document"),
             focused: true,
             capture_trigger: "visual_change",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -2654,7 +2746,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "visual_change",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -2754,7 +2846,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "visual_change",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -2813,7 +2905,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "visual_change",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,
@@ -2889,7 +2981,7 @@ mod tests {
             document_path: None,
             focused: true,
             capture_trigger: "visual_change",
-            use_pii_removal: false,
+            pii_removal_scope: PiiRemovalScope::Disabled,
             languages: vec![],
             elements_ref_frame_id: None,
             screenshot_disabled: false,

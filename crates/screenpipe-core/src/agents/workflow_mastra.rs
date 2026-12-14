@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 
 pub(crate) const AGENT: &str = "workflow-mastra";
@@ -109,7 +108,7 @@ impl WorkflowMastraExecutor {
             "thinkingLevel": job.thinking_level.unwrap_or("low"),
             "prompt": job.prompt,
         }))?;
-        let mut command = Command::new(bun);
+        let mut command = crate::no_window_command_async(bun);
         command
             .args(["--no-install", "--no-env-file"])
             .arg(&self.runner)

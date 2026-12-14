@@ -4,7 +4,52 @@
 
 use lazy_static::lazy_static;
 use regex::{Regex, RegexSet};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::ops::Range;
+
+/// Scope of the recorder's synchronous text redaction.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, clap::ValueEnum)]
+pub enum PiiRemovalScope {
+    #[value(skip)]
+    Disabled,
+    #[default]
+    All,
+    SecretsOnly,
+}
+
+impl From<bool> for PiiRemovalScope {
+    fn from(enabled: bool) -> Self {
+        if enabled {
+            Self::All
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
+impl PiiRemovalScope {
+    pub fn redact(self, text: &str) -> String {
+        self.redact_text(text).into_owned()
+    }
+
+    pub fn redact_in_place(self, text: &mut String) {
+        if let Cow::Owned(redacted) = self.redact_text(text) {
+            *text = redacted;
+        }
+    }
+
+    fn redact_text(self, text: &str) -> Cow<'_, str> {
+        if text.is_empty() {
+            return Cow::Borrowed(text);
+        }
+        match self {
+            Self::Disabled => Cow::Borrowed(text),
+            Self::All => redact_all_pii(text),
+            Self::SecretsOnly => redact_secrets(text),
+        }
+    }
+}
 
 lazy_static! {
     static ref PII_PATTERNS: Vec<(Regex, &'static str)> = vec![
@@ -176,19 +221,51 @@ lazy_static! {
         r"(?i)((?:master\s+)?(?:password|passcode|passphrase|pin|secret\s*key|unlock\s*code|security\s*code)[\s]*[:=][\s]*)(\S+)"
     ).unwrap();
 
+    static ref SECRET_PASSWORD_CONTEXT_PATTERN: Regex = Regex::new(
+        r"(?i)(\b(?:master[^\S\r\n]+)?(?:password|passcode|passphrase|pin|secret[^\S\r\n]*key|unlock[^\S\r\n]*code|security[^\S\r\n]*code)[^\S\r\n]*[:=][^\S\r\n]*)(\S+)"
+    ).unwrap();
     // RegexSet for fast "any PII present?" check — single DFA pass over the text.
     // Most captures have zero PII so this avoids running 27 individual replace_all calls.
     static ref PII_REGEX_SET: RegexSet = RegexSet::new(
         PII_PATTERNS.iter().map(|(re, _)| re.as_str())
     ).unwrap();
+    static ref PRIVATE_KEY_BLOCK: Regex = Regex::new(
+        r"(?s)-----BEGIN\s+(?:[A-Z]+\s+)?(?:PRIVATE\s+KEY(?:\s+BLOCK)?|SECRET)-----.*?-----END\s+(?:[A-Z]+\s+)?(?:PRIVATE\s+KEY(?:\s+BLOCK)?|SECRET)-----"
+    ).unwrap();
+    static ref SECRET_PATTERNS: Vec<(Regex, &'static str)> =
+        std::iter::once((PRIVATE_KEY_BLOCK.clone(), "PRIVATE_KEY"))
+    .chain(PII_PATTERNS.iter().filter_map(|(regex, label)| match *label {
+            "CREDIT_CARD" | "SSN" | "EMAIL" | "PHONE" | "IP_ADDRESS" | "IBAN" => None,
+            // User info cannot span whitespace or a path. Keep the legacy
+            // expressions for All, where their matching behavior is established.
+            "CONNECTION_STRING" => Some((
+                Regex::new(r"(?i)(?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps)://[^:/@\s]+:[^@/\s]+@[^\s]+").unwrap(),
+                *label,
+            )),
+            "PASSWORD_CONTEXT" => Some((SECRET_PASSWORD_CONTEXT_PATTERN.clone(), *label)),
+            "URL_WITH_CREDENTIALS" => Some((
+                Regex::new(r"(?i)[a-z][a-z0-9+.-]*://[^:/@\s]+:[^@/\s]+@[^\s]+").unwrap(),
+                *label,
+            )),
+            _ => Some((regex.clone(), *label)),
+        }))
+        .collect();
+    static ref SECRET_REGEX_SET: RegexSet = RegexSet::new(
+        SECRET_PATTERNS.iter().map(|(re, _)| re.as_str())
+    ).unwrap();
+
 }
 
 pub fn remove_pii(text: &str) -> String {
+    PiiRemovalScope::All.redact(text)
+}
+
+fn redact_all_pii(text: &str) -> Cow<'_, str> {
     // Fast path: single RegexSet DFA pass checks all patterns at once.
     // Most captured text has zero PII, so we avoid 27 individual replace_all calls.
-    let matches: Vec<usize> = PII_REGEX_SET.matches(text).into_iter().collect();
-    if matches.is_empty() {
-        return text.to_string();
+    let matches = PII_REGEX_SET.matches(text);
+    if !matches.matched_any() {
+        return Cow::Borrowed(text);
     }
 
     // First, handle password context specially - preserve the keyword, redact only the value
@@ -197,21 +274,13 @@ pub fn remove_pii(text: &str) -> String {
         .to_string();
 
     // Only run replace_all for patterns that actually matched
-    for idx in matches {
+    for idx in matches.iter() {
         let (pattern, replacement) = &PII_PATTERNS[idx];
         if *replacement == "PASSWORD_CONTEXT" {
             continue; // Already handled above
         }
         let replacement_bracketed = format!("[{}]", replacement);
-        if matches!(
-            *replacement,
-            "ELEVENLABS_KEY"
-                | "GOOGLE_OAUTH_TOKEN"
-                | "GOOGLE_OAUTH_CLIENT_SECRET"
-                | "POSTHOG_KEY"
-                | "VERCEL_TOKEN"
-                | "HUBSPOT_TOKEN"
-        ) {
+        if preserves_trailing_delimiter(replacement) {
             // These patterns capture the trailing delimiter because Rust regex
             // has no look-around. Redact the token while preserving that byte.
             sanitized = pattern
@@ -229,7 +298,120 @@ pub fn remove_pii(text: &str) -> String {
                 .to_string();
         }
     }
-    sanitized
+    Cow::Owned(sanitized)
+}
+
+fn preserves_trailing_delimiter(label: &str) -> bool {
+    matches!(
+        label,
+        "ELEVENLABS_KEY"
+            | "GOOGLE_OAUTH_TOKEN"
+            | "GOOGLE_OAUTH_CLIENT_SECRET"
+            | "POSTHOG_KEY"
+            | "VERCEL_TOKEN"
+            | "HUBSPOT_TOKEN"
+    )
+}
+
+/// Mask a complete private-key block split across ordered text fragments.
+/// Redact each intersecting part in place so OCR boxes and AX nodes keep
+/// their geometry and surrounding text.
+pub fn redact_private_key_fragments<'a>(fragments: impl Iterator<Item = &'a mut String>) {
+    redact_fragments(fragments, '\n', |text| {
+        PRIVATE_KEY_BLOCK
+            .find_iter(text)
+            .map(|m| (m.range(), "PRIVATE_KEY"))
+            .collect()
+    });
+}
+
+fn redact_fragments<'a>(
+    fragments: impl Iterator<Item = &'a mut String>,
+    separator: char,
+    detect: impl FnOnce(&str) -> Vec<(Range<usize>, &'static str)>,
+) {
+    let mut joined = String::new();
+    let fragments: Vec<_> = fragments
+        .map(|fragment| {
+            let offset = joined.len();
+            joined.push_str(fragment);
+            joined.push(separator);
+            (offset, fragment)
+        })
+        .collect();
+    let spans = detect(&joined);
+
+    // Edit in reverse order so earlier match offsets remain valid.
+    for (offset, fragment) in fragments.into_iter().rev() {
+        let end = offset + fragment.len();
+        let first = spans.partition_point(|(range, _)| range.end <= offset);
+        let last = spans.partition_point(|(range, _)| range.start < end);
+        for (range, label) in spans[first..last].iter().rev() {
+            let start = range.start.max(offset) - offset;
+            let end = range.end.min(end) - offset;
+            if range.start >= offset {
+                fragment.replace_range(start..end, &format!("[{label}]"));
+            } else {
+                fragment.replace_range(start..end, "");
+            }
+        }
+    }
+}
+
+fn redact_secrets(text: &str) -> Cow<'_, str> {
+    let spans = secret_spans(text);
+    if spans.is_empty() {
+        return Cow::Borrowed(text);
+    }
+
+    let mut redacted = String::with_capacity(text.len());
+    let mut offset = 0;
+    for (range, label) in spans {
+        redacted.push_str(&text[offset..range.start]);
+        redacted.push('[');
+        redacted.push_str(label);
+        redacted.push(']');
+        offset = range.end;
+    }
+    redacted.push_str(&text[offset..]);
+    Cow::Owned(redacted)
+}
+
+fn secret_spans(text: &str) -> Vec<(Range<usize>, &'static str)> {
+    let mut spans = Vec::new();
+    for idx in SECRET_REGEX_SET.matches(text).iter() {
+        let (pattern, label) = &SECRET_PATTERNS[idx];
+        if *label == "PASSWORD_CONTEXT" {
+            spans.extend(
+                pattern
+                    .captures_iter(text)
+                    .filter_map(|caps| caps.get(2).map(|value| (value.range(), "PASSWORD"))),
+            );
+        } else if preserves_trailing_delimiter(label) {
+            spans.extend(pattern.captures_iter(text).filter_map(|caps| {
+                let full = caps.get(0)?;
+                let end = caps
+                    .get(1)
+                    .map_or(full.end(), |delimiter| delimiter.start());
+                Some((full.start()..end, *label))
+            }));
+        } else {
+            spans.extend(pattern.find_iter(text).map(|m| (m.range(), *label)));
+        }
+    }
+    spans.sort_by_key(|(range, _)| range.start);
+    let mut merged: Vec<(Range<usize>, &'static str)> = Vec::new();
+    for (range, label) in spans {
+        if let Some((previous, _)) = merged
+            .last_mut()
+            .filter(|(previous, _)| previous.end > range.start)
+        {
+            previous.end = previous.end.max(range.end);
+        } else {
+            merged.push((range, label));
+        }
+    }
+    merged
 }
 
 /// Remove PII from OCR text_json entries
@@ -239,16 +421,22 @@ pub fn remove_pii(text: &str) -> String {
 pub fn remove_pii_from_text_json(
     text_json: &[HashMap<String, String>],
 ) -> Vec<HashMap<String, String>> {
-    text_json
-        .iter()
-        .map(|entry| {
-            let mut sanitized_entry = entry.clone();
-            if let Some(text) = sanitized_entry.get("text") {
-                sanitized_entry.insert("text".to_string(), remove_pii(text));
-            }
-            sanitized_entry
-        })
-        .collect()
+    let mut entries = text_json.to_vec();
+    redact_ocr_entries(&mut entries, PiiRemovalScope::All);
+    entries
+}
+
+pub fn redact_ocr_entries(entries: &mut [HashMap<String, String>], scope: PiiRemovalScope) {
+    let texts = entries.iter_mut().filter_map(|entry| entry.get_mut("text"));
+    if scope == PiiRemovalScope::SecretsOnly {
+        // OCR engines emit one box per word. Match the words together so the
+        // same password or private-key block cannot survive in the overlay.
+        redact_fragments(texts, ' ', secret_spans);
+    } else {
+        for text in texts {
+            scope.redact_in_place(text);
+        }
+    }
 }
 
 /// Check if a given text contains PII
@@ -269,6 +457,38 @@ pub fn get_pii_type(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pii_removal_scope_masks_credentials_and_preserves_personal_details() {
+        let personal = "Jane Example, 55 Main Street, jane@example.com, +1-234-567-8901, 192.0.2.1, 4111-1111-1111-1111, 123-45-6789, GB82WEST12345698765432";
+        let secrets = [
+            ("ghp_abcdefghijklmnopqrstuvwxyz1234567890", "[GITHUB_TOKEN]"),
+            ("Bearer syntheticToken0123456789", "[AUTH_TOKEN]"),
+            ("password: sample-password", "password: [PASSWORD]"),
+            (
+                "postgres://user:sample-password@db.example",
+                "[CONNECTION_STRING]",
+            ),
+            (
+                "-----BEGIN PRIVATE KEY-----\nU1lOVEhFVElD\n-----END PRIVATE KEY-----",
+                "[PRIVATE_KEY]",
+            ),
+        ];
+
+        for (credential, marker) in secrets {
+            let input = format!("{credential}\n{personal}");
+            assert_eq!(
+                PiiRemovalScope::SecretsOnly.redact(&input),
+                format!("{marker}\n{personal}"),
+            );
+            assert!(!remove_pii(&input).contains("jane@example.com"));
+            assert_eq!(PiiRemovalScope::Disabled.redact(&input), input);
+        }
+
+        // The colon in an ordinary URL or surrounding prose is not user info.
+        let input = "https://example.com:443/docs Contact: jane@example.com";
+        assert_eq!(PiiRemovalScope::SecretsOnly.redact(input), input);
+    }
 
     #[test]
     fn test_remove_pii() {

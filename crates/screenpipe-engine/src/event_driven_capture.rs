@@ -25,6 +25,7 @@ use screenpipe_capture::paired_capture::{
     PairedCaptureOutcome, PairedCaptureResult,
 };
 use screenpipe_capture::{TreeWalkerWorker, TreeWalkerWorkerOutcome};
+use screenpipe_core::pii_removal::PiiRemovalScope;
 use screenpipe_core::window_pattern::{self, WindowPattern};
 use screenpipe_db::DatabaseManager;
 use screenpipe_screen::capture_screenshot_by_window::WindowFilters;
@@ -314,7 +315,7 @@ pub(crate) struct CaptureParams<'a> {
     pub window_filters: WindowFilters,
     ledger_window_filters: WindowFilters,
     pub ignored_patterns: Vec<WindowPattern>,
-    pub use_pii_removal: bool,
+    pub pii_removal_scope: PiiRemovalScope,
     pub pause_on_drm_content: bool,
     pub focused_window_screenshots: bool,
     pub languages: &'a [screenpipe_core::Language],
@@ -1024,7 +1025,7 @@ pub(crate) async fn event_driven_capture_loop(
     vision_metrics: Arc<screenpipe_screen::PipelineMetrics>,
     monitor_liveness: Arc<screenpipe_screen::PipelineMetrics>,
     hot_frame_cache: Option<Arc<HotFrameCache>>,
-    use_pii_removal: bool,
+    pii_removal_scope: PiiRemovalScope,
     pause_on_drm_content: bool,
     languages: Vec<screenpipe_core::Language>,
     power_profile_rx: Option<watch::Receiver<PowerProfile>>,
@@ -1200,7 +1201,7 @@ pub(crate) async fn event_driven_capture_loop(
         ),
         ledger_window_filters,
         ignored_patterns: WindowPattern::parse_list(&tree_walker_config.ignored_windows),
-        use_pii_removal,
+        pii_removal_scope,
         pause_on_drm_content,
         focused_window_screenshots,
         languages: &languages,
@@ -1689,21 +1690,18 @@ pub(crate) async fn event_driven_capture_loop(
             }
         }
 
-        // After unlock or wake, invalidate persistent SCStream handles so
-        // the next capture picks up fresh frames instead of stale ones.
+        // Retire stale streams after unlock, wake or display reconfiguration.
+        // A sibling monitor may already be using a fresh screenshot slot.
         // Use spawn_blocking to avoid blocking the tokio thread — the
         // underlying sck_rs::stop_all_streams() is a synchronous C call
         // that can block on system I/O and previously caused deadlocks.
         #[cfg(target_os = "macos")]
         if screenpipe_screen::stream_invalidation::take() {
-            info!(
-                "invalidating persistent streams after unlock/wake for monitor {}",
-                monitor_id
-            );
+            info!("processing stream invalidation on monitor {}", monitor_id);
             let invalidate_result = tokio::time::timeout(
                 Duration::from_secs(5),
                 tokio::task::spawn_blocking(|| {
-                    screenpipe_screen::stream_invalidation::invalidate_streams();
+                    screenpipe_screen::stream_invalidation::invalidate_stale_streams();
                 }),
             )
             .await;
@@ -3391,7 +3389,7 @@ async fn persist_masked_screenshot(
         document_path: None,
         focused: false,
         capture_trigger: trigger.as_str(),
-        use_pii_removal: params.use_pii_removal,
+        pii_removal_scope: params.pii_removal_scope,
         languages: params.languages.to_vec(),
         elements_ref_frame_id: None,
         screenshot_disabled: false,
@@ -4122,7 +4120,7 @@ async fn do_capture(
 
     // Use tree metadata by default, but for focus-change triggers prefer the
     // event payload when the tree lags or reports the wrong frontmost target.
-    let (app_name_owned, window_name_owned, browser_url_owned, document_path_owned) =
+    let (mut app_name_owned, mut window_name_owned, mut browser_url_owned, mut document_path_owned) =
         if ax_screenshot_coherent {
             resolve_capture_metadata(
                 tree_snapshot.as_ref(),
@@ -4330,6 +4328,25 @@ async fn do_capture(
         ax_screenshot_coherent,
     );
 
+    // Keep structured AX data and metadata under the same policy as indexed text.
+    if params.pii_removal_scope == PiiRemovalScope::SecretsOnly {
+        let scope = params.pii_removal_scope;
+        for text in [
+            &mut app_name_owned,
+            &mut window_name_owned,
+            &mut browser_url_owned,
+            &mut document_path_owned,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            scope.redact_in_place(text);
+        }
+        if let Some(snapshot) = &mut tree_snapshot {
+            snapshot.redact_secrets();
+        }
+    }
+
     let ctx = OptionalDbCaptureContext {
         db: params.db,
         snapshot_writer: params.snapshot_writer,
@@ -4343,7 +4360,7 @@ async fn do_capture(
         document_path: document_path_owned.as_deref(),
         focused: true, // event-driven captures are always for the focused window
         capture_trigger: trigger.as_str(),
-        use_pii_removal: params.use_pii_removal,
+        pii_removal_scope: params.pii_removal_scope,
         languages: params.languages.to_vec(),
         elements_ref_frame_id,
         // A frame whose pixels were skipped for unknown exclusion state is
@@ -4379,7 +4396,7 @@ async fn do_capture(
                     result.app_name.clone(),
                     result.browser_url.clone(),
                     snapshot,
-                    params.use_pii_removal,
+                    params.pii_removal_scope == PiiRemovalScope::All,
                 ));
             }
             Some(_) => {

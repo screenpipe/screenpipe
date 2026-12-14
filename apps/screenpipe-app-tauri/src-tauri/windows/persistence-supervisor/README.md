@@ -27,9 +27,13 @@ The marker is readable so the app can report persistence status. Transaction,
 policy, recovery, snapshot, and log state remains private to SYSTEM and
 Administrators. The installer grants full control on its protected directories
 to SYSTEM and Administrators. Standard users receive read and execute access
-only to installed application files. The normal consumer and enterprise
-installers do not define the persistence build flag, install this service, or
-create the marker.
+only to installed application files. The persistent package creates this
+marker. The ordinary Windows Enterprise installer registers the same signed
+supervisor in update-only mode only after an explicit **For all users** or
+`/SPALLUSERS` choice. That mode uses the separate protected
+`machine-update-enabled` ownership marker and never refreshes or enforces
+persistence policy or launches the app. Merely finding an unmarked HKLM
+installation does not enroll it.
 
 The service refreshes the Enterprise `enforcePersistence` policy every five
 minutes. An explicit `false` stops supervised relaunches while leaving the
@@ -62,8 +66,10 @@ guard reconcile the installed service and validate the supervised app.
 Failed setup is retried a bounded number of times, then restored from the
 snapshot, removing files introduced only by the failed version. A LocalSystem
 watchdog restarts recovery supervision if the guard dies; the protected recovery
-service also survives reboot. The ordinary consumer and non-persistent
-Enterprise installers and updater lifecycle do not use this path.
+service also survives reboot. An explicitly enrolled ordinary all-users
+Enterprise installation uses the same transaction and recovery path with the
+signed ordinary Enterprise installer. Per-user and unmarked legacy
+installations retain their existing updater and migration behavior.
 
 ## Administrator removal
 

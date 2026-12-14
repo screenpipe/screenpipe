@@ -43,6 +43,20 @@ env:
   GIT_LFS_SKIP_SMUDGE: 1
 
 jobs:
+  test-hidden-bun-launches:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Windows Bun launchers
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ast-grep"
+          "$RUNNER_TEMP/ast-grep/bin/pip" install ast-grep-cli==0.40.0
+          "$RUNNER_TEMP/ast-grep/bin/ast-grep" test --skip-snapshot-tests \
+            --config .github/scripts/ast-grep/sgconfig.yml
+          "$RUNNER_TEMP/ast-grep/bin/ast-grep" scan --format github \
+            --config .github/scripts/ast-grep/sgconfig.yml \
+            crates apps/screenpipe-app-tauri/src-tauri/src
+
   test-sqlite-recovery-windows:
     # This package needs only bundled SQLite. Exercise NTFS links and WAL
     # recovery independently of the full engine's media dependency build.

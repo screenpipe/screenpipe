@@ -14,7 +14,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::Mutex;
 use tracing::{debug, error, info, warn};
 
@@ -209,14 +209,12 @@ impl WhatsAppGateway {
             .join("@whiskeysockets");
         if !node_modules.exists() {
             info!("installing @whiskeysockets/baileys, pino, and ws...");
-            let mut install_cmd = Command::new(bun_path);
+            let mut install_cmd = screenpipe_core::no_window_command_async(bun_path);
             install_cmd
                 .args(["add", "@whiskeysockets/baileys", "pino", "ws"])
                 .current_dir(&self.screenpipe_dir)
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped());
-            #[cfg(windows)]
-            install_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
             let install = install_cmd.spawn()?.wait().await?;
             if !install.success() {
                 anyhow::bail!("failed to install @whiskeysockets/baileys");
@@ -230,7 +228,7 @@ impl WhatsAppGateway {
         let session_dir = self.screenpipe_dir.join("whatsapp-session");
         let script_path = self.screenpipe_dir.join("whatsapp-gateway.mjs");
 
-        let mut gateway_cmd = Command::new(bun_path);
+        let mut gateway_cmd = screenpipe_core::no_window_command_async(bun_path);
         gateway_cmd
             .arg(script_path.to_str().unwrap())
             .env("WHATSAPP_SESSION_DIR", session_dir.to_str().unwrap())
@@ -238,8 +236,6 @@ impl WhatsAppGateway {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        #[cfg(windows)]
-        gateway_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
         let mut child = gateway_cmd
             .spawn()
             .context("failed to spawn whatsapp gateway")?;
@@ -438,7 +434,7 @@ impl WhatsAppGateway {
                 let script_path = screenpipe_dir.join("whatsapp-gateway.mjs");
                 let bun = bun_path.lock().await.clone();
 
-                let mut respawn_cmd = Command::new(&bun);
+                let mut respawn_cmd = screenpipe_core::no_window_command_async(&bun);
                 respawn_cmd
                     .arg(script_path.to_str().unwrap())
                     .env("WHATSAPP_SESSION_DIR", session_dir.to_str().unwrap())
@@ -446,8 +442,6 @@ impl WhatsAppGateway {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .kill_on_drop(true);
-                #[cfg(windows)]
-                respawn_cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
                 match respawn_cmd.spawn() {
                     Ok(mut new_child) => {
                         let stdin_handle = new_child.stdin.take().expect("stdin piped");

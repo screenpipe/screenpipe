@@ -88,6 +88,8 @@ pub struct UiCaptureConfig {
 
     /// Apply PII removal to captured text
     pub apply_pii_removal: bool,
+    #[serde(skip)]
+    pub pii_removal_scope: screenpipe_core::pii_removal::PiiRemovalScope,
 
     /// Skip secure input mode (macOS)
     pub skip_secure_input: bool,
@@ -229,6 +231,7 @@ impl Default for UiCaptureConfig {
             // Privacy settings - secure defaults
             skip_password_fields: true,
             apply_pii_removal: true,
+            pii_removal_scope: screenpipe_core::pii_removal::PiiRemovalScope::All,
             skip_secure_input: true,
             excluded_apps: vec![
                 "1Password".to_string(),

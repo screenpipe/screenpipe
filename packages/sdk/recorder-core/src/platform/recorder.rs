@@ -1137,7 +1137,7 @@ async fn paired_capture_loop_for_monitor(
             document_path: snapshot.document_path.as_deref(),
             focused: true,
             capture_trigger: trigger_label,
-            use_pii_removal,
+            pii_removal_scope: use_pii_removal.into(),
             languages: Vec::new(),
             elements_ref_frame_id: None,
             screenshot_disabled: false,

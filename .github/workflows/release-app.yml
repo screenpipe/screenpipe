@@ -2928,6 +2928,9 @@ jobs:
         run: bun install
 
       - name: Install macOS binary dependencies
+        # Shared packaging verifies and bundles the pinned FFmpeg sidecars in
+        # pre_build.js. Hosted Intel runners already provide Python for dmgbuild.
+        if: needs.check_commit.outputs.shared_native != 'true' || runner.environment == 'self-hosted'
         shell: bash
         run: |
           eval "$(/opt/homebrew/bin/brew shellenv 2>/dev/null || /usr/local/bin/brew shellenv 2>/dev/null || true)"

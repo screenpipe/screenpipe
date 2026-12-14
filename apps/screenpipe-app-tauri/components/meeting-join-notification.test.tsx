@@ -15,7 +15,7 @@ const openNoteActions: NotificationAction[] = [
   { id: "open-live-notes", action: "open-live-notes", type: "deeplink", label: "open note", url: "screenpipe://meeting/42", primary: true },
   { id: "record-hd", action: "record-hd", type: "api", label: "open note + HD", url: "/capture/hd/start", method: "POST", body: { meetingId: 42 }, deeplinkUrl: "screenpipe://meeting/42" },
 ];
-const props = { title: "meeting starting in 1 min", body: "Weekly team sync", actions, meetingJoinMode: "ask" as const, onDismiss: vi.fn() };
+const props = { title: "meeting starting in 1 min", body: "Weekly team sync", actions, meetingJoinMode: "remember" as const, onDismiss: vi.fn() };
 
 describe("shared desktop join card", () => {
   it("keeps the shared footprint, scaled geometry, and action surface with or without HD", () => {
@@ -34,6 +34,32 @@ describe("shared desktop join card", () => {
       borderRadius: "6px", background: "rgb(235, 235, 235)",
     });
   });
+  it("stacks shared events without a join button and dispatches the selected invite", async () => {
+    const onAction = vi.fn().mockResolvedValue(undefined);
+    const other: NotificationAction = { type: "meeting_join", label: "Join", url: "https://zoom.us/j/123" };
+    const onStackResize = vi.fn();
+    const { container } = render(<MeetingJoinNotification {...props} onStackResize={onStackResize}
+      actions={[{ ...actions[0], overlappingMeetings: [
+        { title: "Support call", detail: "3:00 PM · You’re not invited" },
+        { title: "Product feedback", detail: "3:00 PM · You’re invited", action: other },
+      ] }, actions[1]]} onAction={onAction} />);
+    const stack = container.firstElementChild!;
+    expect(screen.queryByRole("button", { name: /more meetings|hide meetings/i })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Support call" })).toBeNull();
+    expect(stack).toHaveStyle({ height: "134px" });
+    fireEvent.mouseEnter(stack);
+    expect(onStackResize).toHaveBeenCalledWith(460, 236);
+    const shared = screen.getByRole("region", { name: "Support call" });
+    expect(shared.querySelector("button")).toBeNull();
+    expect(container.firstElementChild).toHaveStyle({ height: "236px" });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Join: Product feedback" })));
+    expect(onAction).toHaveBeenCalledTimes(1);
+    expect(onAction).toHaveBeenCalledWith(other);
+    fireEvent.mouseLeave(stack);
+    expect(screen.queryByRole("button", { name: "Join: Product feedback" })).toBeNull();
+    expect(container.firstElementChild).toHaveStyle({ height: "134px" });
+  });
+
   it("joins normally in one click without starting HD", async () => {
     const onAction = vi.fn().mockResolvedValue(undefined);
     render(<MeetingJoinNotification {...props} onAction={onAction} />);
@@ -41,10 +67,14 @@ describe("shared desktop join card", () => {
     expect(onAction).toHaveBeenCalledWith(actions[0]);
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
-  it("joins and records HD in one click, preserving the meeting and note URLs", async () => {
+  it("asks for a choice in the dropdown and preserves the meeting and note URLs", async () => {
     const onAction = vi.fn().mockResolvedValue(undefined);
-    render(<MeetingJoinNotification {...props} onAction={onAction} />);
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Join and take notes with HD screen recording" })));
+    render(<MeetingJoinNotification {...props} meetingJoinMode="ask" onAction={onAction} />);
+    expect(screen.queryByRole("button", { name: /join and take notes/i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Recording options" }));
+    expect(onAction).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /standard screen capture/i })).toHaveFocus();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /Join with HD/ })));
     expect(onAction).toHaveBeenCalledWith({ ...actions[0], id: "hd", screen_detail: actions[1].body });
   });
   it("uses standard capture before a choice is recorded", async () => {
@@ -83,7 +113,8 @@ describe("shared desktop join card", () => {
     let finish!: () => void;
     const onAction = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
     render(<MeetingJoinNotification {...props} onAction={onAction} />);
-    fireEvent.click(screen.getByRole("button", { name: "Join and take notes with HD screen recording" }));
+    fireEvent.click(screen.getByRole("button", { name: "Recording options" }));
+    fireEvent.click(screen.getByRole("button", { name: /Join with HD/ }));
     fireEvent.click(screen.getByRole("button", { name: "join and take notes" }));
     expect(onAction).toHaveBeenCalledTimes(1);
     await act(async () => finish());
@@ -99,9 +130,8 @@ describe("shared desktop join card", () => {
       actions={[{ ...actions[0], label: longLabel }, actions[1]]} onAction={vi.fn()} />);
     const joinButton = screen.getByRole("button", { name: longLabel });
     expect(joinButton.style.minWidth).toBe("0");
-    expect(joinButton.style.flexGrow).toBe("1");
     expect(joinButton.querySelector("span")).toHaveStyle({ overflow: "hidden", textOverflow: "ellipsis" });
-    expect(screen.getByRole("button", { name: "Join and take notes with HD screen recording" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Recording options" })).toBeInTheDocument();
   });
   it("uses the same scaled card for detected meetings and preserves open-note actions", async () => {
     const onAction = vi.fn().mockResolvedValue(undefined);
@@ -109,12 +139,16 @@ describe("shared desktop join card", () => {
       title="meeting detected" actions={openNoteActions} scale={1.5} onAction={onAction} />);
     expect(screen.getByRole("region", { name: "Meeting detected" })).toHaveStyle({ width: "460px", height: "124px" });
     expect((container.firstElementChild as HTMLDivElement).style.transform).toBe("scale(1.5)");
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "open note + HD" })));
+    expect(screen.queryByRole("button", { name: "open note + HD" })).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "open note" })));
+    expect(onAction).toHaveBeenLastCalledWith(openNoteActions[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Recording options" }));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: /open note \+ HD/ })));
     expect(onAction).toHaveBeenCalledWith(openNoteActions[1]);
     rerender(<MeetingJoinNotification {...props} title="meeting detected"
       actions={[openNoteActions[0]]} onAction={onAction} />);
     expect(screen.getByRole("button", { name: "open note" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "open note + HD" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Recording options" })).toBeNull();
   });
   it.each([
     ["https://meet.google.com/example", "googleMeet"], ["https://us02web.zoom.us/j/1", "zoom"],

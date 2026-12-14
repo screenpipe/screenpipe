@@ -435,6 +435,55 @@ pub struct TreeSnapshot {
 }
 
 impl TreeSnapshot {
+    pub fn redact_secrets(&mut self) {
+        use screenpipe_core::pii_removal::PiiRemovalScope::SecretsOnly;
+        for text in [
+            &mut self.text_content,
+            &mut self.app_name,
+            &mut self.window_name,
+        ] {
+            SecretsOnly.redact_in_place(text);
+        }
+        for text in [&mut self.browser_url, &mut self.document_path]
+            .into_iter()
+            .flatten()
+        {
+            SecretsOnly.redact_in_place(text);
+        }
+        use screenpipe_core::pii_removal::redact_private_key_fragments;
+        for nodes in [&mut self.nodes, &mut self.semantic_nodes] {
+            if nodes.iter().any(|node| node.text.contains("-----BEGIN ")) {
+                redact_private_key_fragments(nodes.iter_mut().map(|node| &mut node.text));
+            }
+            if nodes
+                .iter()
+                .filter_map(|node| node.value.as_ref())
+                .any(|value| value.contains("-----BEGIN "))
+            {
+                redact_private_key_fragments(
+                    nodes.iter_mut().filter_map(|node| node.value.as_mut()),
+                );
+            }
+        }
+        for node in self.nodes.iter_mut().chain(&mut self.semantic_nodes) {
+            SecretsOnly.redact_in_place(&mut node.text);
+            for text in [
+                &mut node.value,
+                &mut node.help_text,
+                &mut node.url,
+                &mut node.placeholder,
+                &mut node.role_description,
+                &mut node.automation_id,
+                &mut node.class_name,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                SecretsOnly.redact_in_place(text);
+            }
+        }
+    }
+
     /// Compute a content hash for dedup.
     pub fn compute_hash(text: &str) -> u64 {
         let mut hasher = DefaultHasher::new();

@@ -29,7 +29,6 @@ use anyhow::Result;
 use chrono::Utc;
 use crossbeam_channel::{bounded, Receiver, Sender};
 use parking_lot::Mutex;
-use screenpipe_core::pii_removal::remove_pii;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -445,7 +444,7 @@ fn run_evdev_monitor(
         if buf.should_flush() {
             if let Some(s) = buf.flush() {
                 let text = if config.apply_pii_removal {
-                    remove_pii(&s)
+                    config.pii_removal_scope.redact(&s)
                 } else {
                     s
                 };
@@ -460,7 +459,7 @@ fn run_evdev_monitor(
         let mut buf = text_buf.lock();
         if let Some(s) = buf.flush() {
             let text = if config.apply_pii_removal {
-                remove_pii(&s)
+                config.pii_removal_scope.redact(&s)
             } else {
                 s
             };
@@ -580,7 +579,7 @@ fn monitor_keyboards(
                                         get_clipboard().map(|s| {
                                             let truncated = truncate(&s, 1000);
                                             if apply_pii {
-                                                remove_pii(&truncated)
+                                                config.pii_removal_scope.redact(&truncated)
                                             } else {
                                                 truncated
                                             }
@@ -617,7 +616,7 @@ fn monitor_keyboards(
                                         get_clipboard().map(|s| {
                                             let truncated = truncate(&s, 1000);
                                             if apply_pii {
-                                                remove_pii(&truncated)
+                                                config.pii_removal_scope.redact(&truncated)
                                             } else {
                                                 truncated
                                             }
@@ -648,7 +647,7 @@ fn monitor_keyboards(
                                     get_clipboard().map(|s| {
                                         let truncated = truncate(&s, 1000);
                                         if config.apply_pii_removal {
-                                            remove_pii(&truncated)
+                                            config.pii_removal_scope.redact(&truncated)
                                         } else {
                                             truncated
                                         }

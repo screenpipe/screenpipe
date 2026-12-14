@@ -141,7 +141,10 @@ impl SafeMonitor {
     // Windows: Use persistent WGC capture to avoid orange border flash.
     // Falls back to per-frame xcap capture if persistent session fails.
     pub async fn capture_image(&self) -> Result<DynamicImage> {
-        self.capture_image_inner(false).await
+        let monitor = self.clone();
+        tokio::task::spawn_blocking(move || monitor.capture_image_blocking(false))
+            .await
+            .map_err(|error| anyhow::anyhow!("capture task panicked: {error}"))?
     }
 
     /// Capture a frame as part of a sustained recording loop.
@@ -267,144 +270,136 @@ impl SafeMonitor {
         .await?
     }
 
-    async fn capture_image_inner(&self, streaming: bool) -> Result<DynamicImage> {
+    pub(crate) fn capture_image_blocking(&self, streaming: bool) -> Result<DynamicImage> {
         let monitor_id = self.monitor_id;
         let persistent = self.persistent_capture.clone();
         let persistent_disabled = self.persistent_capture_disabled.clone();
         let persistent_failures = self.persistent_capture_failures.clone();
-        let result = tokio::task::spawn_blocking(move || -> Result<DynamicImage> {
-            if Self::should_use_request_scoped_capture(Self::is_remote_session(), streaming) {
-                RDP_CAPTURE_LOG_ONCE.call_once(|| {
-                    tracing::info!(
-                        "RDP session detected; using request-scoped WGC capture"
-                    );
-                });
+        if Self::should_use_request_scoped_capture(Self::is_remote_session(), streaming) {
+            RDP_CAPTURE_LOG_ONCE.call_once(|| {
+                tracing::info!("RDP session detected; using request-scoped WGC capture");
+            });
 
-                // Use the existing per-monitor mutex as a request gate. Besides
-                // preventing parallel transient sessions, taking and draining the
-                // slot closes a persistent session if this process was moved from a
-                // console desktop into RDP after capture had already started.
-                let mut guard = persistent
-                    .lock()
-                    .map_err(|e| anyhow::anyhow!("WGC capture mutex poisoned: {}", e))?;
-                if let Some(mut capture) = guard.take() {
-                    capture.stop();
-                }
-
-                let transient_result = Self::request_scoped_wgc_capture(monitor_id);
-                drop(guard);
-
-                return match transient_result {
-                    Ok(image) => Ok(image),
-                    Err(error) => {
-                        tracing::debug!(
-                            "request-scoped WGC capture failed for RDP monitor {}, falling back to xcap: {}",
-                            monitor_id,
-                            error
-                        );
-                        Self::per_frame_capture(monitor_id)
-                    }
-                };
+            // Use the existing per-monitor mutex as a request gate. Besides
+            // preventing parallel transient sessions, taking and draining the
+            // slot closes a persistent session if this process was moved from a
+            // console desktop into RDP after capture had already started.
+            let mut guard = persistent
+                .lock()
+                .map_err(|e| anyhow::anyhow!("WGC capture mutex poisoned: {}", e))?;
+            if let Some(mut capture) = guard.take() {
+                capture.stop();
             }
 
-            if persistent_disabled.load(Ordering::Relaxed) {
-                return Self::per_frame_capture(monitor_id);
-            }
+            let transient_result = Self::request_scoped_wgc_capture(monitor_id);
+            drop(guard);
 
-            // Try existing persistent session
-            {
-                let guard = persistent
-                    .lock()
-                    .map_err(|e| anyhow::anyhow!("persistent capture mutex poisoned: {}", e))?;
-                if let Some(ref capture) = *guard {
-                    let image = if streaming {
-                        capture.get_latest_image_streaming(std::time::Duration::from_millis(200))
-                    } else {
-                        capture.get_latest_image(std::time::Duration::from_millis(200))
-                    };
-                    match image {
-                        Ok(img) => {
-                            persistent_failures.store(0, Ordering::Relaxed);
-                            return Ok(img);
-                        }
-                        Err(e) => {
-                            tracing::debug!(
-                                "persistent capture failed for monitor {}, will reinit: {}",
-                                monitor_id,
-                                e
-                            );
-                        }
-                    }
-                }
-            }
-
-            // Drop broken session and try to create a new one
-            {
-                let mut guard = persistent
-                    .lock()
-                    .map_err(|e| anyhow::anyhow!("persistent capture mutex poisoned: {}", e))?;
-                if let Some(mut old) = guard.take() {
-                    old.stop();
-                }
-            }
-
-            match crate::wgc_capture::PersistentCapture::new(monitor_id) {
-                Ok(mut capture) => {
-                    // First frame — allow longer timeout for WGC to deliver
-                    let image = if streaming {
-                        capture.get_latest_image_streaming(std::time::Duration::from_millis(500))
-                    } else {
-                        capture.get_latest_image(std::time::Duration::from_millis(500))
-                    };
-                    match image {
-                        Ok(img) => {
-                            let mut guard = persistent.lock().map_err(|e| {
-                                anyhow::anyhow!("persistent capture mutex poisoned: {}", e)
-                            })?;
-                            // Re-check under the mutex: a concurrent capture on the same
-                            // Arcs may have tripped the disable flag since the check at
-                            // the top. Storing now would strand a live WGC session that
-                            // no future capture_image() call can reach (early return at
-                            // the disabled check happens before the mutex is touched).
-                            if persistent_disabled.load(Ordering::Relaxed) {
-                                drop(guard);
-                                capture.stop();
-                                return Ok(img);
-                            }
-                            *guard = Some(capture);
-                            persistent_failures.store(0, Ordering::Relaxed);
-                            return Ok(img);
-                        }
-                        Err(e) => {
-                            Self::record_persistent_init_failure(
-                                monitor_id,
-                                &persistent,
-                                &persistent_disabled,
-                                &persistent_failures,
-                                &e.to_string(),
-                            );
-                            // capture dropped here, session cleaned up
-                        }
-                    }
-                }
-                Err(e) => {
-                    Self::record_persistent_init_failure(
+            return match transient_result {
+                Ok(image) => Ok(image),
+                Err(error) => {
+                    tracing::debug!(
+                        "request-scoped WGC capture failed for RDP monitor {}, falling back to xcap: {}",
                         monitor_id,
-                        &persistent,
-                        &persistent_disabled,
-                        &persistent_failures,
-                        &e.to_string(),
+                        error
                     );
+                    Self::per_frame_capture(monitor_id)
+                }
+            };
+        }
+
+        if persistent_disabled.load(Ordering::Relaxed) {
+            return Self::per_frame_capture(monitor_id);
+        }
+
+        // Try existing persistent session
+        {
+            let guard = persistent
+                .lock()
+                .map_err(|e| anyhow::anyhow!("persistent capture mutex poisoned: {}", e))?;
+            if let Some(ref capture) = *guard {
+                let image = if streaming {
+                    capture.get_latest_image_streaming(std::time::Duration::from_millis(200))
+                } else {
+                    capture.get_latest_image(std::time::Duration::from_millis(200))
+                };
+                match image {
+                    Ok(img) => {
+                        persistent_failures.store(0, Ordering::Relaxed);
+                        return Ok(img);
+                    }
+                    Err(e) => {
+                        tracing::debug!(
+                            "persistent capture failed for monitor {}, will reinit: {}",
+                            monitor_id,
+                            e
+                        );
+                    }
                 }
             }
+        }
 
-            // Fallback: per-frame xcap capture (original behavior)
-            Self::per_frame_capture(monitor_id)
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("capture task panicked: {}", e))??;
+        // Drop broken session and try to create a new one
+        {
+            let mut guard = persistent
+                .lock()
+                .map_err(|e| anyhow::anyhow!("persistent capture mutex poisoned: {}", e))?;
+            if let Some(mut old) = guard.take() {
+                old.stop();
+            }
+        }
 
-        Ok(result)
+        match crate::wgc_capture::PersistentCapture::new(monitor_id) {
+            Ok(mut capture) => {
+                // First frame — allow longer timeout for WGC to deliver
+                let image = if streaming {
+                    capture.get_latest_image_streaming(std::time::Duration::from_millis(500))
+                } else {
+                    capture.get_latest_image(std::time::Duration::from_millis(500))
+                };
+                match image {
+                    Ok(img) => {
+                        let mut guard = persistent.lock().map_err(|e| {
+                            anyhow::anyhow!("persistent capture mutex poisoned: {}", e)
+                        })?;
+                        // Re-check under the mutex: a concurrent capture on the same
+                        // Arcs may have tripped the disable flag since the check at
+                        // the top. Storing now would strand a live WGC session that
+                        // no future capture_image() call can reach (early return at
+                        // the disabled check happens before the mutex is touched).
+                        if persistent_disabled.load(Ordering::Relaxed) {
+                            drop(guard);
+                            capture.stop();
+                            return Ok(img);
+                        }
+                        *guard = Some(capture);
+                        persistent_failures.store(0, Ordering::Relaxed);
+                        return Ok(img);
+                    }
+                    Err(e) => {
+                        Self::record_persistent_init_failure(
+                            monitor_id,
+                            &persistent,
+                            &persistent_disabled,
+                            &persistent_failures,
+                            &e.to_string(),
+                        );
+                        // capture dropped here, session cleaned up
+                    }
+                }
+            }
+            Err(e) => {
+                Self::record_persistent_init_failure(
+                    monitor_id,
+                    &persistent,
+                    &persistent_disabled,
+                    &persistent_failures,
+                    &e.to_string(),
+                );
+            }
+        }
+
+        // Fallback: per-frame xcap capture (original behavior)
+        Self::per_frame_capture(monitor_id)
     }
 
     fn should_use_request_scoped_capture(is_remote_session: bool, streaming: bool) -> bool {
@@ -498,6 +493,11 @@ impl SafeMonitor {
 
     pub fn release_capture_stream(&self) {
         self.privacy_session.clear();
+        if let Ok(mut guard) = self.persistent_capture.lock() {
+            if let Some(mut capture) = guard.take() {
+                capture.stop();
+            }
+        }
         if let Ok(mut guard) = self.recorder_capture.lock() {
             if let Some(mut capture) = guard.take() {
                 capture.capture.stop();
