@@ -390,6 +390,8 @@ where
             let (mut context, ax) = raw_screen_metadata(ctx, stored_tree_snapshot);
             let ax_capture = stored_tree_snapshot.map(|tree| {
                 let mut ax_context = context.clone();
+                ax_context["utc_offset_minutes"] =
+                    serde_json::json!(local_utc_offset_minutes(tree.timestamp,));
                 ax_context["app_name"] = serde_json::json!(tree.app_name);
                 ax_context["app_id"] = serde_json::json!(tree.app_id);
                 ax_context["executable"] = serde_json::json!(tree.executable);
@@ -1031,9 +1033,18 @@ pub(crate) const fn raw_capture_platform() -> &'static str {
     return "linux";
 }
 
+fn local_utc_offset_minutes(timestamp: DateTime<Utc>) -> i16 {
+    (timestamp
+        .with_timezone(&chrono::Local)
+        .offset()
+        .local_minus_utc()
+        / 60) as i16
+}
+
 pub(crate) fn with_raw_ledger_identity(mut config: TreeWalkerConfig) -> TreeWalkerConfig {
     if raw_capture_ledger::is_enabled() {
         config.capture_app_identity = true;
+        config.capture_semantic_structure = true;
     }
     config
 }
@@ -1045,6 +1056,7 @@ fn raw_screen_metadata<Db>(
     let platform = raw_capture_platform();
     let mut context = serde_json::json!({
         "platform": platform,
+        "utc_offset_minutes": local_utc_offset_minutes(ctx.captured_at),
         "monitor_id": ctx.monitor_id,
         "device_name": ctx.device_name,
         "capture_trigger": ctx.capture_trigger,
@@ -1067,8 +1079,10 @@ fn raw_screen_metadata<Db>(
         } else {
             snapshot.browser_url.as_deref()
         };
+        let nodes = snapshot.raw_ledger_nodes();
         serde_json::json!({
             "platform": platform,
+            "utc_offset_minutes": local_utc_offset_minutes(snapshot.timestamp),
             "app_name": snapshot.app_name,
             "app_id": snapshot.app_id,
             "executable": snapshot.executable,
@@ -1076,7 +1090,7 @@ fn raw_screen_metadata<Db>(
             "window_name": snapshot.window_name,
             "browser_url": browser_url,
             "text": snapshot.text_content,
-            "nodes": snapshot.nodes,
+            "nodes": nodes,
             "truncated": snapshot.truncated,
         })
     });
@@ -1646,7 +1660,9 @@ mod tests {
         let writer = SnapshotWriter::new(tmp.path().join("snapshots"), 80, 1920);
         let db = DatabaseManager::new("sqlite::memory:", Default::default()).await?;
 
-        assert!(!with_raw_ledger_identity(TreeWalkerConfig::default()).capture_app_identity);
+        let default_cfg = with_raw_ledger_identity(TreeWalkerConfig::default());
+        assert!(!default_cfg.capture_app_identity);
+        assert!(!default_cfg.capture_semantic_structure);
         raw_capture_ledger::configure(
             tmp.path().join("spool"),
             "workspace".into(),
@@ -1659,14 +1675,36 @@ mod tests {
             }
         }
         let _disable_ledger = DisableLedger;
-        assert!(with_raw_ledger_identity(TreeWalkerConfig::default()).capture_app_identity);
+        let active_cfg = with_raw_ledger_identity(TreeWalkerConfig::default());
+        assert!(active_cfg.capture_app_identity);
+        assert!(active_cfg.capture_semantic_structure);
 
-        let mut tree = make_snap(vec![AccessibilityTreeNode {
+        let mut text_node = AccessibilityTreeNode {
             role: "AXStaticText".into(),
             text: "Email alice@example.com about release".into(),
+            depth: 3,
             value: Some("alice@example.com".into()),
+            on_screen: Some(false),
             ..Default::default()
-        }]);
+        };
+        text_node.walk_index = 4;
+        text_node.semantic_offscreen = true;
+        text_node.semantic_description = Some("Offscreen scrollback".into());
+
+        let mut container = AccessibilityTreeNode {
+            role: "AXGroup".into(),
+            text: String::new(),
+            depth: 2,
+            subrole: Some("AXDocument".into()),
+            ..Default::default()
+        };
+        container.walk_index = 2;
+        container.semantic_only = true;
+        container.semantic_dom_identifier = Some("msg-42".into());
+        container.semantic_dom_classes = Some("message-item outgoing".into());
+
+        let mut tree = make_snap(vec![text_node]);
+        tree.semantic_nodes = vec![container];
         tree.app_name = "Slack".into();
         tree.app_id = Some("com.tinyspeck.slackmacgap".into());
         tree.executable = Some("Slack".into());
@@ -1698,10 +1736,15 @@ mod tests {
         };
 
         let result = paired_capture(&ctx, Some(&tree), None).await?;
-        let (sqlite_text, _) = db.get_frame_accessibility_data(result.frame_id).await?;
+        let (sqlite_text, sqlite_tree_json) =
+            db.get_frame_accessibility_data(result.frame_id).await?;
         let sqlite_text = sqlite_text.expect("SQLite frame text");
         assert!(sqlite_text.contains("[EMAIL]"));
         assert!(!sqlite_text.contains("alice@example.com"));
+        // SQLite keeps historical raw text-node shape without semantic_nodes.
+        let sqlite_nodes: serde_json::Value =
+            serde_json::from_str(&sqlite_tree_json.expect("SQLite tree json"))?;
+        assert_eq!(sqlite_nodes.as_array().unwrap().len(), 1);
 
         // Detached AX tree after focus change keeps its own identity and never
         // inherits the newly focused window's browser_url or app_name.
@@ -1715,6 +1758,7 @@ mod tests {
         ctx.ax_screenshot_coherent = false;
         paired_capture(&ctx, Some(&detached), None).await?;
 
+        let expected_offset = local_utc_offset_minutes(tree.timestamp);
         let mut coherent_checked = false;
         let mut detached_checked = false;
         for item in raw_capture_ledger::pending()? {
@@ -1728,10 +1772,15 @@ mod tests {
                 let ax: serde_json::Value =
                     serde_json::from_str(records[1]["payload"].as_str().unwrap())?;
                 assert_eq!(records[0]["context"]["platform"], raw_capture_platform());
+                assert_eq!(
+                    records[0]["context"]["utc_offset_minutes"],
+                    local_utc_offset_minutes(ctx.captured_at)
+                );
                 assert_eq!(records[0]["context"]["app_id"], "com.tinyspeck.slackmacgap");
                 assert_eq!(records[0]["context"]["executable"], "Slack");
                 assert_eq!(records[0]["context"]["app_version"], "4.39.95");
                 assert_eq!(ax["platform"], raw_capture_platform());
+                assert_eq!(ax["utc_offset_minutes"], expected_offset);
                 assert_eq!(ax["app_name"], "Slack");
                 assert_eq!(ax["app_id"], "com.tinyspeck.slackmacgap");
                 assert_eq!(ax["executable"], "Slack");
@@ -1742,15 +1791,25 @@ mod tests {
                     "https://app.slack.com/client/T1/C1?user=alice@example.com"
                 );
                 assert_eq!(ax["text"], "Email alice@example.com about release");
-                assert_eq!(ax["nodes"][0]["value"], "alice@example.com");
+                assert_eq!(ax["nodes"].as_array().unwrap().len(), 2);
+                assert_eq!(ax["nodes"][0]["role"], "AXGroup");
+                assert_eq!(ax["nodes"][0]["subrole"], "AXDocument");
+                assert_eq!(ax["nodes"][0]["dom_identifier"], "msg-42");
+                assert_eq!(ax["nodes"][0]["class_name"], "message-item outgoing");
+                assert_eq!(ax["nodes"][1]["role"], "AXStaticText");
+                assert_eq!(ax["nodes"][1]["value"], "alice@example.com");
+                assert_eq!(ax["nodes"][1]["help_text"], "Offscreen scrollback");
+                assert_eq!(ax["nodes"][1]["offscreen_geometry"], true);
                 coherent_checked = true;
             } else if device == Some("raw_identity_detached_monitor") {
                 let ax: serde_json::Value =
                     serde_json::from_str(records[1]["payload"].as_str().unwrap())?;
                 assert_eq!(records[0]["context"]["app_name"], "Slack");
                 assert_eq!(records[0]["context"]["app_id"], "com.tinyspeck.slackmacgap");
+                assert_eq!(records[0]["context"]["utc_offset_minutes"], expected_offset);
                 assert!(records[0]["context"]["browser_url"].is_null());
                 assert_eq!(ax["platform"], raw_capture_platform());
+                assert_eq!(ax["utc_offset_minutes"], expected_offset);
                 assert_eq!(ax["app_id"], "com.tinyspeck.slackmacgap");
                 assert_eq!(ax["executable"], "Slack");
                 assert!(ax["browser_url"].is_null());

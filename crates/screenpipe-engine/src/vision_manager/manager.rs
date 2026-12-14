@@ -721,8 +721,9 @@ impl VisionManager {
                 && (self.config.semantic_context_mode.includes_memory()
                     || self.config.semantic_context_mode.includes_computer_use()))
                 || screenpipe_core::raw_capture_ledger::is_enabled(),
-            capture_semantic_structure: self.config.enable_semantic_context
-                && self.config.semantic_context_mode.includes_memory(),
+            capture_semantic_structure: (self.config.enable_semantic_context
+                && self.config.semantic_context_mode.includes_memory())
+                || screenpipe_core::raw_capture_ledger::is_enabled(),
             capture_automation_structure: self.config.enable_semantic_context
                 && self.config.semantic_context_mode.includes_computer_use(),
             ..TreeWalkerConfig::default()

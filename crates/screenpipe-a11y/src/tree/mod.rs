@@ -434,7 +434,129 @@ pub struct TreeSnapshot {
     pub window_bounds: Option<WindowBounds>,
 }
 
+/// Zero-copy view of [`AccessibilityTreeNode`] for raw-capture-ledger AX
+/// packages. Preserves every persisted `AccessibilityTreeNode` field while
+/// promoting parser-only DOM/offscreen attributes so the enclave's
+/// `screenpipe-semantic` adapter sees the exact same tree as local parsing.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct RawAccessibilityNode<'a> {
+    pub role: &'a str,
+    pub text: &'a str,
+    pub depth: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<&'a NodeBounds>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_screen: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub offscreen_geometry: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<&'a [LineSpan]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automation_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dom_identifier: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub class_name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub help_text: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_description: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subrole: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_focused: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_selected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_expanded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_password: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_keyboard_focusable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accelerator_key: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_key: Option<&'a str>,
+}
+
+impl<'a> RawAccessibilityNode<'a> {
+    pub fn from_tree_node(node: &'a AccessibilityTreeNode) -> Self {
+        Self {
+            role: &node.role,
+            text: &node.text,
+            depth: node.depth,
+            bounds: node.bounds.as_ref(),
+            on_screen: node.on_screen,
+            offscreen_geometry: node.semantic_offscreen,
+            lines: node.lines.as_deref(),
+            automation_id: node.automation_id.as_deref(),
+            dom_identifier: node.semantic_dom_identifier.as_deref(),
+            class_name: node
+                .semantic_dom_classes
+                .as_deref()
+                .or(node.class_name.as_deref()),
+            value: node.value.as_deref(),
+            help_text: node
+                .semantic_description
+                .as_deref()
+                .or(node.help_text.as_deref()),
+            url: node.url.as_deref(),
+            placeholder: node.placeholder.as_deref(),
+            role_description: node.role_description.as_deref(),
+            subrole: node.subrole.as_deref(),
+            is_enabled: node.is_enabled,
+            is_focused: node.is_focused,
+            is_selected: node.is_selected,
+            is_expanded: node.is_expanded,
+            is_password: node.is_password,
+            is_keyboard_focusable: node.is_keyboard_focusable,
+            accelerator_key: node.accelerator_key.as_deref(),
+            access_key: node.access_key.as_deref(),
+        }
+    }
+}
+
 impl TreeSnapshot {
+    /// Merge `nodes` and `semantic_nodes` in original `walk_index` order with
+    /// parser-only DOM/offscreen attributes included for raw ledger packages.
+    pub fn raw_ledger_nodes(&self) -> Vec<RawAccessibilityNode<'_>> {
+        if self.semantic_nodes.is_empty() {
+            return self
+                .nodes
+                .iter()
+                .map(RawAccessibilityNode::from_tree_node)
+                .collect();
+        }
+        let mut merged = Vec::with_capacity(self.nodes.len() + self.semantic_nodes.len());
+        let mut raw = self.nodes.iter().peekable();
+        let mut semantic = self.semantic_nodes.iter().peekable();
+        while raw.peek().is_some() || semantic.peek().is_some() {
+            let take_raw = match (raw.peek(), semantic.peek()) {
+                (Some(raw_node), Some(semantic_node)) => {
+                    raw_node.walk_index <= semantic_node.walk_index
+                }
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            let node = if take_raw {
+                raw.next().expect("peeked raw node")
+            } else {
+                semantic.next().expect("peeked semantic node")
+            };
+            merged.push(RawAccessibilityNode::from_tree_node(node));
+        }
+        merged
+    }
+
     pub fn redact_secrets(&mut self) {
         use screenpipe_core::pii_removal::PiiRemovalScope::SecretsOnly;
         for text in [
