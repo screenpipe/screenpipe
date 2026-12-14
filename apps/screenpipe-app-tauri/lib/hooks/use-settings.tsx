@@ -2046,7 +2046,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 			let effectiveDeviceId = settingsRef.current.deviceId?.trim() || "";
 			if (!effectiveDeviceId && typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
 				effectiveDeviceId = crypto.randomUUID();
-				settingsRef.current = { ...settingsRef.current, deviceId: effectiveDeviceId };
+				settingsRef.current.deviceId = effectiveDeviceId;
 			}
 			const response = await fetch(
 				screenpipeWebUrl("/api/user", "https://screenpipe.com"),

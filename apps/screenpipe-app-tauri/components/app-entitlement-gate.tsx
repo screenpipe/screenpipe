@@ -279,7 +279,7 @@ export function AppEntitlementGate({
     (user?.subscription_plan === "standard" ||
       user?.subscription_plan === "none" ||
       !user?.subscription_plan) &&
-    user.recording_block_reason === "basic_domain_limit";
+    user?.recording_block_reason === "basic_domain_limit";
   const shouldGateForEntitlement = shouldGateForUnknownConsumerPolicy;
   // Onboarding owns ordinary consumer sign-in and Enterprise-build auth.
   // Once build detection confirms this is the consumer app, however, a
