@@ -173,6 +173,26 @@ describe("AppEntitlementGate", () => {
     await waitFor(() => expect(mocks.spawnScreenpipe).toHaveBeenCalledTimes(1), { timeout: 2000 });
   });
 
+  it("stops capture for Free corporate domain overflow even when device_limit_exceeded is also present", async () => {
+    const free = baseUser({ subscription_plan: "none", app_entitled: false, cloud_subscribed: false });
+    const freeEntitlement = { active: false, plan: "none", source: "none", checked_at: minsAgo(0), features: { app: false, cloud: false } };
+    mocks.state.user = { ...free, entitlement: freeEntitlement };
+    const view = render(<AppEntitlementGate>{protectedApp}</AppEntitlementGate>);
+    expect(screen.getByTestId("protected-app")).toBeInTheDocument();
+    expect(mocks.stopScreenpipe).not.toHaveBeenCalled();
+
+    mocks.state.user = {
+      ...mocks.state.user,
+      recording_block_reason: "basic_domain_limit",
+      device_limit_status: { allowed: false, reason: "device_limit_exceeded", limit: 1, active_count: 1 },
+    };
+    view.rerender(<AppEntitlementGate>{protectedApp}</AppEntitlementGate>);
+    const dialog = await screen.findByRole("alertdialog", { name: "Upgrade to Business to keep recording" });
+    expect(dialog).toBeInTheDocument();
+    expect(mocks.stopScreenpipe).toHaveBeenCalledTimes(1);
+    expect(mocks.spawnScreenpipe).not.toHaveBeenCalled();
+  });
+
   it("lets the explicit dev login-skip build reach the app without a user", () => {
     vi.stubEnv("NEXT_PUBLIC_SCREENPIPE_DEV_LOGIN_SKIP", "true");
 

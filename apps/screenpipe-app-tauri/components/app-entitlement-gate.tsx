@@ -276,7 +276,9 @@ export function AppEntitlementGate({
   const shouldGateForBasicDomain =
     !devBypass && !devLoginSkip && !isManagedDeployment &&
     Boolean(user?.token) && !shouldGateForEnterpriseApp &&
-    user?.subscription_plan === "standard" &&
+    (user?.subscription_plan === "standard" ||
+      user?.subscription_plan === "none" ||
+      !user?.subscription_plan) &&
     user.recording_block_reason === "basic_domain_limit";
   const shouldGateForEntitlement = shouldGateForUnknownConsumerPolicy;
   // Onboarding owns ordinary consumer sign-in and Enterprise-build auth.
@@ -353,11 +355,13 @@ export function AppEntitlementGate({
           ? "enterprise_app_required"
           : shouldGateForOrgSeat
             ? "org_seat_available"
-            : shouldGateForDeviceLimit
-              ? "device_limit_exceeded"
-              : shouldGateForConsumerLogin
-                ? "consumer_login_required"
-                : "plan_verification_required",
+            : shouldGateForBasicDomain
+              ? "basic_domain_limit"
+              : shouldGateForDeviceLimit
+                ? "device_limit_exceeded"
+                : shouldGateForConsumerLogin
+                  ? "consumer_login_required"
+                  : "plan_verification_required",
       plan: user?.subscription_plan ?? null,
       app_entitled: user?.app_entitled ?? null,
       // Diagnostics for the enterprise post-update loop (SCR-132).
@@ -369,9 +373,11 @@ export function AppEntitlementGate({
           ? "enterprise_app"
           : shouldGateForOrgSeat
             ? "org_seat"
-            : shouldGateForDeviceLimit
-              ? "device_limit"
-              : "entitlement",
+            : shouldGateForBasicDomain
+              ? "basic_domain"
+              : shouldGateForDeviceLimit
+                ? "device_limit"
+                : "entitlement",
     });
   }, [
     isSettingsLoaded,
@@ -381,6 +387,7 @@ export function AppEntitlementGate({
     shouldGateForUnknownConsumerPolicy,
     shouldGateForEnterpriseApp,
     shouldGateForOrgSeat,
+    shouldGateForBasicDomain,
     shouldGateForDeviceLimit,
     isManagedDeployment,
     authenticationStatus,
@@ -989,7 +996,7 @@ export function AppEntitlementGate({
               <p className="font-mono text-xs text-muted-foreground">{ui("Recording paused")}</p>
               <AlertDialogTitle>{ui("Upgrade to Business to keep recording")}</AlertDialogTitle>
               <AlertDialogDescription>
-                {ui("Personal supports up to five people per work email domain. Your existing recordings are safe. Upgrade this account to Business to resume recording.")}
+                {ui("Free and Personal plans support up to four people per work email domain. Your existing recordings are safe. Upgrade this account to Business to resume recording.")}
               </AlertDialogDescription>
             </div>
             <div className="flex flex-col gap-2">

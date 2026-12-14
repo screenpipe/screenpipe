@@ -2043,6 +2043,11 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 		};
 		try {
 			const requestStartedAt = Date.now();
+			let effectiveDeviceId = settingsRef.current.deviceId?.trim() || "";
+			if (!effectiveDeviceId && typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+				effectiveDeviceId = crypto.randomUUID();
+				settingsRef.current = { ...settingsRef.current, deviceId: effectiveDeviceId };
+			}
 			const response = await fetch(
 				screenpipeWebUrl("/api/user", "https://screenpipe.com"),
 				{
@@ -2058,9 +2063,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 						token,
 						prefer_workspace: true,
 						...(verify ? { verify: true } : {}),
-						...(settingsRef.current.deviceId
-							? { device_id: settingsRef.current.deviceId }
-							: {}),
+						...(effectiveDeviceId ? { device_id: effectiveDeviceId } : {}),
 						...(options?.claimDevice ? { claim_device: true } : {}),
 					}),
 				},
