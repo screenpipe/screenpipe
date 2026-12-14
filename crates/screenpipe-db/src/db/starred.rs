@@ -122,6 +122,59 @@ impl DatabaseManager {
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM starred_sessions s WHERE s.start <= j.value AND s.end > j.value) FROM json_each(?1) j ORDER BY CAST(j.key AS INTEGER)")
             .bind(values).fetch_all(&mut *self.acquire_read().await?).await
     }
+
+    /// Upsert an already-validated starred interval revision from the durable
+    /// file store. Newer revisions advance `_starred_session_sync`; older or
+    /// repeated revisions are ignored.
+    pub async fn sync_starred_session(
+        &self,
+        id: &str,
+        start: &str,
+        end: &str,
+        hd: bool,
+        revision: i64,
+    ) -> Result<(), SqlxError> {
+        let mut tx = self.begin_immediate_with_retry().await?;
+        sqlx::query(
+            "INSERT INTO starred_sessions(id,start,end,hd_requested,revision) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET start=excluded.start,end=excluded.end,hd_requested=excluded.hd_requested,revision=excluded.revision WHERE excluded.revision > starred_sessions.revision",
+        )
+        .bind(id)
+        .bind(start)
+        .bind(end)
+        .bind(hd)
+        .bind(revision)
+        .execute(&mut **tx.conn())
+        .await?;
+        tx.commit().await
+    }
+
+    pub async fn all_starred_sessions_raw(
+        &self,
+    ) -> Result<Vec<(String, String, String, bool, i64)>, SqlxError> {
+        sqlx::query_as(
+            "SELECT id, start, end, hd_requested, revision FROM starred_sessions ORDER BY start, id",
+        )
+        .fetch_all(&mut *self.acquire_read().await?)
+        .await
+    }
+
+    /// Batch audio-presence lookup for a page of starred intervals.
+    pub async fn starred_intervals_have_audio(
+        &self,
+        intervals: &[(String, String)],
+    ) -> Result<Vec<bool>, SqlxError> {
+        if intervals.is_empty() {
+            return Ok(Vec::new());
+        }
+        let values =
+            serde_json::to_string(intervals).map_err(|e| SqlxError::Protocol(e.to_string()))?;
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM audio_chunks a WHERE a.timestamp >= substr(json_extract(j.value, '$[0]'),1,19) AND a.timestamp < substr(json_extract(j.value, '$[1]'),1,19) || '~' AND julianday(a.timestamp) >= julianday(json_extract(j.value, '$[0]')) AND julianday(a.timestamp) < julianday(json_extract(j.value, '$[1]')) AND a.file_path <> '') FROM json_each(?1) j ORDER BY CAST(j.key AS INTEGER)",
+        )
+        .bind(values)
+        .fetch_all(&mut *self.acquire_read().await?)
+        .await
+    }
 }
 
 #[cfg(test)]
@@ -270,5 +323,23 @@ mod tests {
                 .len(),
             1
         );
+        assert_eq!(
+            db.starred_intervals_have_audio(&[
+                (start.into(), end.into()),
+                (end.into(), "2026-10-02T10:30:00.000Z".into()),
+            ])
+            .await
+            .unwrap(),
+            vec![true, false]
+        );
+        db.sync_starred_session("c", start, end, true, 3)
+            .await
+            .unwrap();
+        db.sync_starred_session("c", start, "2026-10-02T10:05:00.000Z", false, 2)
+            .await
+            .unwrap();
+        let synced = db.get_starred_session("c").await.unwrap().unwrap();
+        assert_eq!(synced.revision, 3);
+        assert!(synced.hd_requested);
     }
 }
