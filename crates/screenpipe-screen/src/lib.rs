@@ -80,37 +80,41 @@ pub fn screencapturekit_process_exhausted() -> bool {
     false
 }
 
-/// Flag to request invalidation of persistent SCStream handles after screen
-/// unlock or wake. Set by `sleep_monitor` (CFNotification callback thread),
-/// consumed by the event-driven capture loop (tokio thread) so that the actual
-/// stream teardown happens in a safe context — not inside the C callback.
+/// Retire persistent streams after unlock, wake, or display reconfiguration.
+/// The OS callback marks screenshot slots stale immediately. The capture loop
+/// handles native teardown off the callback thread.
 #[cfg(target_os = "macos")]
 pub mod stream_invalidation {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    static DISPLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
+    static SCREENSHOT_GENERATION: AtomicU64 = AtomicU64::new(0);
     static NEEDS_INVALIDATION: AtomicBool = AtomicBool::new(false);
 
-    /// Request that all persistent SCStream handles be invalidated.
-    /// Safe to call from any thread (including CFNotification callbacks).
+    /// Mark existing screenshot slots stale before queuing native teardown.
+    /// Safe to call from any thread (including OS callbacks).
     pub fn request() {
+        SCREENSHOT_GENERATION.fetch_add(1, Ordering::AcqRel);
         NEEDS_INVALIDATION.store(true, Ordering::SeqCst);
     }
 
-    /// Mark display geometry stale immediately in the existing CoreGraphics callback.
-    /// Stream teardown remains on the capture side of the callback boundary.
+    /// Mark screenshot geometry stale when CoreGraphics reports a display change.
     pub fn display_reconfigured() {
-        DISPLAY_GENERATION.fetch_add(1, Ordering::AcqRel);
         request();
     }
 
-    pub(crate) fn display_generation() -> u64 {
-        DISPLAY_GENERATION.load(Ordering::Acquire)
+    pub(crate) fn screenshot_generation() -> u64 {
+        SCREENSHOT_GENERATION.load(Ordering::Acquire)
     }
 
-    /// Check and clear the invalidation flag. If `true`, the caller should
-    /// call `invalidate_streams()` to tear down stale SCStream handles.
+    /// Check and clear the pending teardown request.
     pub fn take() -> bool {
         NEEDS_INVALIDATION.swap(false, Ordering::SeqCst)
+    }
+
+    /// Keep screenshot slots created since the invalidation request. The
+    /// separate legacy visual probe pool still uses its existing reset.
+    pub fn invalidate_stale_streams() {
+        crate::screenshot_privacy::stream::invalidate_stale();
+        sck_rs::stop_all_streams();
     }
 
     /// Stop all persistent SCStream handles. The next capture call will

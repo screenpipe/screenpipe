@@ -22,6 +22,8 @@ fn event(id: &str, starts_in: i64) -> CalendarEventItem {
         location: None,
         meeting_url: Some("https://example.zoom.us/j/123?pwd=secret".into()),
         reminder_account_email: None,
+        reminder_participation: Default::default(),
+        calendar_event_url: None,
         calendar_name: "Private calendar".into(),
         is_all_day: false,
         source: "google".into(),
@@ -32,6 +34,75 @@ fn snapshot(events: Vec<CalendarEventItem>) -> snapshots::CalendarSnapshots {
     snapshots::CalendarSnapshots {
         sources: BTreeMap::from([(CalendarSource::Google, events)]),
     }
+}
+
+#[test]
+fn overlapping_reminder_prioritizes_our_invite_and_keeps_shared_context_read_only() {
+    let mut shared = event("shared", 25);
+    shared.meeting_url = Some("https://meet.google.com/abc-defg-hij".into());
+    shared.reminder_participation = ReminderParticipation::NotInvited;
+    let mut ours = event("ours", 30);
+    ours.reminder_participation = ReminderParticipation::Accepted;
+    assert!(
+        reminder_group(&mut Ledger::default().due(&snapshot(vec![shared.clone()]), NOW, 30))
+            .is_empty()
+    );
+
+    let mut due = Ledger::default().due(&snapshot(vec![shared, ours]), NOW, 30);
+    let group = reminder_group(&mut due);
+    assert_eq!(group[0].1.id, "ours");
+    assert_eq!(group[1].1.id, "shared");
+    let context = overlap_details(&group[1].1);
+    assert_eq!(context.detail, "You’re not invited");
+    assert!(context.meeting_url.is_none());
+    assert!(due.is_empty());
+}
+
+#[test]
+fn overlapping_confirmed_invites_keep_their_own_links_and_back_to_back_calls_stay_separate() {
+    let mut first = event("first", 30);
+    first.end = DateTime::from_timestamp(NOW + 60, 0).unwrap().to_rfc3339();
+    first.reminder_participation = ReminderParticipation::Accepted;
+    let mut second = event("second", 30);
+    second.meeting_url = Some("https://meet.google.com/abc-defg-hij".into());
+    second.reminder_participation = ReminderParticipation::Invited;
+    let mut next = event("next", 60);
+    next.reminder_participation = ReminderParticipation::Accepted;
+
+    let mut due = Ledger::default().due(&snapshot(vec![second, next, first]), NOW, 60);
+    let group = reminder_group(&mut due);
+    assert_eq!(group[0].1.id, "first");
+    assert_eq!(group[1].1.id, "second");
+    assert_eq!(
+        overlap_details(&group[1].1).meeting_url.as_deref(),
+        Some("https://meet.google.com/abc-defg-hij")
+    );
+    assert_eq!(reminder_group(&mut due)[0].1.id, "next");
+}
+
+#[test]
+fn unknown_invitation_gets_a_calendar_link_only_from_google_calendar() {
+    let mut unknown = event("unknown", 30);
+    unknown.calendar_event_url = Some("https://calendar.google.com/calendar/event?eid=demo".into());
+    let overlap = overlap_details(&unknown);
+    assert!(overlap.meeting_url.is_none());
+    assert_eq!(overlap.calendar_event_url, unknown.calendar_event_url);
+    unknown.calendar_event_url =
+        Some("https://calendar.google.com.example.test/calendar/event".into());
+    assert!(overlap_details(&unknown).calendar_event_url.is_none());
+}
+
+#[test]
+fn explicit_invitation_evidence_wins_over_a_duplicate_with_missing_attendees() {
+    let mut shared = event("shared", 30);
+    shared.reminder_participation = ReminderParticipation::NotInvited;
+    let mut unknown = shared.clone();
+    unknown.id = "unknown".into();
+    unknown.reminder_participation = ReminderParticipation::Unknown;
+    unknown.reminder_account_email = Some("connected@example.test".into());
+    let due = Ledger::default().due(&snapshot(vec![unknown, shared]), NOW, 30);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].1.id, "shared");
 }
 
 #[test]
@@ -235,14 +306,16 @@ async fn reminder_event_reaches_the_existing_bus_with_calendar_account_join_link
     google.id = "google".into();
     google.reminder_account_email = Some("work+calendar@example.test".into());
     let mut snapshot = snapshot(vec![google]);
-    snapshot.sources.insert(CalendarSource::Native, vec![native]);
+    snapshot
+        .sources
+        .insert(CalendarSource::Native, vec![native]);
     let mut due = Ledger::default().due(&snapshot, NOW, 30);
     assert_eq!(due.len(), 1);
     let (occurrence, event) = due.pop().unwrap();
     assert_eq!(event.id, "google");
 
     let mut subscriber = screenpipe_events::subscribe_to_event::<Value>("meeting_about_to_start");
-    publish_reminder(event, occurrence.start - NOW).unwrap();
+    publish_reminder(event, occurrence.start - NOW, Vec::new()).unwrap();
     let payload = tokio::time::timeout(Duration::from_secs(1), subscriber.next())
         .await
         .unwrap()

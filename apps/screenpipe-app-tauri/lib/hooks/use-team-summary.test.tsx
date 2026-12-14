@@ -31,6 +31,19 @@ describe("passive team identity", () => {
     });
     expect(fetcher.mock.calls[0][1].method).toBeUndefined();
   });
+  it("opens the displayed Business workspace under the desktop account without forwarding its token", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply({
+      id: "team/a", name: "Example Studio", plan: "team",
+    })));
+    const { result } = renderHook(() => useTeamSummary({ ...base, clerkId: "user_desktop" }));
+    await waitFor(() => expect(result.current?.label).toBe("Example Studio"));
+    const href = new URL(result.current!.href);
+    expect(href.pathname).toBe("/account/workspace");
+    expect(Object.fromEntries(href.searchParams)).toEqual({
+      plan: "business", team_id: "team/a", desktop_account: "user_desktop",
+    });
+    expect(href.toString()).not.toContain(base.token);
+  });
   it.each([
     ["admin", "team", true],
     ["member", "team", false],

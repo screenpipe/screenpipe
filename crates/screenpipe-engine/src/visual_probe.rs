@@ -389,7 +389,7 @@ mod tests {
                 "stored_allowed_pixels": reopened_allowed,
                 "stored_excluded_pixels": reopened_blocked,
                 "frame_id": stored.frame_id,
-                "strict_capture_without_display_session": restarted.session_id.is_none(),
+                "capture_recovered_after_restart": restarted.captured_at > repeated.captured_at,
             })
         );
 

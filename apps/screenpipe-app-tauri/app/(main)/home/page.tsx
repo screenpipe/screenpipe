@@ -348,6 +348,7 @@ function HomeContent() {
   const enterpriseAccount = getEnterpriseAccount(settings.user);
   const teamEntry = useTeamSummary({
     token: settings.user?.token,
+    clerkId: settings.user?.clerk_id,
     enabled: isSettingsLoaded && isManagedDeploymentResolved && !trialActivationLocked && !isSectionHidden("team") && !isSectionHidden("account"),
     enterprise: isManagedDeployment || Boolean(enterpriseAccount?.team_id),
     orgName: isManagedDeployment ? policy.orgName : enterpriseAccount?.org_name,

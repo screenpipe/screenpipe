@@ -1198,6 +1198,11 @@ impl RecordArgs {
             .unwrap_or(defaults.capture_on_clipboard);
         crate::ui_recorder::UiRecorderConfig {
             enabled: true,
+            pii_removal_scope: if self.use_pii_removal {
+                self.pii_removal_scope
+            } else {
+                PiiRemovalScope::Disabled
+            },
             enable_tree_walker: true,
             record_input_events: true,
             excluded_windows: self.ignored_windows.clone(),

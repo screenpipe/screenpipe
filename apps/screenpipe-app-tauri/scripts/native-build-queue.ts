@@ -568,6 +568,36 @@ async function perform(mode: BuildMode, args: string[]): Promise<number> {
       const config = upstreamTemplate
         ? upstreamMachineEnterpriseConfig(updaterArtifacts)
         : unsignedEnterpriseConfig(updaterArtifacts);
+      const persistenceE2e = env.SCREENPIPE_PERSISTENCE_E2E === "1";
+      if (persistenceE2e && (
+        !env.SCREENPIPE_PERSISTENCE_E2E_PUBLIC_KEY
+        || !env.SCREENPIPE_PERSISTENCE_E2E_PUBLIC_KEY_RAW
+      )) {
+        console.error(
+          "[native-build-queue] persistence E2E requires both disposable public-key forms",
+        );
+        return 2;
+      }
+      const supervisorFeatures = persistenceE2e
+        ? ["--features", "persistence-updater-e2e"]
+        : [];
+      let helperExit = await run([
+        "cargo", "build", "--manifest-path", "src-tauri/Cargo.toml",
+        "--release", "-p", "screenpipe-persistence-supervisor", "--bins",
+        "--target", target, ...supervisorFeatures,
+      ], env);
+      if (helperExit !== 0) return helperExit;
+      const manifestTool = findWindowsManifestTool();
+      if (!manifestTool) {
+        console.error("[native-build-queue] Windows SDK mt.exe is required");
+        return 2;
+      }
+      helperExit = await run([
+        manifestTool,
+        "-manifest", "src-tauri/windows/persistence-supervisor/persistence.manifest",
+        `-outputresource:${join(cargoTargetRoot(), target, "release", "remove-screenpipe-persistence.exe")};#1`,
+      ], env);
+      if (helperExit !== 0) return helperExit;
       if (build) {
         const buildArgs = [
           "bun", "tauri", "build", "--no-bundle", "--target", target,

@@ -618,11 +618,20 @@ private func testJoinScreenDetailChoice() {
     """
     let notification = OverlayNotification.parse(json)!
     let join = notification.actions[0]
-    expect(notification.showsJoinOptions && !notification.prefersHD, "missing history starts with standard capture and both options")
+    expect(notification.showsRecordingOptions && !notification.prefersHD, "missing history starts with standard capture and both options")
     let remembered = OverlayNotification.parse(json.replacingOccurrences(of: "\"id\":\"choice\"", with: "\"id\":\"choice\",\"meetingJoinMode\":\"remember\",\"meetingJoinLastChoice\":\"hd\""))!
-    expect(remembered.showsJoinOptions && remembered.prefersHD, "remembered HD must become the one-click action")
+    expect(remembered.showsRecordingOptions && remembered.prefersHD, "remembered HD must become the one-click action")
     let ask = OverlayNotification.parse(json.replacingOccurrences(of: "\"id\":\"choice\"", with: "\"id\":\"choice\",\"meetingJoinMode\":\"ask\",\"meetingJoinLastChoice\":\"hd\""))!
-    expect(!ask.showsJoinOptions && !ask.prefersHD, "ask must keep both actions directly available")
+    expect(ask.showsRecordingOptions && ask.asksForRecordingChoice && !ask.prefersHD, "ask must offer a menu without a default")
+    let detectedJSON = """
+    {"id":"detected","title":"meeting detected","actions":[{"id":"open-live-notes","label":"open note","type":"deeplink","url":"screenpipe://meeting/42","primary":true},{"id":"record-hd","label":"open note + HD","type":"api","url":"/capture/hd/start","method":"POST","body":{"meetingId":42},"deeplinkUrl":"screenpipe://meeting/42"}]}
+    """
+    let detected = OverlayNotification.parse(detectedJSON)!
+    expect(detected.showsRecordingOptions, "detected meetings must use the same dropdown")
+    expect(detected.recordingAction?.id == "open-live-notes", "opening the note must remain the default")
+    expect(detected.hdRecordingAction == detected.actions[1], "detected HD must preserve the capture and note payload")
+    let detectedWithoutHD = OverlayNotification.parse(detectedJSON.replacingOccurrences(of: "/capture/hd/start", with: "/unrelated"))!
+    expect(!detectedWithoutHD.showsRecordingOptions, "a single open-note action must not show a dropdown")
     let displayed = notification.displayActions
     expect(displayed.count == 2, "meeting must expose two one-click join choices")
     expect(displayed[0] == join, "ordinary Join must remain unchanged")
@@ -640,7 +649,7 @@ private func testJoinScreenDetailChoice() {
     expect((payload["screen_detail"] as? [String: Any])?["boundTo"] as? String == "prewarm_pending", "combined Join lost capture scope")
     expect(combined.meetingProvider == .googleMeet, "combined Join lost its icon")
     let withoutHD = OverlayNotification.parse(json.replacingOccurrences(of: "/capture/hd/start", with: "/unrelated"))!
-    expect(!withoutHD.showsJoinOptions, "missing HD must render the regular action directly")
+    expect(!withoutHD.showsRecordingOptions, "missing HD must render the regular action directly")
     expect(withoutHD.screenDetailAction == nil, "unrelated API action must not become a capture setting")
     expect(withoutHD.displayActions == withoutHD.actions, "ineligible notifications must keep their actions")
     expect(withoutHD.joining(withoutHD.actions[0], captureScreenDetail: true) == withoutHD.actions[0], "capture cannot be added without the offered HD action")
@@ -650,6 +659,19 @@ private func testJoinScreenDetailChoice() {
     let unknownPayload = try! JSONSerialization.jsonObject(with: Data(unknownHD.payload.utf8)) as! [String: Any]
     expect(unknownPayload["screen_detail"] != nil, "unknown meeting providers must keep the HD join choice")
     expect(notification.joining(notification.actions[1], captureScreenDetail: true) == notification.actions[1], "non-join actions must stay unchanged")
+}
+
+private func testOverlappingMeetingRows() {
+    let json = """
+    {"id":"stack","title":"meeting starting","actions":[{"id":"primary","label":"Join","type":"meeting_join","url":"https://meet.google.com/example","overlappingMeetings":[{"title":"Support call","detail":"You’re not invited"},{"title":"Product feedback","detail":"You’re invited","action":{"id":"second","label":"Join","type":"meeting_join","url":"https://zoom.us/j/123"}}]}]}
+    """
+    let notification = OverlayNotification.parse(json)!
+    expect(notification.joinAction?.id == "primary", "the primary meeting stays the default")
+    expect(notification.overlaps.count == 2, "both calendar rows should fit")
+    expect(notification.overlaps[0].action == nil, "shared event is context only")
+    expect(notification.overlaps[1].action?.meetingProvider == .zoom, "second invite retains its own join action")
+    expectClose(notification.size(scale: 1.5).height, 201, "the closed stack shows only its edges")
+    expectClose(notification.size(scale: 1.5, stackExpanded: true).height, 354, "the open stack reserves scaled space")
 }
 
 @main
@@ -678,6 +700,7 @@ struct ShortcutReminderTests {
         testAttachmentStacking()
         testAttachmentStaysOnScreen()
         testJoinScreenDetailChoice()
+        testOverlappingMeetingRows()
         testMeetingProviderIcons()
         testMeetingJoinNotification()
         testWireContract()
