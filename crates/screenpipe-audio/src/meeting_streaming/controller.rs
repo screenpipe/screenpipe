@@ -285,14 +285,16 @@ pub fn start_meeting_streaming_loop(
                     if let Some(session) = active.as_mut() {
                         note_live_transcript(&audio_tap, session, event.data.meeting_id);
                     }
-                    if !config.persist_finals {
-                        continue;
-                    }
+                    let persist_finals = config.persist_finals;
                     let db = db.clone();
                     let on_insert = on_insert.clone();
                     tokio::spawn(async move {
                         let mut final_segment = event.data;
-                        if pii_removal_scope == PiiRemovalScope::SecretsOnly {
+                        append_live_meeting_final_to_raw_ledger(&final_segment).await;
+                        if !persist_finals {
+                            return;
+                        }
+                        if pii_removal_scope != PiiRemovalScope::Disabled {
                             pii_removal_scope.redact_in_place(&mut final_segment.transcript);
                         }
                         persist_live_final_with_retry(db, final_segment, on_insert).await;
@@ -565,6 +567,40 @@ async fn mark_live_covered_chunks(db: &Arc<DatabaseManager>, meeting_id: i64) {
             );
         }
     }
+}
+
+async fn append_live_meeting_final_to_raw_ledger(event: &MeetingTranscriptFinal) {
+    if !screenpipe_core::raw_capture_ledger::is_enabled() || event.transcript.trim().is_empty() {
+        return;
+    }
+    let mut context = serde_json::json!({
+        "device_name": event.device_name,
+        "device_type": event.device_type,
+        "capture_timestamp": event.captured_at.timestamp().max(0),
+        "diarization_provider": event.provider,
+        "stream_id": if event.stream_id.is_empty() { "legacy" } else { &event.stream_id },
+        "item_id": event.item_id,
+    });
+    if let Some(ref model) = event.model {
+        context["model"] = serde_json::Value::String(model.clone());
+    }
+    if let Some(ref speaker_id) = event.session_speaker_id {
+        context["session_speaker_id"] = serde_json::Value::String(speaker_id.clone());
+    }
+    let speaker = event
+        .speaker_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or(event.session_speaker_id.as_deref());
+    crate::transcription::append_raw_transcript(
+        event.captured_at,
+        context,
+        &event.transcript,
+        speaker,
+        &[],
+    )
+    .await;
 }
 
 async fn persist_live_final_with_retry(
@@ -1695,5 +1731,126 @@ mod tests {
             effective.model.as_deref(),
             Some("selected transcription engine")
         );
+    }
+
+    #[tokio::test]
+    async fn live_meeting_streaming_appends_unredacted_final_with_speaker_metadata_and_redacts_sqlite_only(
+    ) {
+        let _ledger = crate::transcription::RAW_TRANSCRIPT_LEDGER_TEST_LOCK
+            .lock()
+            .await;
+        use screenpipe_core::raw_capture_ledger as ledger;
+
+        struct DisableLedger;
+        impl Drop for DisableLedger {
+            fn drop(&mut self) {
+                ledger::disable();
+            }
+        }
+
+        let spool = tempfile::tempdir().unwrap();
+        ledger::configure(
+            spool.path().to_owned(),
+            "live-stream-ws".into(),
+            "live-stream-dev".into(),
+        )
+        .unwrap();
+        let _disable_ledger = DisableLedger;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(
+            DatabaseManager::new(
+                dir.path().join("db.sqlite").to_str().unwrap(),
+                Default::default(),
+            )
+            .await
+            .unwrap(),
+        );
+        let meeting_id = db
+            .insert_meeting("Zoom", "audio_process", Some("Weekly Sync"), None)
+            .await
+            .unwrap();
+
+        let audio_tap = test_audio_tap();
+        let audio_rx = audio_tap.subscribe();
+        let engine_ref = Arc::new(RwLock::new(None));
+        let loop_handle = start_meeting_streaming_loop(
+            MeetingStreamingConfig {
+                enabled: true,
+                provider: MeetingStreamingProvider::Disabled,
+                persist_finals: true,
+                ..Default::default()
+            },
+            audio_tap,
+            audio_rx,
+            db.clone(),
+            engine_ref,
+            None,
+            PiiRemovalScope::All,
+        );
+        // Yield once so the coordinator subscribes to event streams.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let raw_text = "Contact alice@example.com with password: sample-password";
+        let captured_at = Utc::now();
+        let final_event = MeetingTranscriptFinal {
+            meeting_id,
+            provider: "deepgram-live".into(),
+            model: Some("nova-3".into()),
+            stream_id: "stream_abc123".into(),
+            item_id: "turn_1".into(),
+            device_name: "Built-in Mic (input)".into(),
+            device_type: "input".into(),
+            session_speaker_id: Some("live_0123456789abcdef0123456789abcdef".into()),
+            speaker_name: Some("Alice Example".into()),
+            transcript: raw_text.into(),
+            captured_at,
+        };
+        screenpipe_events::send_event("meeting_transcript_final", final_event).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let count = db
+                    .count_meeting_transcript_segments(meeting_id)
+                    .await
+                    .unwrap_or(0);
+                if count > 0 && !ledger::pending().unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("both raw ledger and SQLite meeting transcript segment must land");
+
+        let pending = ledger::pending().unwrap();
+        assert_eq!(pending.len(), 1);
+        let raw_pkg = String::from_utf8(ledger::read(&pending[0]).unwrap()).unwrap();
+        let mut lines = raw_pkg.lines();
+        let header: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        let entry: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(header["context"]["diarization_provider"], "deepgram-live");
+        assert_eq!(
+            header["context"]["session_speaker_id"],
+            "live_0123456789abcdef0123456789abcdef"
+        );
+        assert_eq!(entry["kind"], "screenpipe.transcript");
+        assert_eq!(entry["speaker"], "Alice Example");
+        assert_eq!(entry["payload"], raw_text);
+
+        let rows = db
+            .query_raw_sql(&format!(
+                "SELECT transcript FROM meeting_transcript_segments WHERE meeting_id = {meeting_id}"
+            ))
+            .await
+            .unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(
+            rows[0]["transcript"],
+            "Contact [EMAIL] with password: [PASSWORD]"
+        );
+
+        loop_handle.abort();
+        db.close().await;
     }
 }

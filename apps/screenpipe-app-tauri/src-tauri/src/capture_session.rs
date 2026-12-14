@@ -23,7 +23,7 @@ use screenpipe_audio::transcription::stt::{
     OpenAICompatibleConfig, DEFAULT_OPENAI_COMPATIBLE_ENDPOINT, DEFAULT_OPENAI_COMPATIBLE_MODEL,
 };
 use screenpipe_engine::{
-    start_meeting_watcher, start_ui_recording_with_optional_db,
+    start_meeting_watcher_with_optional_db, start_ui_recording_with_optional_db,
     vision_manager::{start_monitor_watcher, stop_monitor_watcher, VisionManager},
     RecordingConfig,
 };
@@ -47,6 +47,8 @@ pub struct CaptureSession {
     disk_pressure_data_dir: PathBuf,
     vision_task: Option<tokio::task::JoinHandle<()>>,
     schedule_task: Option<tokio::task::JoinHandle<()>>,
+    audio_pause_task: Option<tokio::task::JoinHandle<()>>,
+    meeting_watcher_task: Option<tokio::task::JoinHandle<()>>,
     ui_recorder_handle: Option<screenpipe_engine::UiRecorderHandle>,
     audio_manager: Arc<screenpipe_audio::audio_manager::AudioManager>,
     audio_disabled: bool,
@@ -289,25 +291,95 @@ impl CaptureSession {
         }
 
         // --- Audio recording ---
-        if !config.disable_audio {
+        let audio_pause_task = if !config.disable_audio {
             let audio_manager_clone = audio_manager.clone();
             let drm_pause = config.pause_on_drm_content;
+            let monitor_watcher_running = vision_task.is_some();
             let mut stop = shutdown_tx.subscribe();
-            tokio::spawn(async move {
+            Some(tokio::spawn(async move {
                 tokio::select! {
                     _ = stop.recv() => return,
                     _ = tokio::time::sleep(Duration::from_secs(1)) => {},
                 }
-                if let Err(e) = audio_manager_clone.start().await {
-                    error!("Failed to start audio manager: {}", e);
-                }
-                if drm_pause && screenpipe_engine::drm_detector::drm_content_paused() {
-                    if let Err(e) = audio_manager_clone.stop_output_devices().await {
-                        warn!("failed to stop SCK audio after late DRM detection: {:?}", e);
+
+                let mut schedule_stopped = screenpipe_engine::schedule_monitor::schedule_paused();
+                let mut drm_stopped = false;
+                if schedule_stopped {
+                    info!("audio startup deferred while outside work-hours schedule");
+                } else {
+                    if let Err(e) = audio_manager_clone.start().await {
+                        error!("Failed to start audio manager: {}", e);
+                    }
+                    if drm_pause && screenpipe_engine::drm_detector::drm_content_paused() {
+                        if let Err(e) = audio_manager_clone.stop_output_devices().await {
+                            warn!("failed to stop SCK audio after late DRM detection: {:?}", e);
+                        } else {
+                            drm_stopped = true;
+                        }
                     }
                 }
-            });
-        }
+
+                // When VisionManager is running, `monitor_watcher` drives
+                // schedule and DRM pause transitions for both vision and audio.
+                // When vision is disabled or unpermitted, keep enforcing both
+                // pause flags on `audio_manager` here until shutdown.
+                if monitor_watcher_running {
+                    return;
+                }
+
+                loop {
+                    tokio::select! {
+                        _ = stop.recv() => return,
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+                    }
+
+                    if screenpipe_engine::schedule_monitor::schedule_paused() {
+                        if !schedule_stopped {
+                            info!("outside work-hours schedule — stopping audio capture");
+                            if let Err(e) = audio_manager_clone.stop().await {
+                                warn!("failed to stop audio for schedule pause: {:?}", e);
+                            }
+                            schedule_stopped = true;
+                        }
+                        continue;
+                    }
+
+                    if schedule_stopped {
+                        info!("within work-hours schedule — resuming audio capture");
+                        if let Err(e) = audio_manager_clone.start().await {
+                            warn!("failed to restart audio after schedule resume: {:?}", e);
+                        }
+                        schedule_stopped = false;
+                        if drm_pause && screenpipe_engine::drm_detector::drm_content_paused() {
+                            if let Err(e) = audio_manager_clone.stop_output_devices().await {
+                                warn!("failed to stop SCK audio for DRM pause: {:?}", e);
+                            } else {
+                                drm_stopped = true;
+                            }
+                        }
+                        continue;
+                    }
+
+                    let drm_now =
+                        drm_pause && screenpipe_engine::drm_detector::drm_content_paused();
+                    if drm_now && !drm_stopped {
+                        if let Err(e) = audio_manager_clone.stop_output_devices().await {
+                            warn!("failed to stop SCK audio for DRM pause: {:?}", e);
+                        } else {
+                            drm_stopped = true;
+                        }
+                    } else if !drm_now && drm_stopped {
+                        if let Err(e) = audio_manager_clone.start_output_devices().await {
+                            warn!("failed to restart SCK audio after DRM clear: {:?}", e);
+                        } else {
+                            drm_stopped = false;
+                        }
+                    }
+                }
+            }))
+        } else {
+            None
+        };
 
         // --- UI event recording ---
         // Gate on accessibility permission before calling start_ui_recording.
@@ -356,24 +428,31 @@ impl CaptureSession {
             }
         };
 
-        if let Some(server) = server {
-            // --- Meeting watcher ---
-            if let Some(meeting_detector) = server.audio_manager.meeting_detector().await {
+        // --- Meeting watcher ---
+        let meeting_watcher_task =
+            if let Some(meeting_detector) = audio_manager.meeting_detector().await {
                 let v2_in_meeting = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let _meeting_watcher = start_meeting_watcher(
-                    server.db.clone(),
+                let manual_meeting = server.map_or_else(
+                    || Arc::new(tokio::sync::RwLock::new(None)),
+                    |s| s.manual_meeting.clone(),
+                );
+                let handle = start_meeting_watcher_with_optional_db(
+                    server.map(|s| s.db.clone()),
                     v2_in_meeting,
-                    server.manual_meeting.clone(),
+                    manual_meeting,
                     shutdown_tx.subscribe(),
                     Some(meeting_detector),
                     close_orphaned_meetings_on_start,
                     config.ignored_meeting_apps.clone(),
                 );
-                info!("meeting watcher started (v2 UI scanning)");
+                info!(database_ready = server.is_some(), "meeting watcher started");
+                Some(handle)
             } else {
                 info!("meeting watcher skipped because meeting detection is disabled");
-            }
+                None
+            };
 
+        if let Some(server) = server {
             // --- Speaker identification ---
             let _speaker_id_handle = screenpipe_engine::start_speaker_identification(
                 server.db.clone(),
@@ -409,6 +488,8 @@ impl CaptureSession {
             disk_pressure_data_dir: data_path,
             vision_task,
             schedule_task,
+            audio_pause_task,
+            meeting_watcher_task,
             ui_recorder_handle,
             audio_manager,
             audio_disabled: config.disable_audio,
@@ -464,6 +545,31 @@ impl CaptureSession {
         if let Some(schedule_task) = self.schedule_task.take() {
             if let Err(error) = schedule_task.await {
                 failures.push(format!("schedule_stop: {error}"));
+            }
+        }
+
+        if let Some(mut audio_pause_task) = self.audio_pause_task.take() {
+            match tokio::time::timeout(Duration::from_secs(5), &mut audio_pause_task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => failures.push(format!("audio_pause_stop: {error}")),
+                Err(_) => {
+                    audio_pause_task.abort();
+                    let _ = audio_pause_task.await;
+                    failures.push("audio_pause_stop_timeout".into());
+                }
+            }
+        }
+
+        if let Some(mut meeting_watcher_task) = self.meeting_watcher_task.take() {
+            match tokio::time::timeout(Duration::from_secs(5), &mut meeting_watcher_task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => failures.push(format!("meeting_watcher_stop: {error}")),
+                Err(_) => {
+                    warn!("Meeting watcher shutdown did not finish within 5s; aborting task");
+                    meeting_watcher_task.abort();
+                    let _ = meeting_watcher_task.await;
+                    failures.push("meeting_watcher_stop_timeout".into());
+                }
             }
         }
 

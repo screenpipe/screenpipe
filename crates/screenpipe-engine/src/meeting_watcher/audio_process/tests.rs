@@ -4967,3 +4967,314 @@ async fn pipeline_suppressed_old_room_on_the_live_session_keeps_the_new_meeting(
         .meeting_end
         .is_none());
 }
+
+#[tokio::test]
+async fn database_free_audio_process_detects_meetings_honors_ignore_list_and_streams_to_raw_ledger()
+{
+    use screenpipe_audio::{
+        audio_manager::{AudioCaptureMode, AudioManagerBuilder},
+        core::{
+            device::{AudioDevice, DeviceType},
+            engine::AudioTranscriptionEngine,
+        },
+        transcription::{deepgram::DeepgramTranscriptionConfig, stt::SAMPLE_RATE},
+        AudioInput,
+    };
+    use screenpipe_core::raw_capture_ledger;
+    use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+    struct CleanupGuard;
+    impl Drop for CleanupGuard {
+        fn drop(&mut self) {
+            raw_capture_ledger::disable();
+        }
+    }
+
+    let _ledger_guard = crate::ui_recorder::tests::LEDGER_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    raw_capture_ledger::disable();
+
+    let spool_dir = tempfile::tempdir().unwrap();
+    let media_dir = tempfile::tempdir().unwrap();
+    raw_capture_ledger::configure(
+        spool_dir.path().to_path_buf(),
+        "db-free-meetings-ws".into(),
+        "db-free-meetings-dev".into(),
+    )
+    .unwrap();
+    let _cleanup = CleanupGuard;
+
+    let raw_text =
+        "Database-free Zoom transcript for owner@example.com with password: sample-password";
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "results": {
+                "channels": [{
+                    "alternatives": [{
+                        "transcript": raw_text,
+                        "words": [
+                            {"word": "database-free", "punctuated_word": "Database-free", "start": 0.0, "end": 0.3, "speaker": 0, "confidence": 0.99},
+                            {"word": "zoom", "punctuated_word": "Zoom", "start": 0.3, "end": 0.4, "speaker": 0, "confidence": 0.99},
+                            {"word": "transcript", "punctuated_word": "transcript", "start": 0.4, "end": 0.6, "speaker": 0, "confidence": 0.99},
+                            {"word": "for", "punctuated_word": "for", "start": 0.6, "end": 0.7, "speaker": 0, "confidence": 0.99},
+                            {"word": "owner@example.com", "punctuated_word": "owner@example.com", "start": 0.7, "end": 0.85, "speaker": 0, "confidence": 0.99},
+                            {"word": "with", "punctuated_word": "with", "start": 0.85, "end": 0.9, "speaker": 0, "confidence": 0.99},
+                            {"word": "password", "punctuated_word": "password:", "start": 0.9, "end": 0.95, "speaker": 0, "confidence": 0.99},
+                            {"word": "sample-password", "punctuated_word": "sample-password", "start": 0.95, "end": 1.0, "speaker": 0, "confidence": 0.99}
+                        ]
+                    }]
+                }]
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let detector = Arc::new(MeetingDetector::new());
+    let mut manager = AudioManagerBuilder::new()
+        .is_disabled(true)
+        .audio_capture_mode(AudioCaptureMode::MeetingsOnly)
+        .transcription_engine(AudioTranscriptionEngine::Deepgram)
+        .deepgram_config(Some(DeepgramTranscriptionConfig {
+            endpoint: format!("{}/v1/listen", server.uri()),
+            auth_token: "test".into(),
+            auth_header_prefix: "Bearer",
+        }))
+        .output_path(media_dir.path().to_path_buf())
+        .meeting_detector(detector.clone())
+        .use_pii_removal(true)
+        .build_with_optional_db(None)
+        .await
+        .unwrap();
+    manager.force_speech_vad_for_test();
+
+    let profiles = crate::meeting_watcher::shared::profiles::load_detection_profiles();
+    let t0 = Instant::now();
+    let zoom = zoom_process();
+    let mut tracker = StickyProcessTracker::new(STICKY_PROCESS_WINDOW);
+    let mut suppressed = Vec::new();
+    let mut state = AudioProcessMeetingState::Idle;
+    let mut next_ephemeral_id = -2;
+    let mut ephemeral_calendar_binding = None;
+    let mut flap_count = 0;
+    let in_meeting = AtomicBool::new(false);
+    let manual_meeting = tokio::sync::RwLock::new(None);
+    let detector_opt = Some(detector.clone());
+
+    // 1. `ignored_meeting_apps` suppresses Zoom even without SQLite.
+    let ignored_terms = normalize_ignored_meeting_apps(&["zoom".to_string()]);
+    let (ignored_candidates, ignored_live) = build_candidates_with_optional_db(
+        None,
+        &profiles,
+        &ignored_terms,
+        &[zoom.clone()],
+        &mut tracker,
+        &mut suppressed,
+        &state,
+        t0,
+    )
+    .await;
+    assert!(ignored_candidates.is_empty());
+    assert!(ignored_live.is_empty());
+    assert!(!detector.is_in_meeting());
+
+    // 2. Without ignore filter, native Zoom resolves live without SQLite and flips MeetingDetector.
+    let mut tracker = StickyProcessTracker::new(STICKY_PROCESS_WINDOW);
+    let (candidates, live_candidates) = build_candidates_with_optional_db(
+        None,
+        &profiles,
+        &[],
+        &[zoom.clone()],
+        &mut tracker,
+        &mut suppressed,
+        &state,
+        t0,
+    )
+    .await;
+    let (next_state, action) = advance_audio_process_state(
+        state,
+        &live_candidates,
+        &candidates,
+        t0,
+        CANDIDATE_CONFIRM_WINDOW,
+        ENDING_GRACE,
+    );
+    state = next_state;
+    apply_state_action_with_optional_db(
+        action.expect("Zoom live candidate must emit StartMeeting"),
+        None,
+        &mut next_ephemeral_id,
+        &mut ephemeral_calendar_binding,
+        &manual_meeting,
+        &mut state,
+        &mut suppressed,
+        &mut flap_count,
+        &in_meeting,
+        &detector_opt,
+        None,
+        None,
+        &[],
+        t0,
+        Utc::now(),
+    )
+    .await;
+    assert!(matches!(
+        state,
+        AudioProcessMeetingState::Active { meeting_id: -2, .. }
+    ));
+    assert!(detector.is_in_meeting());
+    assert_eq!(
+        detector.active_meeting(),
+        Some(screenpipe_audio::meeting_detector::ActiveMeeting {
+            pid: Some(7),
+            bundle_id: Some("us.zoom.xos".to_string()),
+            manual: false,
+        })
+    );
+
+    // 3. Drive AudioManager (db=None, MeetingsOnly) and confirm unredacted raw ledger transcript.
+    let (recordings, transcripts) = manager.start_central_handlers_for_test().await.unwrap();
+    let capture = AudioInput {
+        data: Arc::new((0..16000).map(|n| (n as f32 * 0.1).sin() * 0.1).collect()),
+        sample_rate: SAMPLE_RATE,
+        channels: 1,
+        device: Arc::new(AudioDevice::new("Zoom Mic".into(), DeviceType::Input)),
+        capture_timestamp: 1_700_000_555,
+    };
+    manager.send_audio_input_for_test(capture.clone()).await;
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if !raw_capture_ledger::pending().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("database-free meeting transcript must append to raw_capture_ledger");
+
+    let items = raw_capture_ledger::pending().unwrap();
+    assert_eq!(items.len(), 1);
+    let plain = String::from_utf8(raw_capture_ledger::read(&items[0]).unwrap()).unwrap();
+    let mut lines = plain.lines();
+    let header: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    let entry: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(header["context"]["device_name"], "Zoom Mic");
+    assert_eq!(header["context"]["diarization_provider"], "deepgram");
+    assert_eq!(entry["speaker"], "SPEAKER_00");
+    assert_eq!(entry["payload"], raw_text);
+
+    // 4. Auto-end / EndMeeting without database clears detector so post-meeting audio is dropped.
+    handle_auto_end_request_with_optional_db(
+        MeetingAutoEndRequest {
+            meeting_id: -2,
+            reason: Some("inactivity".into()),
+        },
+        None,
+        &manual_meeting,
+        &mut state,
+        &mut suppressed,
+        &in_meeting,
+        &detector_opt,
+    )
+    .await;
+    assert!(matches!(state, AudioProcessMeetingState::Idle));
+    assert!(!detector.is_in_meeting());
+
+    let before_chunks = manager.metrics.snapshot().chunks_received;
+    manager.send_audio_input_for_test(capture).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while manager.metrics.snapshot().chunks_received <= before_chunks {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    recordings.abort();
+    transcripts.abort();
+    manager.shutdown().await.unwrap();
+
+    // 5. Browser room-change without database transitions ephemeral ID (-2 -> -3) and keeps detector active.
+    let chrome = chrome_process();
+    let chrome_key = ProcessKey::from_process(&chrome).unwrap();
+    let mut room_state = AudioProcessMeetingState::Idle;
+    let mut room_ephemeral_id = -2;
+    apply_state_action_with_optional_db(
+        AudioProcessStateAction::StartMeeting {
+            platform: "Google Meet".into(),
+            session_key: chrome_key.clone(),
+            meeting_url: Some(ROOM_A.into()),
+            first_seen_at: t0,
+            is_browser: true,
+            pid: chrome.pid,
+            bundle_id: chrome.bundle_id.clone(),
+        },
+        None,
+        &mut room_ephemeral_id,
+        &mut ephemeral_calendar_binding,
+        &manual_meeting,
+        &mut room_state,
+        &mut suppressed,
+        &mut flap_count,
+        &in_meeting,
+        &detector_opt,
+        None,
+        None,
+        &[],
+        t0,
+        Utc::now(),
+    )
+    .await;
+    assert_eq!(active_or_ending_meeting_id(&room_state), Some(-2));
+
+    let next_room_candidate = ResolvedMeetingCandidate::Browser {
+        platform: "Google Meet".into(),
+        meeting_url: ROOM_B.into(),
+        browser_app: "Google Chrome".into(),
+        session_key: chrome_key,
+        first_seen_at: t0 + Duration::from_secs(5),
+        process: chrome,
+        live_evidence: true,
+    };
+    let rooms = HashSet::new();
+    let mut room_tracker = RoomChangeTracker::default();
+    let policy = RoomChangePolicy {
+        confirm_window: ROOM_CHANGE_CONFIRM_WINDOW,
+        prompt_window: ROOM_CHANGE_PROMPT_WINDOW,
+        calendar_confirm_window: ROOM_CHANGE_CALENDAR_CONFIRM_WINDOW,
+        calendar_room_identities: &rooms,
+        calendar_boundary_crossed: false,
+    };
+    let room_action = detect_room_change(
+        &room_state,
+        &[next_room_candidate],
+        &mut room_tracker,
+        t0 + Duration::from_secs(5),
+        &policy,
+    )
+    .expect("ephemeral browser meeting must detect room change without database");
+    apply_state_action_with_optional_db(
+        room_action,
+        None,
+        &mut room_ephemeral_id,
+        &mut ephemeral_calendar_binding,
+        &manual_meeting,
+        &mut room_state,
+        &mut suppressed,
+        &mut flap_count,
+        &in_meeting,
+        &detector_opt,
+        None,
+        None,
+        &[],
+        t0 + Duration::from_secs(5),
+        Utc::now(),
+    )
+    .await;
+    assert_eq!(active_or_ending_meeting_id(&room_state), Some(-3));
+    assert!(detector.is_in_meeting());
+}

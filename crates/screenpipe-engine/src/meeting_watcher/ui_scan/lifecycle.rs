@@ -185,8 +185,8 @@ pub(crate) fn handle_no_apps_running(
 /// the next scan interval (the slow no-apps idle rate, or the base rate while
 /// Ending/Confirming).
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn handle_no_apps_path(
-    db: &DatabaseManager,
+pub(crate) async fn handle_no_apps_path_with_optional_db(
+    db: Option<&DatabaseManager>,
     manual_meeting: &tokio::sync::RwLock<Option<i64>>,
     detector: &Option<Arc<screenpipe_audio::meeting_detector::MeetingDetector>>,
     in_meeting_flag: &AtomicBool,
@@ -218,7 +218,12 @@ pub(crate) async fn handle_no_apps_path(
         // a recent (output) chunk must be paired with RMS-gated voice
         // activity, else the continuously-written silent tap chunks would
         // keep an ended call alive forever here too.
-        let recent_output_chunk = db.has_recent_output_audio(30).await.unwrap_or(false);
+        let recent_output_chunk = match db {
+            Some(db) => db.has_recent_output_audio(30).await.unwrap_or(false),
+            None => detector
+                .as_ref()
+                .is_some_and(|d| d.output_chunk_within(30_000)),
+        };
         let recent_voice_activity = detector
             .as_ref()
             .is_none_or(|d| d.audio_active_within(AUDIO_GATE_WINDOW.as_millis() as u64));
@@ -235,7 +240,7 @@ pub(crate) async fn handle_no_apps_path(
         *flap_count = flap_count.saturating_add(1);
     }
     *state = new_state;
-    if let Some(meeting_id) = ended_id {
+    if let (Some(db), Some(meeting_id)) = (db, ended_id) {
         let now = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
         match db
             .end_meeting_with_typed_text(meeting_id, &now, true, None)
@@ -262,6 +267,8 @@ pub(crate) async fn handle_no_apps_path(
                 error!("meeting v2: failed to end meeting {}: {}", meeting_id, e);
             }
         }
+    } else if matches!(*state, MeetingState::Idle) && was_ending {
+        *flap_count = 0;
     }
     sync_meeting_flag(
         matches!(*state, MeetingState::Active { .. }),
@@ -293,6 +300,71 @@ pub(crate) async fn handle_no_apps_path(
 /// it with overlapping calendar data, replaces the placeholder meeting id in
 /// state, and emits detection telemetry. `EndMeeting` performs the natural
 /// grace-timeout end (end_reason left NULL so the merge window still applies).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn apply_state_action_with_optional_db(
+    action: StateAction,
+    db: Option<&DatabaseManager>,
+    next_ephemeral_meeting_id: &mut i64,
+    manual_meeting: &tokio::sync::RwLock<Option<i64>>,
+    state: &mut MeetingState,
+    flap_count: &mut u32,
+    last_explicit_stop_id: Option<i64>,
+    calendar_events: &[CalendarEventSignal],
+    scan_results: &[ScanResult],
+    has_output_audio: bool,
+) {
+    if let Some(db) = db {
+        apply_state_action(
+            action,
+            db,
+            manual_meeting,
+            state,
+            flap_count,
+            last_explicit_stop_id,
+            calendar_events,
+            scan_results,
+            has_output_audio,
+        )
+        .await;
+        return;
+    }
+
+    match action {
+        StateAction::StartMeeting { app } => {
+            *flap_count = 0;
+            let meeting_id = *next_ephemeral_meeting_id;
+            *next_ephemeral_meeting_id -= 1;
+            info!(
+                "meeting v2: meeting started without database (ephemeral_id={}, app={})",
+                meeting_id, app
+            );
+            if let MeetingState::Active {
+                app: ref a,
+                started_at,
+                last_seen,
+                is_browser,
+                ..
+            } = *state
+            {
+                *state = MeetingState::Active {
+                    meeting_id,
+                    app: a.clone(),
+                    started_at,
+                    last_seen,
+                    is_browser,
+                };
+            }
+        }
+        StateAction::EndMeeting { meeting_id } => {
+            *flap_count = 0;
+            info!(
+                "meeting v2: meeting ended without database (ephemeral_id={})",
+                meeting_id
+            );
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply_state_action(
     action: StateAction,

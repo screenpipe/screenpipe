@@ -2994,7 +2994,7 @@ mod scroll_burst_tests {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -3407,7 +3407,7 @@ mod tests {
         assert_eq!(snap.avg_nodes_per_walk, 0);
     }
 
-    static LEDGER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static LEDGER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     struct LedgerTestGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 

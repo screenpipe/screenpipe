@@ -40,6 +40,56 @@ pub(crate) fn handle_stop_signal(
     }
 }
 
+pub(crate) async fn handle_auto_end_request_with_optional_db(
+    request: MeetingAutoEndRequest,
+    db: Option<&DatabaseManager>,
+    manual_meeting: &tokio::sync::RwLock<Option<i64>>,
+    state: &mut MeetingState,
+    current_interval: &mut Duration,
+    in_meeting_flag: &AtomicBool,
+    detector: &Option<Arc<screenpipe_audio::meeting_detector::MeetingDetector>>,
+) {
+    if let Some(db) = db {
+        handle_auto_end_request(
+            request,
+            db,
+            manual_meeting,
+            state,
+            current_interval,
+            in_meeting_flag,
+            detector,
+        )
+        .await;
+        return;
+    }
+
+    let manual_matches = { *manual_meeting.read().await == Some(request.meeting_id) };
+    let detector_matches = matches!(
+        &*state,
+        MeetingState::Active { meeting_id, .. }
+            | MeetingState::Ending { meeting_id, .. }
+            if *meeting_id == request.meeting_id
+    );
+    if manual_matches || detector_matches {
+        info!(
+            "meeting v2: auto-ended inactive live meeting without database (id={}, reason={})",
+            request.meeting_id,
+            request.reason.as_deref().unwrap_or("unknown")
+        );
+        if manual_matches {
+            let mut manual = manual_meeting.write().await;
+            if *manual == Some(request.meeting_id) {
+                *manual = None;
+            }
+        }
+        if detector_matches {
+            *state = MeetingState::Idle;
+            *current_interval = IDLE_APPS_SCAN_INTERVAL;
+        }
+        sync_meeting_flag(false, in_meeting_flag, detector);
+    }
+}
+
 /// Handle an auto-end request for an inactive live meeting.
 ///
 /// Ends the meeting in the DB (typed-text preserved, reason = auto-end) when the

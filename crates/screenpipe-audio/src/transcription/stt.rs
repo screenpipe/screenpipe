@@ -433,6 +433,27 @@ pub async fn run_stt(
         .await
     {
         Ok(output) => {
+            let speaker_label = (!segment.embedding.is_empty()
+                && crate::speaker::identify_gate::speaker_identify_decision(
+                    crate::speaker::identify_gate::segment_duration_secs(
+                        segment.start,
+                        segment.end,
+                    ),
+                ) != crate::speaker::identify_gate::SpeakerIdentifyDecision::Skip)
+                .then(|| {
+                    segment
+                        .speaker
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .map(|id| format!("speaker:{id}"))
+                        .or_else(|| {
+                            (!segment.speaker.trim().is_empty()
+                                && !segment.speaker.trim().eq_ignore_ascii_case("unknown"))
+                            .then(|| segment.speaker.trim().to_string())
+                        })
+                })
+                .flatten();
             let diarization_segments = offset_diarization_segments(output, segment.start);
             let result = TranscriptionResult {
                 input: AudioInput {
@@ -452,7 +473,8 @@ pub async fn run_stt(
                 diarization_provider: diarization_segments.diarization_provider,
                 diarization_segments: diarization_segments.diarization_segments,
             };
-            super::handle_new_transcript::append_live_transcript(&result).await;
+            super::handle_new_transcript::append_live_transcript(&result, speaker_label.as_deref())
+                .await;
             Ok(result)
         }
         Err(e) => {

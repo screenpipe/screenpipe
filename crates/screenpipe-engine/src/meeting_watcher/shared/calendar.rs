@@ -386,6 +386,15 @@ pub(crate) async fn resolve_calendar_binding(
     now: DateTime<Utc>,
     observed_meeting_url: Option<&str>,
 ) -> Option<CalendarBinding> {
+    resolve_calendar_binding_with_optional_db(Some(db), events, now, observed_meeting_url).await
+}
+
+pub(crate) async fn resolve_calendar_binding_with_optional_db(
+    db: Option<&DatabaseManager>,
+    events: &[CalendarEventSignal],
+    now: DateTime<Utc>,
+    observed_meeting_url: Option<&str>,
+) -> Option<CalendarBinding> {
     let selection = select_calendar_event(events, now, observed_meeting_url);
     let Some(binding) = selection.binding else {
         if observed_meeting_url
@@ -407,6 +416,9 @@ pub(crate) async fn resolve_calendar_binding(
         selection.exact_candidates,
         !binding.key.contains('|')
     );
+    let Some(db) = db else {
+        return Some(binding);
+    };
     match db.meeting_id_for_calendar_event(&binding.key).await {
         Ok(None) => Some(binding),
         Ok(Some(owner)) => {

@@ -559,13 +559,10 @@ pub async fn reconcile_untranscribed(
             }
         };
         let mut full_text = transcription_output.transcription;
-        // Apply the explicit opt-in to deferred text before the ledger or
-        // recovery journal can persist it.
-        if pii_removal_scope == PiiRemovalScope::SecretsOnly {
-            pii_removal_scope.redact_in_place(&mut full_text);
-        }
-        // This is newly recognized text. Journal replay only persists existing
-        // results and never passes through this boundary.
+        // Commit newly recognized text (and provider speaker metadata) to the
+        // raw capture ledger immediately and unredacted. Journal replay only
+        // persists existing results and never passes through this boundary, and
+        // on-device PII redaction runs strictly on the local SQLite branch below.
         if screenpipe_core::raw_capture_ledger::is_enabled() && !full_text.trim().is_empty() {
             let captured_at = valid_chunks[0].timestamp;
             crate::transcription::append_raw_transcript(
@@ -582,7 +579,13 @@ pub async fn reconcile_untranscribed(
                     "source_chunk_timestamps": valid_chunks.iter().map(|chunk| chunk.timestamp).collect::<Vec<_>>(),
                 }),
                 &full_text,
-            ).await;
+                None,
+                &transcription_output.diarization_segments,
+            )
+            .await;
+        }
+        if pii_removal_scope != PiiRemovalScope::Disabled {
+            pii_removal_scope.redact_in_place(&mut full_text);
         }
 
         // Silent audio. Two outcomes here, both important:
@@ -666,7 +669,7 @@ pub async fn reconcile_untranscribed(
             }
         }
 
-        if pii_removal_scope == PiiRemovalScope::SecretsOnly {
+        if pii_removal_scope != PiiRemovalScope::Disabled {
             for segment in &mut diarization_segments {
                 pii_removal_scope.redact_in_place(&mut segment.transcription);
             }
@@ -3493,5 +3496,123 @@ mod tests {
             rss_endpoints.into_iter().map(mib).collect::<Vec<_>>(),
             footprint_endpoints.into_iter().map(mib).collect::<Vec<_>>(),
         );
+    }
+
+    #[tokio::test]
+    async fn reconciliation_appends_unredacted_transcript_and_speaker_metadata_before_sqlite_pii_redaction(
+    ) {
+        use crate::transcription::deepgram::DeepgramTranscriptionConfig;
+        use screenpipe_core::raw_capture_ledger as ledger;
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let _ledger = crate::transcription::RAW_TRANSCRIPT_LEDGER_TEST_LOCK
+            .lock()
+            .await;
+        let _reconciliation = RECONCILIATION_TEST_LOCK.lock().await;
+        let spool = tempfile::tempdir().unwrap();
+        ledger::configure(
+            spool.path().to_owned(),
+            "reconcile-ws".into(),
+            "reconcile-dev".into(),
+        )
+        .unwrap();
+        struct DisableLedger;
+        impl Drop for DisableLedger {
+            fn drop(&mut self) {
+                ledger::disable();
+            }
+        }
+        let _disable_ledger = DisableLedger;
+
+        let raw_text = "Email jane@example.com with password: sample-password";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "results": {
+                    "channels": [{
+                        "alternatives": [{
+                            "transcript": raw_text,
+                            "words": [
+                                {"word": "email", "punctuated_word": "Email", "start": 0.0, "end": 0.2, "speaker": 1, "confidence": 0.97},
+                                {"word": "jane@example.com", "punctuated_word": "jane@example.com", "start": 0.2, "end": 0.5, "speaker": 1, "confidence": 0.97},
+                                {"word": "with", "punctuated_word": "with", "start": 0.5, "end": 0.6, "speaker": 1, "confidence": 0.97},
+                                {"word": "password", "punctuated_word": "password:", "start": 0.6, "end": 0.8, "speaker": 1, "confidence": 0.97},
+                                {"word": "sample-password", "punctuated_word": "sample-password", "start": 0.8, "end": 1.0, "speaker": 1, "confidence": 0.97}
+                            ]
+                        }]
+                    }]
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = DatabaseManager::new(
+            &tmp.path().join("db.sqlite").to_string_lossy(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let timestamp = Utc::now() - chrono::Duration::minutes(20);
+        let path = tmp.path().join("Mic (input)_2026-01-01_00-00-00.mp4");
+        let samples: Vec<f32> = (0..16000).map(|n| (n as f32 * 0.1).sin() * 0.1).collect();
+        write_audio_to_file(&samples, 16000, &path, false).unwrap();
+        db.get_or_insert_audio_chunk(&path.to_string_lossy(), Some(timestamp))
+            .await
+            .unwrap();
+
+        let engine = TranscriptionEngine::new(
+            Arc::new(AudioTranscriptionEngine::Deepgram),
+            Some(DeepgramTranscriptionConfig {
+                endpoint: format!("{}/v1/listen", server.uri()),
+                auth_token: "test".into(),
+                auth_header_prefix: "Bearer",
+            }),
+            None,
+            Vec::new(),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+
+        let sweep = reconcile_untranscribed(
+            &db,
+            &engine,
+            None,
+            Arc::new(AudioTranscriptionEngine::Deepgram),
+            None,
+            Some(tmp.path()),
+            None,
+            None,
+            PiiRemovalScope::SecretsOnly,
+        )
+        .await;
+        assert_eq!(sweep.processed_chunks, 1);
+
+        let pending = ledger::pending().unwrap();
+        assert_eq!(pending.len(), 1);
+        let raw_pkg = String::from_utf8(ledger::read(&pending[0]).unwrap()).unwrap();
+        let mut lines = raw_pkg.lines();
+        let header: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        let entry: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(header["context"]["diarization_provider"], "deepgram");
+        assert_eq!(entry["speaker"], "SPEAKER_01");
+        assert_eq!(
+            entry["payload"], raw_text,
+            "raw capture ledger must remain unredacted even under SecretsOnly"
+        );
+
+        let rows = db
+            .query_raw_sql("SELECT transcription FROM audio_transcriptions")
+            .await
+            .unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(
+            rows[0]["transcription"],
+            "Email jane@example.com with password: [PASSWORD]"
+        );
+
+        db.close().await;
     }
 }
