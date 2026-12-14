@@ -489,6 +489,7 @@ impl RecordingConfig {
             .unwrap_or(defaults.capture_on_clipboard);
         crate::ui_recorder::UiRecorderConfig {
             enabled: true,
+            pii_removal_scope: self.pii_removal_scope,
             enable_tree_walker: true,
             record_input_events: true,
             excluded_windows: self.ignored_windows.clone(),

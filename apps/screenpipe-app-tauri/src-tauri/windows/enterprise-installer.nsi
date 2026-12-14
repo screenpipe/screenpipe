@@ -36,6 +36,7 @@ ${StrCase}
 ${StrLoc}
 
 {{#if installer_hooks}}
+!define SCREENPIPE_CUSTOM_ENTERPRISE_INSTALLER
 !include "{{installer_hooks}}"
 {{/if}}
 
@@ -90,7 +91,7 @@ Var ScopeCurrentRadio
 Var ScopeAllRadio
 Var ScopeAdminLabel
 Var InstallDirControl
-Var MachineElevation
+Var ExplicitAllUsers
 Var IncomingInstallDir
 Var CurrentUserDefaultDir
 Var AllUsersDefaultDir
@@ -616,6 +617,24 @@ Function SetAllUsersScope
   ${EndIf}
 FunctionEnd
 
+Function DetectExplicitAllUsersChoice
+  StrCpy $ExplicitAllUsers ""
+  ${GetParameters} $0
+  ${StrCase} $0 $0 "U"
+  ; /ARGS and everything following it belong to the app, not setup. Never
+  ; treat a quoted passthrough substring as installer scope intent.
+  StrCpy $0 " $0 "
+  ${StrLoc} $1 $0 " /ARGS" ">"
+  ${If} $1 != ""
+    StrCpy $0 $0 $1
+  ${EndIf}
+  StrCpy $0 "$0 "
+  ${StrLoc} $1 $0 " /SPALLUSERS " ">"
+  ${If} $1 != ""
+    StrCpy $ExplicitAllUsers 1
+  ${EndIf}
+FunctionEnd
+
 Function DetectExistingInstall
   StrCpy $ExistingScope ""
   StrCpy $ExistingInstallDir ""
@@ -700,6 +719,7 @@ Function DetectExistingInstall
       Goto existing_install_detected
     ${EndIf}
     ${If} $UpdateMode = 1
+    ${AndIf} $InstallScope != "all"
       ; Ordinary Enterprise updates migrate a legacy machine install without
       ; modifying its protected files or HKLM uninstall registration.
       StrCpy $MachineToUserMigration 1
@@ -733,7 +753,7 @@ Function DetectExistingInstall
   ${EndIf}
   ${If} $ExistingScope == "all"
     Call SetAllUsersScope
-  ${Else}
+  ${ElseIf} $ExistingScope == "current"
     Call SetCurrentUserScope
   ${EndIf}
 FunctionEnd
@@ -768,6 +788,7 @@ Function SyncInstallDirectory
 FunctionEnd
 
 Function SelectCurrentUserScope
+  StrCpy $ExplicitAllUsers ""
   Call SyncInstallDirectory
   StrCpy $0 $INSTDIR
   Call SetCurrentUserScope
@@ -779,6 +800,7 @@ Function SelectCurrentUserScope
 FunctionEnd
 
 Function SelectAllUsersScope
+  StrCpy $ExplicitAllUsers 1
   Call SyncInstallDirectory
   StrCpy $0 $INSTDIR
   Call SetAllUsersScope
@@ -848,6 +870,9 @@ Function ElevateMachineInstall
   ${ElseIf} $MaintenanceKeep = 1
     StrCpy $2 "$2 /SPMAINTKEEP"
   ${EndIf}
+  ${If} $ExplicitAllUsers = 1
+    StrCpy $2 "/SPALLUSERS $2"
+  ${EndIf}
   FileOpen $0 "$PLUGINSDIR\screenpipe-elevate-input.txt" w
   FileWriteUTF16LE /BOM $0 '$EXEPATH$\r$\n'
   FileWriteUTF16LE $0 '$2$\r$\n'
@@ -856,7 +881,7 @@ Function ElevateMachineInstall
   FileOpen $0 "$PLUGINSDIR\screenpipe-elevate.ps1" w
   FileWriteUTF16LE /BOM $0 '$$ErrorActionPreference = "Stop"$\r$\n'
   FileWriteUTF16LE $0 '$$i = Get-Content -LiteralPath "$PLUGINSDIR\screenpipe-elevate-input.txt" -Encoding Unicode$\r$\n'
-  FileWriteUTF16LE $0 '$$s = [System.Diagnostics.ProcessStartInfo]::new(); $$s.FileName = $$i[0]; $$s.Arguments = $$i[1] + " /SPALLUSERS /P /D=" + $$i[2]; $$s.UseShellExecute = $$true; $$s.Verb = "runas"$\r$\n'
+  FileWriteUTF16LE $0 '$$s = [System.Diagnostics.ProcessStartInfo]::new(); $$s.FileName = $$i[0]; $$s.Arguments = $$i[1] + " /P /D=" + $$i[2]; $$s.UseShellExecute = $$true; $$s.Verb = "runas"$\r$\n'
   FileWriteUTF16LE $0 'try { $$p = [System.Diagnostics.Process]::Start($$s); $$p.WaitForExit(); exit $$p.ExitCode } catch { $$e = $$_.Exception; while ($$e -and -not ($$e -is [System.ComponentModel.Win32Exception])) { $$e = $$e.InnerException }; if ($$e) { exit $$e.NativeErrorCode }; exit 2 }$\r$\n'
   FileClose $0
   nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "$PLUGINSDIR\screenpipe-elevate.ps1"'
@@ -1028,6 +1053,16 @@ Function .onInit
   !insertmacro SetContext
 
   !if "${INSTALLMODE}" == "both"
+    ; A fresh ordinary setup is always per-user unless this invocation carries
+    ; the explicit all-users choice. Elevation alone and an old HKLM key are
+    ; never consent to enroll protected machine updates.
+    Call SetCurrentUserScope
+    ; Scope intent must be known before legacy-machine migration is considered.
+    ; The GUI handoff adds this same switch, so both entry points converge here.
+    Call DetectExplicitAllUsersChoice
+    ${If} $ExplicitAllUsers != ""
+      Call SetAllUsersScope
+    ${EndIf}
     Call DetectExistingInstall
     ${If} $MachineToUserMigration = 1
       StrCpy $INSTDIR $CurrentUserDefaultDir
@@ -1035,10 +1070,6 @@ Function .onInit
       StrCpy $INSTDIR $IncomingInstallDir
     ${ElseIf} $ExistingInstallDir != ""
       StrCpy $INSTDIR $ExistingInstallDir
-    ${EndIf}
-    ${GetOptions} $CMDLINE "/SPALLUSERS" $MachineElevation
-    ${IfNot} ${Errors}
-      Call SetAllUsersScope
     ${EndIf}
     ${If} $MachineToUserMigration != 1
     ${AndIf} $IncomingInstallDir == ""
@@ -1224,6 +1255,13 @@ Section Install
     File /oname=${SCREENPIPE_USER_MAIN_BINARY} "${MAINBINARYSRCPATH}"
   ${Else}
     File "${MAINBINARYSRCPATH}"
+    ${If} $ExplicitAllUsers = 1
+      ; Both signed helpers are built beside the Enterprise executable before bundling.
+      !searchreplace SP_SERVICE_SOURCE "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "screenpipe-persistence-supervisor.exe"
+      !searchreplace SP_REMOVER_SOURCE "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "remove-screenpipe-persistence.exe"
+      File /oname=screenpipe-persistence-supervisor.exe "${SP_SERVICE_SOURCE}"
+      File /oname=remove-screenpipe-persistence.exe "${SP_REMOVER_SOURCE}"
+    ${EndIf}
   ${EndIf}
 
   ; Copy resources
@@ -1470,6 +1508,11 @@ Section Uninstall
   ; Delete the app directory and its content from disk
   ; Copy main executable
   Delete "$INSTDIR\$InstalledMainBinaryName"
+
+  ${If} $InstalledMainBinaryName == "${MAINBINARYNAME}.exe"
+    Delete "$INSTDIR\screenpipe-persistence-supervisor.exe"
+    Delete "$INSTDIR\remove-screenpipe-persistence.exe"
+  ${EndIf}
 
   ; Delete resources
   {{#each resources}}

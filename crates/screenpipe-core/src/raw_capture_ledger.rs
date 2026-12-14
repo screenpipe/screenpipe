@@ -8,15 +8,28 @@ use crate::raw_capture_metrics as metrics;
 use anyhow::Result;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Mutex},
 };
 use uuid::Uuid;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiEventSpoolDiagnostic {
+    pub operation: &'static str,
+    pub occurred_at: DateTime<Utc>,
+    pub error_kind: String,
+    pub os_error: Option<i32>,
+    pub pending_events: usize,
+}
+
+static UI_EVENT_SPOOL_DIAGNOSTIC: LazyLock<Mutex<Option<UiEventSpoolDiagnostic>>> =
+    LazyLock::new(|| Mutex::new(None));
 
 static SPOOL: LazyLock<arc_swap::ArcSwapOption<Spool>> =
     LazyLock::new(arc_swap::ArcSwapOption::empty);
@@ -90,6 +103,46 @@ pub fn source_id() -> Option<Uuid> {
 
 pub fn encode_base64(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
+}
+
+pub fn record_ui_event_spool_failure(error: &anyhow::Error, pending_events: usize) {
+    let (error_kind, os_error) = match error.downcast_ref::<std::io::Error>() {
+        Some(io_error) => (format!("{:?}", io_error.kind()), io_error.raw_os_error()),
+        None => ("other".to_string(), None),
+    };
+    let mut slot = UI_EVENT_SPOOL_DIAGNOSTIC
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *slot = Some(UiEventSpoolDiagnostic {
+        operation: "ui_event_spool_write",
+        occurred_at: Utc::now(),
+        error_kind,
+        os_error,
+        pending_events,
+    });
+}
+
+pub fn record_ui_event_spool_recovered() {
+    let mut slot = UI_EVENT_SPOOL_DIAGNOSTIC
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut diag) = *slot {
+        diag.pending_events = 0;
+    }
+}
+
+pub fn clear_ui_event_spool_diagnostic() {
+    let mut slot = UI_EVENT_SPOOL_DIAGNOSTIC
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *slot = None;
+}
+
+pub fn ui_event_spool_diagnostic() -> Option<UiEventSpoolDiagnostic> {
+    UI_EVENT_SPOOL_DIAGNOSTIC
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 pub fn append(captured_at: DateTime<Utc>, context: Value, entries: Vec<Value>) -> Result<()> {

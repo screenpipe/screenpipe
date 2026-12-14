@@ -179,7 +179,7 @@ async fn install_windows_update(
 /// The website's /rollback endpoint returns a manifest with a fake high version
 /// so the updater accepts it as an "update".
 pub async fn install_specific_version(app: &tauri::AppHandle, version: &str) -> Result<(), String> {
-    if crate::enterprise_persistence::installed() {
+    if crate::enterprise_persistence::update_managed() {
         return Err(
             "rollback is unavailable for persistence-managed enterprise installations".to_string(),
         );
@@ -322,7 +322,7 @@ fn update_route(app: &tauri::AppHandle) -> EnterpriseUpdateRoute {
     let mode = settings
         .as_ref()
         .and_then(|settings| enterprise_app_update_policy(settings)["mode"].as_str());
-    enterprise_update_route_for(mode, crate::enterprise_persistence::installed())
+    enterprise_update_route_for(mode, crate::enterprise_persistence::update_managed())
 }
 
 fn require_update_route(
