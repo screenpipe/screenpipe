@@ -391,6 +391,9 @@ where
             let ax_capture = stored_tree_snapshot.map(|tree| {
                 let mut ax_context = context.clone();
                 ax_context["app_name"] = serde_json::json!(tree.app_name);
+                ax_context["app_id"] = serde_json::json!(tree.app_id);
+                ax_context["executable"] = serde_json::json!(tree.executable);
+                ax_context["app_version"] = serde_json::json!(tree.app_version);
                 ax_context["window_name"] = serde_json::json!(tree.window_name);
                 ax_context["browser_url"] = serde_json::json!(tree.browser_url);
                 (tree.timestamp, ax_context)
@@ -1019,11 +1022,29 @@ where
     }))
 }
 
+pub(crate) const fn raw_capture_platform() -> &'static str {
+    #[cfg(target_os = "macos")]
+    return "macos";
+    #[cfg(target_os = "windows")]
+    return "windows";
+    #[cfg(target_os = "linux")]
+    return "linux";
+}
+
+pub(crate) fn with_raw_ledger_identity(mut config: TreeWalkerConfig) -> TreeWalkerConfig {
+    if raw_capture_ledger::is_enabled() {
+        config.capture_app_identity = true;
+    }
+    config
+}
+
 fn raw_screen_metadata<Db>(
     ctx: &CaptureContextWithDb<'_, Db>,
     tree: Option<&TreeSnapshot>,
 ) -> (serde_json::Value, Option<serde_json::Value>) {
+    let platform = raw_capture_platform();
     let mut context = serde_json::json!({
+        "platform": platform,
         "monitor_id": ctx.monitor_id,
         "device_name": ctx.device_name,
         "capture_trigger": ctx.capture_trigger,
@@ -1034,11 +1055,26 @@ fn raw_screen_metadata<Db>(
         context["app_name"] = serde_json::json!(ctx.app_name);
         context["window_name"] = serde_json::json!(ctx.window_name);
         context["browser_url"] = serde_json::json!(ctx.browser_url);
+        if let Some(snapshot) = tree.filter(|_| ctx.ax_screenshot_coherent) {
+            context["app_id"] = serde_json::json!(snapshot.app_id);
+            context["executable"] = serde_json::json!(snapshot.executable);
+            context["app_version"] = serde_json::json!(snapshot.app_version);
+        }
     }
     let ax = tree.map(|snapshot| {
+        let browser_url = if ctx.ax_screenshot_coherent && ctx.monitor_hosts_focus {
+            snapshot.browser_url.as_deref().or(ctx.browser_url)
+        } else {
+            snapshot.browser_url.as_deref()
+        };
         serde_json::json!({
+            "platform": platform,
             "app_name": snapshot.app_name,
+            "app_id": snapshot.app_id,
+            "executable": snapshot.executable,
+            "app_version": snapshot.app_version,
             "window_name": snapshot.window_name,
+            "browser_url": browser_url,
             "text": snapshot.text_content,
             "nodes": snapshot.nodes,
             "truncated": snapshot.truncated,
@@ -1052,6 +1088,7 @@ fn raw_screen_metadata<Db>(
 ///
 /// This is a blocking operation that should be spawned on a blocking thread.
 pub fn walk_accessibility_tree(config: &TreeWalkerConfig) -> screenpipe_a11y::tree::TreeWalkResult {
+    let config = with_raw_ledger_identity(config.clone());
     #[cfg(target_os = "windows")]
     {
         thread_local! {
@@ -1065,14 +1102,14 @@ pub fn walk_accessibility_tree(config: &TreeWalkerConfig) -> screenpipe_a11y::tr
                 *slot = Some(create_tree_walker(config.clone()));
             }
             let walker = slot.as_mut().expect("cached walker initialized");
-            walker.update_config(config.clone());
+            walker.update_config(config);
             run_accessibility_tree_walk(walker.as_ref())
         });
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        let walker = create_tree_walker(config.clone());
+        let walker = create_tree_walker(config);
         run_accessibility_tree_walk(walker.as_ref())
     }
 }
@@ -1476,8 +1513,11 @@ mod tests {
         db.close().await;
     }
 
+    static RAW_LEDGER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn raw_capture_persists_screenshot_and_ax_without_database() -> Result<()> {
+        let _ledger_guard = RAW_LEDGER_TEST_LOCK.lock().await;
         let tmp = TempDir::new()?;
         let jpeg_dir = tmp.path().join("snapshots");
         let writer = SnapshotWriter::new(&jpeg_dir, 80, 1920);
@@ -1595,6 +1635,130 @@ mod tests {
             assert_eq!(ax["nodes"][0]["value"], "me@example.com");
         }
         assert_eq!((pairs, screenshots_only, ax_only), (1, 3, 3));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn raw_capture_attaches_unredacted_app_identity_while_sqlite_branch_redacts() -> Result<()>
+    {
+        let _ledger_guard = RAW_LEDGER_TEST_LOCK.lock().await;
+        let tmp = TempDir::new()?;
+        let writer = SnapshotWriter::new(tmp.path().join("snapshots"), 80, 1920);
+        let db = DatabaseManager::new("sqlite::memory:", Default::default()).await?;
+
+        assert!(!with_raw_ledger_identity(TreeWalkerConfig::default()).capture_app_identity);
+        raw_capture_ledger::configure(
+            tmp.path().join("spool"),
+            "workspace".into(),
+            "device".into(),
+        )?;
+        struct DisableLedger;
+        impl Drop for DisableLedger {
+            fn drop(&mut self) {
+                raw_capture_ledger::disable();
+            }
+        }
+        let _disable_ledger = DisableLedger;
+        assert!(with_raw_ledger_identity(TreeWalkerConfig::default()).capture_app_identity);
+
+        let mut tree = make_snap(vec![AccessibilityTreeNode {
+            role: "AXStaticText".into(),
+            text: "Email alice@example.com about release".into(),
+            value: Some("alice@example.com".into()),
+            ..Default::default()
+        }]);
+        tree.app_name = "Slack".into();
+        tree.app_id = Some("com.tinyspeck.slackmacgap".into());
+        tree.executable = Some("Slack".into());
+        tree.app_version = Some("4.39.95".into());
+        tree.window_name = "DM alice@example.com".into();
+        tree.browser_url = Some("https://app.slack.com/client/T1/C1?user=alice@example.com".into());
+
+        let mut ctx = CaptureContext {
+            db: &db,
+            snapshot_writer: &writer,
+            image: test_image(),
+            captured_at: Utc::now(),
+            monitor_id: 3,
+            device_name: "raw_identity_fork_monitor",
+            app_name: Some("Slack"),
+            window_name: Some("DM alice@example.com"),
+            browser_url: Some("https://app.slack.com/client/T1/C1?user=alice@example.com"),
+            document_path: None,
+            focused: true,
+            capture_trigger: "app_switch",
+            pii_removal_scope: PiiRemovalScope::All,
+            languages: vec![],
+            elements_ref_frame_id: None,
+            screenshot_disabled: true,
+            in_meeting: false,
+            monitor_hosts_focus: true,
+            ax_screenshot_coherent: true,
+            focused_window_bounds: None,
+        };
+
+        let result = paired_capture(&ctx, Some(&tree), None).await?;
+        let (sqlite_text, _) = db.get_frame_accessibility_data(result.frame_id).await?;
+        let sqlite_text = sqlite_text.expect("SQLite frame text");
+        assert!(sqlite_text.contains("[EMAIL]"));
+        assert!(!sqlite_text.contains("alice@example.com"));
+
+        // Detached AX tree after focus change keeps its own identity and never
+        // inherits the newly focused window's browser_url or app_name.
+        let mut detached = tree.clone();
+        detached.browser_url = None;
+        detach_tree_from_pixels(&mut detached);
+        ctx.device_name = "raw_identity_detached_monitor";
+        ctx.app_name = Some("Arc");
+        ctx.window_name = Some("Other Window");
+        ctx.browser_url = Some("https://unrelated.example/path");
+        ctx.ax_screenshot_coherent = false;
+        paired_capture(&ctx, Some(&detached), None).await?;
+
+        let mut coherent_checked = false;
+        let mut detached_checked = false;
+        for item in raw_capture_ledger::pending()? {
+            let body = String::from_utf8(raw_capture_ledger::read(&item)?)?;
+            let records = body
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<serde_json::Result<Vec<serde_json::Value>>>()?;
+            let device = records[0]["context"]["device_name"].as_str();
+            if device == Some("raw_identity_fork_monitor") {
+                let ax: serde_json::Value =
+                    serde_json::from_str(records[1]["payload"].as_str().unwrap())?;
+                assert_eq!(records[0]["context"]["platform"], raw_capture_platform());
+                assert_eq!(records[0]["context"]["app_id"], "com.tinyspeck.slackmacgap");
+                assert_eq!(records[0]["context"]["executable"], "Slack");
+                assert_eq!(records[0]["context"]["app_version"], "4.39.95");
+                assert_eq!(ax["platform"], raw_capture_platform());
+                assert_eq!(ax["app_name"], "Slack");
+                assert_eq!(ax["app_id"], "com.tinyspeck.slackmacgap");
+                assert_eq!(ax["executable"], "Slack");
+                assert_eq!(ax["app_version"], "4.39.95");
+                assert_eq!(ax["window_name"], "DM alice@example.com");
+                assert_eq!(
+                    ax["browser_url"],
+                    "https://app.slack.com/client/T1/C1?user=alice@example.com"
+                );
+                assert_eq!(ax["text"], "Email alice@example.com about release");
+                assert_eq!(ax["nodes"][0]["value"], "alice@example.com");
+                coherent_checked = true;
+            } else if device == Some("raw_identity_detached_monitor") {
+                let ax: serde_json::Value =
+                    serde_json::from_str(records[1]["payload"].as_str().unwrap())?;
+                assert_eq!(records[0]["context"]["app_name"], "Slack");
+                assert_eq!(records[0]["context"]["app_id"], "com.tinyspeck.slackmacgap");
+                assert!(records[0]["context"]["browser_url"].is_null());
+                assert_eq!(ax["platform"], raw_capture_platform());
+                assert_eq!(ax["app_id"], "com.tinyspeck.slackmacgap");
+                assert_eq!(ax["executable"], "Slack");
+                assert!(ax["browser_url"].is_null());
+                detached_checked = true;
+            }
+        }
+        assert!(coherent_checked && detached_checked);
+        db.close().await;
         Ok(())
     }
 
