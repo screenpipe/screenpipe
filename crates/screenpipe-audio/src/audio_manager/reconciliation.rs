@@ -559,13 +559,9 @@ pub async fn reconcile_untranscribed(
             }
         };
         let mut full_text = transcription_output.transcription;
-        // Apply the explicit opt-in to deferred text before the ledger or
-        // recovery journal can persist it.
-        if pii_removal_scope == PiiRemovalScope::SecretsOnly {
-            pii_removal_scope.redact_in_place(&mut full_text);
-        }
-        // This is newly recognized text. Journal replay only persists existing
-        // results and never passes through this boundary.
+        // Commit unredacted transcript + speaker turns to raw_capture_ledger before
+        // any on-device PII scrubbing or SQLite persistence (SCR-1464 Boundaries 1 & 2).
+        // Journal replay only persists existing results and never passes through this boundary.
         if screenpipe_core::raw_capture_ledger::is_enabled() && !full_text.trim().is_empty() {
             let captured_at = valid_chunks[0].timestamp;
             crate::transcription::append_raw_transcript(
@@ -582,7 +578,13 @@ pub async fn reconcile_untranscribed(
                     "source_chunk_timestamps": valid_chunks.iter().map(|chunk| chunk.timestamp).collect::<Vec<_>>(),
                 }),
                 &full_text,
-            ).await;
+                &transcription_output.diarization_segments,
+            )
+            .await;
+        }
+        // Apply local PII redaction only for local SQLite / recovery journal persistence.
+        if pii_removal_scope == PiiRemovalScope::SecretsOnly {
+            pii_removal_scope.redact_in_place(&mut full_text);
         }
 
         // Silent audio. Two outcomes here, both important:

@@ -278,28 +278,51 @@ pub(crate) async fn set_structured_output_feedback_handler(
             .map_err(|error| {
                 internal_error(format!("failed to encode feedback snapshot: {error}"))
             })?;
-        let context = serde_json::to_string(&json!({
+        let context_value = json!({
             "artifact_output_id": payload.artifact_output_id,
             "artifact_version": payload.artifact_version,
-        }))
-        .map_err(|error| internal_error(format!("failed to encode feedback context: {error}")))?;
+        });
+        let context = serde_json::to_string(&context_value).map_err(|error| {
+            internal_error(format!("failed to encode feedback context: {error}"))
+        })?;
+        let feedback_id = format!(
+            "structured_output:{}:{}:{}",
+            target_id, payload.artifact_output_id, payload.artifact_version
+        );
+        let producer_ref = format!("pipe:{}", target.bound_pipe);
+        let rating_str = match rating {
+            OutputFeedbackRating::Up => "up",
+            OutputFeedbackRating::Down => "down",
+        };
+        let captured_at = chrono::DateTime::parse_from_rfc3339(&current.created_at)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or_else(|_| chrono::Utc::now());
+        crate::routes::ai_feedback::append_raw_feedback_at_admission(
+            captured_at,
+            &feedback_id,
+            "structured_output",
+            &target_id,
+            Some(&target_version),
+            Some(&producer_ref),
+            "local-user",
+            rating_str,
+            current.correction.as_deref(),
+            current.output_payload.as_ref(),
+            &context_value,
+            &current.created_at,
+            &current.created_at,
+        )
+        .await;
         state
             .db
             .upsert_feedback(&DbFeedbackRecord {
-                id: format!(
-                    "structured_output:{}:{}:{}",
-                    target_id, payload.artifact_output_id, payload.artifact_version
-                ),
+                id: feedback_id,
                 target_kind: "structured_output".to_string(),
                 target_id: target_id.clone(),
                 target_version: Some(target_version.clone()),
-                producer_ref: Some(format!("pipe:{}", target.bound_pipe)),
+                producer_ref: Some(producer_ref),
                 actor_id: "local-user".to_string(),
-                rating: match rating {
-                    OutputFeedbackRating::Up => "up",
-                    OutputFeedbackRating::Down => "down",
-                }
-                .to_string(),
+                rating: rating_str.to_string(),
                 comment: current.correction.clone(),
                 snapshot,
                 context,

@@ -105,6 +105,114 @@ pub fn encode_base64(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)
 }
 
+pub struct RawMemoryEntry<'a> {
+    pub memory_key: &'a str,
+    pub memory_id: Option<i64>,
+    pub created_at: &'a str,
+    pub updated_at: &'a str,
+    pub content: &'a str,
+    pub source: &'a str,
+    pub tags: &'a [String],
+    pub importance: f64,
+    pub frame_id: Option<i64>,
+}
+
+pub fn append_memory(captured_at: DateTime<Utc>, memory: RawMemoryEntry<'_>) -> Result<()> {
+    if !is_enabled() {
+        return Ok(());
+    }
+    let mut body = json!({
+        "memory_key": memory.memory_key,
+        "created_at": memory.created_at,
+        "updated_at": memory.updated_at,
+        "content": memory.content,
+        "source": memory.source,
+        "tags": memory.tags,
+        "importance": memory.importance,
+        "frame_id": memory.frame_id,
+    });
+    if let Some(id) = memory.memory_id {
+        body["memory_id"] = json!(id);
+    }
+    let entry = json!({
+        "kind": "screenpipe.memory",
+        "schema_version": 1,
+        "media_type": "application/json",
+        "encoding": "utf8",
+        "payload": serde_json::to_string(&body)?,
+    });
+    append(captured_at, json!({}), vec![entry])
+}
+
+pub fn deterministic_feedback_id(
+    target_kind: &str,
+    target_id: &str,
+    target_version: Option<&str>,
+    actor_id: &str,
+) -> String {
+    let input = serde_json::to_vec(&(
+        "screenpipe.feedback.v1",
+        target_kind,
+        target_id,
+        target_version.unwrap_or(""),
+        actor_id,
+    ))
+    .expect("tuple of strings is always serializable");
+    let digest = Sha256::digest(&input);
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes).to_string()
+}
+
+pub struct RawFeedbackEntry<'a> {
+    pub feedback_id: &'a str,
+    pub target_kind: &'a str,
+    pub target_id: &'a str,
+    pub target_version: Option<&'a str>,
+    pub producer_ref: Option<&'a str>,
+    pub actor_id: &'a str,
+    pub rating: &'a str,
+    pub comment: Option<&'a str>,
+    pub snapshot: Option<&'a Value>,
+    pub context: &'a Value,
+    pub created_at: &'a str,
+    pub updated_at: &'a str,
+}
+
+pub fn append_feedback(captured_at: DateTime<Utc>, feedback: RawFeedbackEntry<'_>) -> Result<()> {
+    if !is_enabled() {
+        return Ok(());
+    }
+    let mut body = json!({
+        "feedback_id": feedback.feedback_id,
+        "target_kind": feedback.target_kind,
+        "target_id": feedback.target_id,
+        "target_version": feedback.target_version,
+        "producer_ref": feedback.producer_ref,
+        "actor_id": feedback.actor_id,
+        "rating": feedback.rating,
+        "context": feedback.context,
+        "created_at": feedback.created_at,
+        "updated_at": feedback.updated_at,
+    });
+    if let Some(comment) = feedback.comment {
+        body["comment"] = json!(comment);
+    }
+    if let Some(snapshot) = feedback.snapshot {
+        body["snapshot"] = snapshot.clone();
+    }
+    let entry = json!({
+        "kind": "screenpipe.feedback",
+        "schema_version": 1,
+        "media_type": "application/json",
+        "encoding": "utf8",
+        "payload": serde_json::to_string(&body)?,
+    });
+    append(captured_at, json!({}), vec![entry])
+}
+
 pub fn record_ui_event_spool_failure(error: &anyhow::Error, pending_events: usize) {
     let (error_kind, os_error) = match error.downcast_ref::<std::io::Error>() {
         Some(io_error) => (format!("{:?}", io_error.kind()), io_error.raw_os_error()),
@@ -271,8 +379,11 @@ fn sync_parent(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn local_package_wakes_uploader_and_snapshot_flush_keeps_new_captures() -> Result<()> {
+        let _lock = TEST_LOCK.lock().await;
         let dir = tempfile::tempdir()?;
         let configure = || configure(dir.path().to_owned(), "qa".into(), "desktop".into());
         configure()?;
@@ -310,6 +421,87 @@ mod tests {
         let remaining = pending()?;
         assert_eq!(remaining.len(), 1);
         assert_ne!(remaining[0].id, item.id);
+        disable();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn memory_and_feedback_helpers_emit_unredacted_v1_entries_and_stable_feedback_ids(
+    ) -> Result<()> {
+        let _lock = TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir()?;
+        configure(dir.path().to_owned(), "qa".into(), "desktop".into())?;
+        let now = Utc::now();
+        let now_str = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let tags = vec!["ops".to_string(), "contact:jane@example.com".to_string()];
+        append_memory(
+            now,
+            RawMemoryEntry {
+                memory_key: "mem-key-1",
+                memory_id: Some(7),
+                created_at: &now_str,
+                updated_at: &now_str,
+                content: "Contact jane@example.com for deploy",
+                source: "user",
+                tags: &tags,
+                importance: 0.9,
+                frame_id: Some(42),
+            },
+        )?;
+        let fb_id =
+            deterministic_feedback_id("notification", "daily-recap", Some("v1"), "local-user");
+        assert_eq!(
+            fb_id,
+            deterministic_feedback_id("notification", "daily-recap", Some("v1"), "local-user")
+        );
+        let snapshot_val = json!({"body": "Sent to jane@example.com"});
+        let ctx_val = json!({"session": "s-1"});
+        append_feedback(
+            now,
+            RawFeedbackEntry {
+                feedback_id: &fb_id,
+                target_kind: "notification",
+                target_id: "daily-recap",
+                target_version: Some("v1"),
+                producer_ref: Some("pipe:daily-recap"),
+                actor_id: "local-user",
+                rating: "down",
+                comment: Some("Remove jane@example.com"),
+                snapshot: Some(&snapshot_val),
+                context: &ctx_val,
+                created_at: &now_str,
+                updated_at: &now_str,
+            },
+        )?;
+        let items = pending()?;
+        assert_eq!(items.len(), 2);
+        let entries: Vec<Value> = items
+            .iter()
+            .map(|item| {
+                let text = String::from_utf8(read(item).unwrap()).unwrap();
+                serde_json::from_str(text.lines().nth(1).unwrap()).unwrap()
+            })
+            .collect();
+        let mem_entry = entries
+            .iter()
+            .find(|e| e["kind"] == "screenpipe.memory")
+            .unwrap();
+        assert_eq!(mem_entry["schema_version"], 1);
+        let mem_payload: Value = serde_json::from_str(mem_entry["payload"].as_str().unwrap())?;
+        assert_eq!(mem_payload["memory_key"], "mem-key-1");
+        assert_eq!(
+            mem_payload["content"],
+            "Contact jane@example.com for deploy"
+        );
+
+        let fb_entry = entries
+            .iter()
+            .find(|e| e["kind"] == "screenpipe.feedback")
+            .unwrap();
+        assert_eq!(fb_entry["schema_version"], 1);
+        let fb_payload: Value = serde_json::from_str(fb_entry["payload"].as_str().unwrap())?;
+        assert_eq!(fb_payload["feedback_id"], fb_id);
+        assert_eq!(fb_payload["comment"], "Remove jane@example.com");
         disable();
         Ok(())
     }

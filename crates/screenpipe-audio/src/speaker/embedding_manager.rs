@@ -31,6 +31,7 @@ pub struct EmbeddingManager {
     speakers: HashMap<usize, Array1<f32>>,
     speaker_examples: HashMap<usize, Vec<Array1<f32>>>,
     speaker_counts: HashMap<usize, usize>,
+    speaker_names: HashMap<usize, String>,
     next_speaker_id: usize,
 }
 
@@ -41,6 +42,7 @@ impl EmbeddingManager {
             speakers: HashMap::new(),
             speaker_examples: HashMap::new(),
             speaker_counts: HashMap::new(),
+            speaker_names: HashMap::new(),
             next_speaker_id: 1,
         }
     }
@@ -113,6 +115,7 @@ impl EmbeddingManager {
         self.speakers.clear();
         self.speaker_examples.clear();
         self.speaker_counts.clear();
+        self.speaker_names.clear();
         self.next_speaker_id = 1;
     }
 
@@ -120,12 +123,25 @@ impl EmbeddingManager {
     /// The speaker is inserted with the next available ID.
     /// Seeded speakers count against the max_speakers limit.
     pub fn seed_speaker(&mut self, embedding: Array1<f32>) -> usize {
+        self.seed_named_speaker(embedding, None)
+    }
+
+    /// Seed a known speaker with an optional display name so raw transcripts
+    /// can emit known speaker identities immediately without querying SQLite.
+    pub fn seed_named_speaker(&mut self, embedding: Array1<f32>, name: Option<String>) -> usize {
         let id = self.next_speaker_id;
         self.speakers.insert(id, embedding.clone());
         self.speaker_examples.insert(id, vec![embedding]);
         self.speaker_counts.insert(id, 1);
+        if let Some(name) = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+            self.speaker_names.insert(id, name);
+        }
         self.next_speaker_id += 1;
         id
+    }
+
+    pub fn speaker_name(&self, speaker_id: usize) -> Option<&str> {
+        self.speaker_names.get(&speaker_id).map(String::as_str)
     }
 
     fn add_speaker(&mut self, embedding: Array1<f32>) -> usize {
@@ -369,6 +385,23 @@ mod tests {
         let id = mgr.seed_speaker(Array1::from_vec(vec![0.0, 0.0, 1.0, 0.0]));
         assert_eq!(id, 1); // IDs reset
         assert_eq!(mgr.speaker_count(), 1);
+    }
+
+    #[test]
+    fn test_seed_named_speaker_and_clear() {
+        let mut mgr = EmbeddingManager::new(4);
+        let alice = mgr.seed_named_speaker(
+            Array1::from_vec(vec![1.0, 0.0, 0.0, 0.0]),
+            Some("  Alice  ".into()),
+        );
+        let unnamed = mgr.seed_named_speaker(
+            Array1::from_vec(vec![0.0, 1.0, 0.0, 0.0]),
+            Some("   ".into()),
+        );
+        assert_eq!(mgr.speaker_name(alice), Some("Alice"));
+        assert_eq!(mgr.speaker_name(unnamed), None);
+        mgr.clear_speakers();
+        assert_eq!(mgr.speaker_name(alice), None);
     }
 
     #[test]

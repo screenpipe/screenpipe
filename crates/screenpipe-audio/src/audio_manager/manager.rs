@@ -2542,7 +2542,8 @@ async fn seed_speakers_from_db(db: &Arc<DatabaseManager>, seg_mgr: &Arc<Segmenta
         Ok(speakers) if !speakers.is_empty() => {
             for (_db_id, name, centroid) in &speakers {
                 let emb = ndarray::Array1::from_vec(centroid.clone());
-                seg_mgr.seed_speaker(emb);
+                let clean_name = (!name.trim().is_empty()).then(|| name.trim().to_string());
+                seg_mgr.seed_named_speaker(emb, clean_name);
                 debug!("seeded speaker '{}' into embedding manager", name);
             }
             info!(
