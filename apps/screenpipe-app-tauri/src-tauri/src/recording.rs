@@ -247,8 +247,10 @@ pub(crate) fn recording_access_allowed(app: &tauri::AppHandle, store: &SettingsS
 }
 
 fn basic_domain_blocks_capture(user: &crate::store::User) -> bool {
-    user.subscription_plan.as_deref() == Some("standard")
-        && user.recording_block_reason.as_deref() == Some("basic_domain_limit")
+    matches!(
+        user.subscription_plan.as_deref(),
+        Some("standard") | Some("none") | None
+    ) && user.recording_block_reason.as_deref() == Some("basic_domain_limit")
 }
 
 fn require_recording_access(app: &tauri::AppHandle, store: &SettingsStore) -> Result<(), String> {
@@ -2304,7 +2306,7 @@ mod spawn_lifecycle_lock_tests {
 #[cfg(test)]
 mod capture_intent_tests {
     #[test]
-    fn basic_domain_blocks_capture_only_for_basic_with_the_explicit_decision() {
+    fn basic_domain_blocks_capture_for_free_and_basic_with_the_explicit_decision() {
         let mut user = crate::store::User {
             subscription_plan: Some("standard".into()),
             ..Default::default()
@@ -2313,6 +2315,10 @@ mod capture_intent_tests {
         user.recording_block_reason = Some("basic_domain_limit".into());
         let saved = serde_json::to_value(&user).unwrap();
         let mut restored = serde_json::from_value::<crate::store::User>(saved).unwrap();
+        assert!(super::basic_domain_blocks_capture(&restored));
+        restored.subscription_plan = Some("none".into());
+        assert!(super::basic_domain_blocks_capture(&restored));
+        restored.subscription_plan = None;
         assert!(super::basic_domain_blocks_capture(&restored));
         restored.subscription_plan = Some("pro".into());
         assert!(!super::basic_domain_blocks_capture(&restored));
