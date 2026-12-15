@@ -784,14 +784,21 @@ pub(crate) fn dispatch_notification_action(json: String) {
             );
             match request.send() {
                 Ok(response) if response.status().is_success() => {}
-                Ok(response) => error!(
-                    status = %response.status(),
-                    "failed to persist native notification feedback"
-                ),
-                Err(error) => error!(
-                    "failed to reach local feedback API from native notification: {}",
-                    error
-                ),
+                Ok(response) => {
+                    error!(
+                        status = %response.status(),
+                        "failed to persist native notification feedback"
+                    );
+                }
+                Err(error) => {
+                    // When database-free capture runs before the local HTTP server
+                    // starts, commit valid feedback directly to the raw ledger.
+                    append_native_feedback_fallback(&payload);
+                    error!(
+                        "failed to reach local feedback API from native notification: {}",
+                        error
+                    );
+                }
             }
         });
         return;
@@ -1117,6 +1124,107 @@ pub(crate) fn dispatch_notification_action(json: String) {
     // still goes to the JS handler. The overlay window owns those because
     // they need access to posthog / localforage.
     let _ = app.emit("native-notification-action", &json);
+}
+
+fn append_native_feedback_fallback(payload: &serde_json::Value) {
+    if !screenpipe_core::raw_capture_ledger::is_enabled() {
+        return;
+    }
+    let clean = |v: Option<&serde_json::Value>| -> Option<String> {
+        let s = v?.as_str()?.trim();
+        (!s.is_empty() && !s.chars().any(char::is_control)).then(|| s.to_string())
+    };
+    let Some(target) = payload.get("target").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let Some(target_kind) = clean(target.get("kind")).map(|s| s.to_ascii_lowercase()) else {
+        return;
+    };
+    if target_kind.chars().count() > 64
+        || !target_kind
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.'))
+    {
+        return;
+    }
+    let Some(target_id) = clean(target.get("id")).filter(|s| s.chars().count() <= 512) else {
+        return;
+    };
+    let target_version = clean(target.get("version"));
+    if target_version
+        .as_ref()
+        .is_some_and(|v| v.chars().count() > 512)
+    {
+        return;
+    }
+    let producer_ref = clean(payload.get("producer_ref"));
+    if producer_ref
+        .as_ref()
+        .is_some_and(|p| p.chars().count() > 256)
+    {
+        return;
+    }
+    let Some(rating) = payload
+        .get("rating")
+        .and_then(|v| v.as_str())
+        .filter(|r| matches!(*r, "up" | "down"))
+    else {
+        return;
+    };
+    let comment = payload
+        .get("comment")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    if comment
+        .as_ref()
+        .is_some_and(|c| rating != "down" || c.chars().count() > 2_000)
+    {
+        return;
+    }
+    let snapshot = payload.get("snapshot").filter(|v| !v.is_null());
+    if snapshot.is_some_and(|v| serde_json::to_string(v).map_or(true, |s| s.len() > 64 * 1024)) {
+        return;
+    }
+    let raw_ctx = payload
+        .get("context")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let context = if raw_ctx.is_object() {
+        raw_ctx
+    } else {
+        serde_json::json!({ "value": raw_ctx })
+    };
+    if serde_json::to_string(&context).map_or(true, |s| s.len() > 16 * 1024) {
+        return;
+    }
+    let now = chrono::Utc::now();
+    let now_str = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let feedback_id = screenpipe_core::raw_capture_ledger::deterministic_feedback_id(
+        &target_kind,
+        &target_id,
+        target_version.as_deref(),
+        "local-user",
+    );
+    if let Err(error) = screenpipe_core::raw_capture_ledger::append_feedback(
+        now,
+        screenpipe_core::raw_capture_ledger::RawFeedbackEntry {
+            feedback_id: &feedback_id,
+            target_kind: &target_kind,
+            target_id: &target_id,
+            target_version: target_version.as_deref(),
+            producer_ref: producer_ref.as_deref(),
+            actor_id: "local-user",
+            rating,
+            comment,
+            snapshot,
+            context: &context,
+            created_at: &now_str,
+            updated_at: &now_str,
+        },
+    ) {
+        warn!("failed to append native feedback to raw ledger: {error}");
+    }
 }
 
 fn is_meeting_deeplink(url: &str) -> bool {
@@ -1902,5 +2010,52 @@ mod tests {
 
             assert_eq!(notification_source_url(&action), Some(expected.to_string()));
         }
+    }
+
+    #[test]
+    fn native_feedback_fallback_commits_valid_feedback_and_rejects_invalid_payloads() {
+        use screenpipe_core::raw_capture_ledger as ledger;
+
+        let dir = tempfile::tempdir().unwrap();
+        ledger::configure(
+            dir.path().to_path_buf(),
+            "ws-native-fb".into(),
+            "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
+        )
+        .unwrap();
+
+        // Up-rating with a comment is invalid per ai_feedback contract and must be ignored.
+        super::append_native_feedback_fallback(&json!({
+            "type": "feedback",
+            "target": { "kind": "notification", "id": "recap-1" },
+            "rating": "up",
+            "comment": "invalid on thumbs up",
+        }));
+        assert!(ledger::pending().unwrap().is_empty());
+
+        // Valid down-rating commits unredacted feedback immediately to raw_capture_ledger.
+        super::append_native_feedback_fallback(&json!({
+            "type": "feedback",
+            "target": { "kind": "notification", "id": "recap-1" },
+            "producer_ref": "pipe:daily-recap",
+            "rating": "down",
+            "comment": "Remove jane.doe@example.com",
+            "snapshot": { "title": "Daily Recap" },
+            "context": { "notification_type": "pipe" },
+        }));
+
+        let items = ledger::pending().unwrap();
+        assert_eq!(items.len(), 1);
+        let raw = String::from_utf8(ledger::read(&items[0]).unwrap()).unwrap();
+        let entry: serde_json::Value = serde_json::from_str(raw.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(entry["kind"], "screenpipe.feedback");
+        let payload: serde_json::Value =
+            serde_json::from_str(entry["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["target_kind"], "notification");
+        assert_eq!(payload["target_id"], "recap-1");
+        assert_eq!(payload["rating"], "down");
+        assert_eq!(payload["comment"], "Remove jane.doe@example.com");
+
+        ledger::disable();
     }
 }
