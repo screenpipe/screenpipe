@@ -179,6 +179,7 @@ pub struct AppState {
     pub ws_connection_count: Arc<AtomicUsize>,
     /// LRU cache for search results (10x faster for repeated queries)
     pub search_cache: SearchCache,
+    pub starred_intervals: Arc<screenpipe_core::starred_intervals::StarredIntervalStore>,
     pub starred_session_writes: tokio::sync::Mutex<()>,
     pub starred_revision: std::sync::atomic::AtomicU64,
     /// Fail-fast admission for uncached `/search` requests. Cache hits bypass
@@ -835,6 +836,29 @@ impl SCServer {
             });
         }
 
+        let starred_intervals =
+            match screenpipe_core::starred_intervals::StarredIntervalStore::open_async(
+                self.screenpipe_dir.clone(),
+            )
+            .await
+            {
+                Ok(store) => store,
+                Err(e) => {
+                    error!(
+                        "Failed to open starred intervals store in {:?}: {}",
+                        self.screenpipe_dir, e
+                    );
+                    let fallback = std::env::temp_dir().join("screenpipe-starred-fallback");
+                    screenpipe_core::starred_intervals::StarredIntervalStore::open_async(fallback)
+                        .await
+                        .expect("open fallback starred intervals store")
+                }
+            };
+        tokio::spawn(crate::routes::starred::reconcile_starred_intervals_with_db(
+            starred_intervals.clone(),
+            protected_db.clone(),
+        ));
+
         let app_state = Arc::new(AppState {
             db: protected_db.clone(),
             history_access: self.history_access.clone(),
@@ -869,6 +893,7 @@ impl SCServer {
             // Search cache: short-lived and byte-bounded. Search payloads can
             // contain large OCR/audio text blobs, so an entry-count capacity
             // still allowed hundreds of MB of typed + serialized responses.
+            starred_intervals,
             starred_session_writes: tokio::sync::Mutex::new(()),
             starred_revision: std::sync::atomic::AtomicU64::new(0),
             search_cache: MokaCache::builder()

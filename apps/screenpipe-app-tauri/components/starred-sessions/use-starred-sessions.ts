@@ -23,6 +23,62 @@ async function request(path: string, init?: RequestInit) {
     throw new Error(result.error || "Could not save the session. Try again.");
   return result;
 }
+
+function hasTauriIpc(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function listStarredSessionsClient(query?: {
+  start_time?: string;
+  end_time?: string;
+  id?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<StarredSession[]> {
+  if (hasTauriIpc()) {
+    const { commands } = await import("@/lib/utils/tauri");
+    const result = await commands.listStarredSessions({
+      start_time: query?.start_time ?? null,
+      end_time: query?.end_time ?? null,
+      id: query?.id ?? null,
+      limit: query?.limit ?? null,
+      offset: query?.offset ?? null,
+    });
+    if (result.status === "error") {
+      throw new Error(result.error || "Could not read starred sessions.");
+    }
+    return result.data;
+  }
+  const params = new URLSearchParams();
+  if (query?.start_time) params.set("start_time", query.start_time);
+  if (query?.end_time) params.set("end_time", query.end_time);
+  if (query?.id) params.set("id", query.id);
+  if (query?.limit != null) params.set("limit", String(query.limit));
+  if (query?.offset != null) params.set("offset", String(query.offset));
+  const suffix = params.toString() ? `?${params}` : "";
+  const result = await request(`/starred-sessions${suffix}`);
+  if (!Array.isArray(result.data))
+    throw new Error("Could not read starred sessions.");
+  return result.data;
+}
+
+async function saveStarredSessionClient(
+  value: SessionWrite,
+): Promise<StarredSession> {
+  if (hasTauriIpc()) {
+    const { commands } = await import("@/lib/utils/tauri");
+    const result = await commands.saveStarredSession(value);
+    if (result.status === "error") {
+      throw new Error(result.error || "Could not save the session. Try again.");
+    }
+    return result.data;
+  }
+  return request("/starred-sessions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(value),
+  });
+}
 export async function exportStarredSession(session: StarredSession) {
   if (Date.parse(session.end) > Date.now())
     throw new Error("End the session before exporting.");
@@ -56,11 +112,9 @@ export function useStarredSessions() {
   const mounted = useRef(false);
   const refresh = useCallback(async () => {
     const epoch = generation.current;
-    const result = await request("/starred-sessions?limit=100");
-    if (!Array.isArray(result.data))
-      throw new Error("Could not read starred sessions.");
+    const data = await listStarredSessionsClient({ limit: 100 });
     if (mounted.current && generation.current === epoch) {
-      setSessions(result.data);
+      setSessions(data);
       setNow(Date.now());
       setReady(true);
       if (!pending.current) setError(null);
@@ -106,11 +160,7 @@ export function useStarredSessions() {
     setError(null);
     pending.current = value;
     try {
-      const result: StarredSession = await request("/starred-sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(value),
-      });
+      const result: StarredSession = await saveStarredSessionClient(value);
       pending.current = null;
       if (mounted.current) {
         setSessions((rows) =>

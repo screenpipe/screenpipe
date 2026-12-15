@@ -52,9 +52,7 @@ pub(crate) fn parse_overlay_anchor(action: &str) -> Option<&str> {
 pub(crate) fn parse_overlay_display(action: &str) -> Option<&str> {
     let display = action.strip_prefix("set_overlay_display:")?;
     let looks_like_uuid = display.len() == 36
-        && display
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() || c == '-')
+        && display.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
         && display
             .char_indices()
             .filter(|(_, c)| *c == '-')
@@ -78,12 +76,16 @@ pub(super) fn install_shortcut_action_callback(app_handle: &tauri::AppHandle) {
     // here rather than adding a second startup hook that could drift.
     crate::native_timeline::set_action_callback(native_timeline_action_callback);
     install_native_timeline_placement(app_handle);
-    if STARRED_STATE_INSTALLED.set(()).is_err() { return; }
+    if STARRED_STATE_INSTALLED.set(()).is_err() {
+        return;
+    }
     use tauri::Listener;
     app_handle.listen("starred-session-state", |event| {
         if let Ok(end) = serde_json::from_str::<Option<String>>(event.payload()) {
-            let until = end.and_then(|value| chrono::DateTime::parse_from_rfc3339(&value).ok())
-                .map(|value| value.timestamp_millis()).unwrap_or(0);
+            let until = end
+                .and_then(|value| chrono::DateTime::parse_from_rfc3339(&value).ok())
+                .map(|value| value.timestamp_millis())
+                .unwrap_or(0);
             native_shortcut_reminder::set_starred_until(until);
         }
     });
@@ -111,12 +113,10 @@ fn install_native_timeline_placement(app_handle: &tauri::AppHandle) {
         let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(event.payload()) else {
             return;
         };
-        payload["historyAccessRestricted"] = serde_json::json!(
-            attach_handle
-                .state::<crate::recording::RecordingState>()
-                .history_access
-                .is_restricted()
-        );
+        payload["historyAccessRestricted"] = serde_json::json!(attach_handle
+            .state::<crate::recording::RecordingState>()
+            .history_access
+            .is_restricted());
         payload["hostWindow"] = serde_json::json!(-1);
         let pointer = host_window_pointer(&attach_handle, &payload);
         if let Some(pointer) = pointer {
@@ -520,7 +520,10 @@ fn run_pipe_from_notification(
                 "transient": true,
             }),
             Err(e) => {
-                error!("failed to run pipe '{}' from notification action: {}", pipe, e);
+                error!(
+                    "failed to run pipe '{}' from notification action: {}",
+                    pipe, e
+                );
                 serde_json::json!({
                     "title": format!("couldn't run {pipe}"),
                     "body": format!("the run request failed: {e}"),
@@ -575,9 +578,7 @@ pub(crate) fn track_native_overlay_event(
     event: &'static str,
     mut props: serde_json::Value,
 ) {
-    if let Some(analytics) =
-        app.try_state::<std::sync::Arc<crate::analytics::AnalyticsManager>>()
-    {
+    if let Some(analytics) = app.try_state::<std::sync::Arc<crate::analytics::AnalyticsManager>>() {
         let analytics = std::sync::Arc::clone(&analytics);
         if let Some(obj) = props.as_object_mut() {
             obj.insert("surface".into(), serde_json::json!("native_overlay"));
@@ -1005,10 +1006,7 @@ pub(crate) fn dispatch_notification_action(json: String) {
             .and_then(|v| v.as_str())
             == Some("record-hd")
     {
-        let body = parsed
-            .as_ref()
-            .and_then(|v| v.get("body"))
-            .cloned();
+        let body = parsed.as_ref().and_then(|v| v.get("body")).cloned();
         let deeplink_url = parsed
             .as_ref()
             .and_then(|v| v.get("deeplinkUrl").or_else(|| v.get("deeplink_url")))
@@ -1312,48 +1310,10 @@ fn stop_native_overlay_meeting(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-// The native menu uses the same engine writes as the webview and CLI. This
-// runs on the existing callback worker, never the macOS UI thread.
+// The native menu shares the same durable starred-interval store + raw capture
+// ledger path as the shortcut, webview, and local API, without requiring SQLite.
 fn native_star_session(app: &tauri::AppHandle, minutes: u32, hd: bool) -> Result<(), String> {
-    use crate::recording::local_api_context_from_app;
-    let api = local_api_context_from_app(app);
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let now = chrono::Utc::now();
-    let body = if minutes == 0 {
-        let response = api
-            .apply_auth_blocking(
-                client
-                    .get(api.url("/starred-sessions"))
-                    .query(&[("start_time", now.to_rfc3339())]),
-            )
-            .send()
-            .map_err(|e| e.to_string())?
-            .error_for_status()
-            .map_err(|e| e.to_string())?;
-        let value: serde_json::Value = response.json().map_err(|e| e.to_string())?;
-        let mut row = value["data"]
-            .as_array()
-            .and_then(|a| a.first())
-            .cloned()
-            .ok_or("No active starred session")?;
-        row["end"] = serde_json::json!(now);
-        row
-    } else {
-        serde_json::json!({"id":uuid::Uuid::new_v4().to_string(),"start":now,"end":now+chrono::Duration::minutes(minutes as i64),"hd_requested":hd,"revision":0})
-    };
-    let response = api
-        .apply_auth_blocking(client.post(api.url("/starred-sessions")).json(&body))
-        .send()
-        .map_err(|e| e.to_string())?;
-    if !response.status().is_success() {
-        return Err(
-            "Could not save the session. Open session controls to check its current state.".into(),
-        );
-    }
-    Ok(())
+    tauri::async_runtime::block_on(super::starred_sessions::star_for_minutes(app, minutes, hd))
 }
 
 fn native_shortcut_action_callback_inner(action_ptr: *const std::os::raw::c_char) {
@@ -1365,7 +1325,15 @@ fn native_shortcut_action_callback_inner(action_ptr: *const std::os::raw::c_char
         .to_string();
     info!("native shortcut action: {}", action);
     if crate::enterprise_policy::is_simplified_ui()
-        && matches!(action.as_str(), "open_timeline" | "open_chat" | "open_search" | "open_settings" | "open_overlay_settings") {
+        && matches!(
+            action.as_str(),
+            "open_timeline"
+                | "open_chat"
+                | "open_search"
+                | "open_settings"
+                | "open_overlay_settings"
+        )
+    {
         return;
     }
 
@@ -1581,10 +1549,9 @@ fn native_shortcut_action_callback_inner(action_ptr: *const std::os::raw::c_char
 #[cfg(test)]
 mod tests {
     use super::{
-        chat_prefill_payload_from_action,
-        native_overlay_meeting_note_id, notification_copy_value, notification_deeplink_target,
-        notification_source_url, parse_meeting_deeplink, parse_overlay_anchor,
-        resolve_timeline_event_target, start_meeting_join_screen_detail,
+        chat_prefill_payload_from_action, native_overlay_meeting_note_id, notification_copy_value,
+        notification_deeplink_target, notification_source_url, parse_meeting_deeplink,
+        parse_overlay_anchor, resolve_timeline_event_target, start_meeting_join_screen_detail,
         viewer_path_from_notification_url, SHORTCUT_OVERLAY_ANCHORS,
     };
     use serde_json::json;
@@ -1740,7 +1707,10 @@ mod tests {
             "context": { "meeting_id": 147 },
         }))
         .expect("open_in_chat pipe action should build a prefill");
-        assert_eq!(prefill["prompt"], "run the meeting-summary pipe with the provided context");
+        assert_eq!(
+            prefill["prompt"],
+            "run the meeting-summary pipe with the provided context"
+        );
         assert_eq!(prefill["autoSend"], true);
         assert_eq!(prefill["targetWindow"], "chat");
         assert!(prefill["context"]

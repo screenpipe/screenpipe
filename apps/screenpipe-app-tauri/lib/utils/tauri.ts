@@ -1121,6 +1121,14 @@ async listProviderAutomations() : Promise<Result<ProviderAutomation[], string>> 
     else return { status: "error", error: e  as any };
 }
 },
+async listStarredSessions(query: ListStarredSessionsQuery | null) : Promise<Result<StarredSessionItem[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_starred_sessions", { query }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async livetextAnalyze(imagePath: string, frameId: string, x: number, y: number, w: number, h: number) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("livetext_analyze", { imagePath, frameId, x, y, w, h }) };
@@ -2303,6 +2311,14 @@ async saveEnterpriseTeamConfig(isAdmin: boolean | null, licenseActive: boolean |
     else return { status: "error", error: e  as any };
 }
 },
+async saveStarredSession(session: SaveStarredSessionInput) : Promise<Result<StarredSessionItem, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("save_starred_session", { session }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async saveWorkflowSkill(draft: JsonValue) : Promise<Result<JsonValue, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("save_workflow_skill", { draft }) };
@@ -3226,6 +3242,7 @@ path: string }
 export type JobEvent = { kind: "started"; jobId: string; label: string; message: string | null } | { kind: "progress"; jobId: string; label: string; progress: number; message: string | null } | { kind: "completed"; jobId: string; label: string; outputPath: string | null; message: string | null } | { kind: "failed"; jobId: string; label: string; error: string }
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key in string]: JsonValue }
 export type KeychainStatus = { state: string }
+export type ListStarredSessionsQuery = { start_time: string | null; end_time: string | null; id: string | null; limit: number | null; offset: number | null }
 export type LogFile = { name: string; path: string; modified_at: number }
 export type LoginMode = "sign-in" | "sign-up"
 /**
@@ -3516,6 +3533,7 @@ export type RemoteSyncConfig = { host: string; port: number; user: string; key_p
  * Result of a sync operation.
  */
 export type RemoteSyncResult = { ok: boolean; files_transferred: number; bytes_transferred: number; error: string | null }
+export type SaveStarredSessionInput = { id: string; start: string; end: string; hd_requested?: boolean; revision?: number }
 /**
  * A single schedule rule: a day-of-week + time range + what to record.
  */
@@ -4262,6 +4280,7 @@ headlessRecordOnly?: boolean;
  */
 keepSearchAvailableAfterQuit?: boolean }
 export type ShowRewindWindow = "Main" | { Home: { page: string | null } } | { Search: { query: string | null } } | "Onboarding" | "Chat" | "PermissionRecovery"
+export type StarredSessionItem = { id: string; start: string; end: string; hd_requested: boolean; revision: number; has_audio: boolean }
 export type StartExportRecordingResponse = { jobId: string }
 export type StorageMigrationActivity = { root: string | null; busy: boolean; recovering: boolean; message: string; error: string | null; elapsed_seconds: number; completed_records: number | null; total_records: number | null; bytes_saved: number | null; available_bytes: number | null; completed: boolean }
 export type StorageMigrationStatus = { root: string; app_session_id: string; busy: boolean; message: string; error: string | null; pending: boolean; in_place: boolean; completed: boolean; using_new_storage: boolean; generation: string | null; source_bytes: number; migrated_bytes: number | null; bytes_saved: number | null; available_bytes: number | null; can_migrate: boolean; can_cancel: boolean; can_delete_source: boolean; blocked_reason: string | null }

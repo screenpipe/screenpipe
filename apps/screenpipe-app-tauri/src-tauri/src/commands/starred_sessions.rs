@@ -153,9 +153,40 @@ pub(crate) fn hide(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-// Serialize shortcut/button presses through the persisted engine state. Window
+// Serialize shortcut/button presses through the persisted store. Window
 // visibility is independent: dismissing controls must never end a session.
-static TOGGLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static TOGGLE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+const DB_ENRICH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, specta::Type)]
+pub struct ListStarredSessionsQuery {
+    pub start_time: Option<String>,
+    pub end_time: Option<String>,
+    pub id: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+pub struct StarredSessionItem {
+    pub id: String,
+    pub start: String,
+    pub end: String,
+    pub hd_requested: bool,
+    pub revision: i64,
+    pub has_audio: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, specta::Type)]
+pub struct SaveStarredSessionInput {
+    pub id: String,
+    pub start: String,
+    pub end: String,
+    #[serde(default)]
+    pub hd_requested: bool,
+    #[serde(default)]
+    pub revision: i64,
+}
 
 fn toggle_body(
     rows: &[serde_json::Value],
@@ -185,71 +216,375 @@ fn toggle_body(
     }
 }
 
-fn toggle_saved_session(app: &tauri::AppHandle) -> Result<(), String> {
-    let _guard = TOGGLE_LOCK.lock().map_err(|e| e.to_string())?;
-    let api = crate::recording::local_api_context_from_app(app);
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
+struct AppStarredContext {
+    store: std::sync::Arc<screenpipe_core::starred_intervals::StarredIntervalStore>,
+    db: Option<std::sync::Arc<screenpipe_db::DatabaseManager>>,
+    high_fps_controller:
+        Option<std::sync::Arc<screenpipe_engine::high_fps_controller::HighFpsController>>,
+    cutoff: Option<chrono::DateTime<chrono::Utc>>,
+    search_only: bool,
+}
+
+async fn resolve_context(
+    app: &tauri::AppHandle,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<AppStarredContext, String> {
+    let mut data_dir = None;
+    let mut db = None;
+    let mut high_fps_controller = None;
+    let mut cutoff = None;
+
+    if let Some(state) = app.try_state::<crate::recording::RecordingState>() {
+        cutoff = state.history_access.cutoff(now);
+        let guard = state.server.lock().await;
+        if let Some(ref core) = *guard {
+            data_dir = Some(core.data_dir.clone());
+            db = Some(core.db.clone());
+            high_fps_controller = Some(core.high_fps_controller.clone());
+        }
+    }
+    let data_dir = match data_dir {
+        Some(dir) => dir,
+        None => crate::recording::build_config(app)?.data_dir,
+    };
+    let store = screenpipe_core::starred_intervals::StarredIntervalStore::open_async(data_dir)
+        .await
         .map_err(|e| e.to_string())?;
-    let now = chrono::Utc::now();
-    let result: serde_json::Value = api
-        .apply_auth_blocking(client.get(api.url("/starred-sessions")).query(&[
-            ("start_time", now.to_rfc3339()),
-            (
-                "end_time",
-                (now + chrono::Duration::milliseconds(1)).to_rfc3339(),
-            ),
-        ]))
-        .send()
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?
-        .json()
-        .map_err(|e| e.to_string())?;
-    let rows = result["data"]
-        .as_array()
-        .ok_or("Could not read starred sessions")?;
-    let body = toggle_body(rows, now);
-    api.apply_auth_blocking(client.post(api.url("/starred-sessions")).json(&body))
-        .send()
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?;
-    let until = body["end"]
-        .as_str()
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|date| date.timestamp_millis())
-        .unwrap_or(0);
-    crate::native_shortcut_reminder::set_starred_until(until);
+    let search_only =
+        crate::search_only::is_active() || screenpipe_core::background_work::is_suspended();
+    Ok(AppStarredContext {
+        store,
+        db,
+        high_fps_controller,
+        cutoff,
+        search_only,
+    })
+}
+
+async fn maybe_import_from_db(
+    store: &std::sync::Arc<screenpipe_core::starred_intervals::StarredIntervalStore>,
+    db: &Option<std::sync::Arc<screenpipe_db::DatabaseManager>>,
+) {
+    if let Some(db) = db {
+        let _ = tokio::time::timeout(DB_ENRICH_TIMEOUT, async {
+            if let Ok(rows) = db.all_starred_sessions_raw().await {
+                let _ = store.import_from_db_async(rows).await;
+            }
+        })
+        .await;
+    }
+}
+
+async fn enrich_has_audio(
+    db: &Option<std::sync::Arc<screenpipe_db::DatabaseManager>>,
+    sessions: &[screenpipe_core::starred_intervals::StoredStarredSession],
+) -> Vec<bool> {
+    let Some(db) = db else {
+        return vec![false; sessions.len()];
+    };
+    if sessions.is_empty() {
+        return Vec::new();
+    }
+    let ranges: Vec<(String, String)> = sessions
+        .iter()
+        .map(|s| (s.start.clone(), s.end.clone()))
+        .collect();
+    match tokio::time::timeout(DB_ENRICH_TIMEOUT, db.starred_intervals_have_audio(&ranges)).await {
+        Ok(Ok(flags)) if flags.len() == sessions.len() => flags,
+        _ => vec![false; sessions.len()],
+    }
+}
+
+pub(crate) async fn list_with_store(
+    store: &std::sync::Arc<screenpipe_core::starred_intervals::StarredIntervalStore>,
+    db: Option<std::sync::Arc<screenpipe_db::DatabaseManager>>,
+    cutoff: Option<chrono::DateTime<chrono::Utc>>,
+    query: ListStarredSessionsQuery,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<StarredSessionItem>, String> {
+    let parse_dt = |value: &str, label: &str| {
+        chrono::DateTime::parse_from_rfc3339(value)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .map_err(|_| format!("invalid {label}"))
+    };
+    let lower = match query.start_time.as_deref() {
+        Some(raw) => parse_dt(raw, "start_time")?,
+        None => chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+    };
+    let start = cutoff.map_or(lower, |c| lower.max(c));
+    let end = match query.end_time.as_deref() {
+        Some(raw) => parse_dt(raw, "end_time")?,
+        None => now + chrono::Duration::days(1),
+    };
+    if start >= end {
+        return Err("start_time must precede end_time".into());
+    }
+
+    maybe_import_from_db(store, &db).await;
+    let stamp = screenpipe_core::starred_intervals::stamp;
+    let cutoff_s = cutoff.map(stamp);
+    let stored = if let Some(id) = query.id {
+        store
+            .get(&id, cutoff_s.as_deref())
+            .into_iter()
+            .collect::<Vec<_>>()
+    } else {
+        store.list(
+            &stamp(start),
+            &stamp(end),
+            query.limit.unwrap_or(20).clamp(1, 100),
+            query.offset.unwrap_or(0),
+            cutoff_s.as_deref(),
+        )
+    };
+    let audio = enrich_has_audio(&db, &stored).await;
+    Ok(stored
+        .into_iter()
+        .zip(audio)
+        .map(|(s, has_audio)| StarredSessionItem {
+            id: s.id,
+            start: s.start,
+            end: s.end,
+            hd_requested: s.hd_requested,
+            revision: s.revision,
+            has_audio,
+        })
+        .collect())
+}
+
+pub(crate) async fn save_with_store(
+    store: &std::sync::Arc<screenpipe_core::starred_intervals::StarredIntervalStore>,
+    db: Option<std::sync::Arc<screenpipe_db::DatabaseManager>>,
+    high_fps_controller: Option<
+        std::sync::Arc<screenpipe_engine::high_fps_controller::HighFpsController>,
+    >,
+    cutoff: Option<chrono::DateTime<chrono::Utc>>,
+    search_only: bool,
+    input: SaveStarredSessionInput,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<StarredSessionItem, String> {
+    if search_only {
+        return Err(
+            "Screenpipe was quit and is serving saved history. Open Screenpipe to use this feature."
+                .into(),
+        );
+    }
+    let start = chrono::DateTime::parse_from_rfc3339(&input.start)
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .map_err(|_| "invalid session start time".to_string())?;
+    let end = chrono::DateTime::parse_from_rfc3339(&input.end)
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .map_err(|_| "invalid session end time".to_string())?;
+
+    if input.revision > 0 && !store.has_session(&input.id) {
+        maybe_import_from_db(store, &db).await;
+    }
+
+    let outcome = store
+        .save_async(
+            screenpipe_core::starred_intervals::SaveStarredRequest {
+                id: input.id.clone(),
+                start,
+                end,
+                hd_requested: input.hd_requested,
+                revision: input.revision,
+            },
+            now,
+            cutoff,
+            high_fps_controller.is_some(),
+        )
+        .await
+        .map_err(|e| e.message().to_string())?;
+
+    if outcome.changed {
+        if let Some(controller) = &high_fps_controller {
+            let remaining = (end - now).to_std().unwrap_or(std::time::Duration::ZERO);
+            controller.set_starred_session(
+                &input.id,
+                if input.hd_requested {
+                    remaining
+                } else {
+                    std::time::Duration::ZERO
+                },
+            );
+        }
+    }
+
+    if let Some(ref db_ref) = db {
+        let db_clone = db_ref.clone();
+        let session = outcome.session.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = db_clone
+                .sync_starred_session(
+                    &session.id,
+                    &session.start,
+                    &session.end,
+                    session.hd_requested,
+                    session.revision,
+                )
+                .await
+            {
+                tracing::warn!(%error, id = %session.id, "independent starred session SQLite sync failed");
+            }
+            let _ = tx.send(());
+        });
+        let _ = tokio::time::timeout(DB_ENRICH_TIMEOUT, rx).await;
+    }
+
+    let has_audio = enrich_has_audio(&db, std::slice::from_ref(&outcome.session))
+        .await
+        .into_iter()
+        .next()
+        .unwrap_or(false);
+
+    Ok(StarredSessionItem {
+        id: outcome.session.id,
+        start: outcome.session.start,
+        end: outcome.session.end,
+        hd_requested: outcome.session.hd_requested,
+        revision: outcome.session.revision,
+        has_audio,
+    })
+}
+
+fn broadcast_starred_state(
+    app: &tauri::AppHandle,
+    store: &screenpipe_core::starred_intervals::StarredIntervalStore,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    crate::native_shortcut_reminder::set_starred_until(store.active_until_ms(now));
     let _ = app.emit("starred-sessions-changed", ());
+}
+
+async fn toggle_saved_session(app: &tauri::AppHandle) -> Result<(), String> {
+    let _guard = TOGGLE_LOCK.lock().await;
+    let now = chrono::Utc::now();
+    let ctx = resolve_context(app, now).await?;
+    let current = list_with_store(
+        &ctx.store,
+        ctx.db.clone(),
+        ctx.cutoff,
+        ListStarredSessionsQuery {
+            start_time: Some(now.to_rfc3339()),
+            end_time: Some((now + chrono::Duration::milliseconds(1)).to_rfc3339()),
+            id: None,
+            limit: Some(20),
+            offset: Some(0),
+        },
+        now,
+    )
+    .await?;
+    let rows: Vec<serde_json::Value> = current
+        .iter()
+        .filter_map(|item| serde_json::to_value(item).ok())
+        .collect();
+    let body = toggle_body(&rows, now);
+    let input: SaveStarredSessionInput = serde_json::from_value(body).map_err(|e| e.to_string())?;
+    save_with_store(
+        &ctx.store,
+        ctx.db,
+        ctx.high_fps_controller,
+        ctx.cutoff,
+        ctx.search_only,
+        input,
+        now,
+    )
+    .await?;
+    broadcast_starred_state(app, &ctx.store, now);
+    Ok(())
+}
+
+pub(crate) async fn star_for_minutes(
+    app: &tauri::AppHandle,
+    minutes: u32,
+    hd: bool,
+) -> Result<(), String> {
+    let _guard = TOGGLE_LOCK.lock().await;
+    let now = chrono::Utc::now();
+    let ctx = resolve_context(app, now).await?;
+    let input = if minutes == 0 {
+        let current = list_with_store(
+            &ctx.store,
+            ctx.db.clone(),
+            ctx.cutoff,
+            ListStarredSessionsQuery {
+                start_time: Some(now.to_rfc3339()),
+                end_time: Some((now + chrono::Duration::milliseconds(1)).to_rfc3339()),
+                id: None,
+                limit: Some(20),
+                offset: Some(0),
+            },
+            now,
+        )
+        .await?;
+        let active = current
+            .into_iter()
+            .find(|item| {
+                let start = chrono::DateTime::parse_from_rfc3339(&item.start).ok();
+                let end = chrono::DateTime::parse_from_rfc3339(&item.end).ok();
+                matches!((start, end), (Some(s), Some(e)) if s <= now && e > now)
+            })
+            .ok_or_else(|| "No active starred session".to_string())?;
+        let start_dt = chrono::DateTime::parse_from_rfc3339(&active.start)
+            .map_err(|e| e.to_string())?
+            .with_timezone(&chrono::Utc);
+        let ended = now.max(start_dt + chrono::Duration::milliseconds(1));
+        SaveStarredSessionInput {
+            id: active.id,
+            start: active.start,
+            end: ended.to_rfc3339(),
+            hd_requested: active.hd_requested,
+            revision: active.revision,
+        }
+    } else {
+        SaveStarredSessionInput {
+            id: uuid::Uuid::new_v4().to_string(),
+            start: now.to_rfc3339(),
+            end: (now + chrono::Duration::minutes(minutes as i64)).to_rfc3339(),
+            hd_requested: hd,
+            revision: 0,
+        }
+    };
+    save_with_store(
+        &ctx.store,
+        ctx.db,
+        ctx.high_fps_controller,
+        ctx.cutoff,
+        ctx.search_only,
+        input,
+        now,
+    )
+    .await
+    .map_err(|_| {
+        "Could not save the session. Open session controls to check its current state.".to_string()
+    })?;
+    broadcast_starred_state(app, &ctx.store, now);
     Ok(())
 }
 
 /// Both the global shortcut and overlay button start/stop the saved session.
-/// HTTP stays off the UI thread, and every press reads the latest persisted state.
+/// Persistence stays off the UI thread and writes directly to the durable store
+/// + raw capture ledger without requiring SQLite or the local HTTP server.
 pub(crate) fn toggle(app: &tauri::AppHandle) -> Result<(), String> {
     let app = app.clone();
-    std::thread::Builder::new()
-        .name("starred-session-toggle".into())
-        .spawn(move || {
-            if let Err(error) = toggle_saved_session(&app) {
-                tracing::warn!("could not toggle starred session: {error}");
-                crate::notifications::client::send(
-                    "Could not update starred session",
-                    "Try again. Your saved sessions have not been removed.",
-                );
-                return;
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = toggle_saved_session(&app).await {
+            tracing::warn!("could not toggle starred session: {error}");
+            crate::notifications::client::send(
+                "Could not update starred session",
+                "Try again. Your saved sessions have not been removed.",
+            );
+            return;
+        }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Err(error) = show(&handle) {
+                tracing::warn!("could not show starred session controls: {error}");
             }
-            let handle = app.clone();
-            let _ = app.run_on_main_thread(move || {
-                if let Err(error) = show(&handle) {
-                    tracing::warn!("could not show starred session controls: {error}");
-                }
-            });
-        })
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        });
+    });
+    Ok(())
 }
 
 fn show(app: &tauri::AppHandle) -> Result<(), String> {
@@ -333,6 +668,47 @@ fn show(app: &tauri::AppHandle) -> Result<(), String> {
     }
     let _ = window.emit("starred-sessions-visibility", true);
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_starred_sessions(
+    app_handle: tauri::AppHandle,
+    query: Option<ListStarredSessionsQuery>,
+) -> Result<Vec<StarredSessionItem>, String> {
+    let now = chrono::Utc::now();
+    let ctx = resolve_context(&app_handle, now).await?;
+    list_with_store(
+        &ctx.store,
+        ctx.db,
+        ctx.cutoff,
+        query.unwrap_or_default(),
+        now,
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_starred_session(
+    app_handle: tauri::AppHandle,
+    session: SaveStarredSessionInput,
+) -> Result<StarredSessionItem, String> {
+    let _guard = TOGGLE_LOCK.lock().await;
+    let now = chrono::Utc::now();
+    let ctx = resolve_context(&app_handle, now).await?;
+    let saved = save_with_store(
+        &ctx.store,
+        ctx.db,
+        ctx.high_fps_controller,
+        ctx.cutoff,
+        ctx.search_only,
+        session,
+        now,
+    )
+    .await?;
+    broadcast_starred_state(&app_handle, &ctx.store, now);
+    Ok(saved)
 }
 
 #[tauri::command]

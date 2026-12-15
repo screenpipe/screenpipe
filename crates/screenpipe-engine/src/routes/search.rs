@@ -1196,7 +1196,8 @@ pub(crate) async fn search(
         ^ state
             .starred_revision
             .load(std::sync::atomic::Ordering::SeqCst)
-            .rotate_left(37);
+            .rotate_left(37)
+        ^ state.starred_intervals.revision_counter().rotate_left(41);
 
     if !history_restricted && !query.include_frames && cacheable_render && !pipe_data_restricted {
         if let Some(cached) = state

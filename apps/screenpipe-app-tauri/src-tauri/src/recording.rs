@@ -69,7 +69,7 @@ impl LocalApiContext {
 }
 
 /// Build a `RecordingConfig` from the current settings store.
-fn build_config(app: &tauri::AppHandle) -> Result<RecordingConfig, String> {
+pub(crate) fn build_config(app: &tauri::AppHandle) -> Result<RecordingConfig, String> {
     let store = SettingsStore::get(app).ok().flatten().unwrap_or_default();
     let data_dir = config::resolve_data_dir(&store.data_dir)
         .map_err(|e| format!("failed to prepare recording data directory: {e}"))?;
@@ -604,7 +604,9 @@ pub async fn stop_capture(
 }
 
 pub(crate) async fn stop_capture_with_reason(
-    state: State<'_, RecordingState>, _app: tauri::AppHandle, reason: &'static str,
+    state: State<'_, RecordingState>,
+    _app: tauri::AppHandle,
+    reason: &'static str,
 ) -> Result<(), String> {
     info!("Stopping capture session (server stays alive)");
 
@@ -644,13 +646,17 @@ pub(crate) async fn keep_raw_capture_on_low_disk(
     if !state.capture_intended() {
         return Ok(false);
     }
-    let Some(session) = slot.as_ref() else { return Ok(false) };
+    let Some(session) = slot.as_ref() else {
+        return Ok(false);
+    };
     if session.runs_without_database() {
         return Ok(true);
     }
     let config = build_config(app)?;
     if let Some(session) = slot.take() {
-        session.stop_checked_with_reason("local_history_disk_pressure").await?;
+        session
+            .stop_checked_with_reason("local_history_disk_pressure")
+            .await?;
     }
     if !state.capture_intended() {
         return Ok(false);
@@ -999,7 +1005,10 @@ pub(crate) async fn stop_screenpipe_inner(state: &RecordingState) -> Result<(), 
     stop_screenpipe_inner_with_reason(state, "restart").await
 }
 
-pub(crate) async fn stop_screenpipe_inner_with_reason(state: &RecordingState, reason: &'static str) -> Result<(), String> {
+pub(crate) async fn stop_screenpipe_inner_with_reason(
+    state: &RecordingState,
+    reason: &'static str,
+) -> Result<(), String> {
     info!("stop_screenpipe: stopping capture and server");
 
     // Stop capture first
@@ -1575,7 +1584,10 @@ async fn spawn_screenpipe_after_migration(
     // session that is already recording without it.
     {
         let mut slot = state.capture.lock().await;
-        if slot.as_ref().is_some_and(|session| !session.runs_without_database()) {
+        if slot
+            .as_ref()
+            .is_some_and(|session| !session.runs_without_database())
+        {
             if let Some(session) = slot.take() {
                 session.stop_with_reason("session_replaced").await;
             }
@@ -1675,7 +1687,10 @@ async fn spawn_screenpipe_after_migration(
         return Err(error.to_string());
     }
 
-    if state.capture_intended() && crate::permissions::microphone_required(&store.recording) && !permissions_check.microphone.permitted() {
+    if state.capture_intended()
+        && crate::permissions::microphone_required(&store.recording)
+        && !permissions_check.microphone.permitted()
+    {
         warn!(
             "Microphone permission not granted: {:?}. Audio recording will not work.",
             permissions_check.microphone
@@ -1816,9 +1831,17 @@ async fn spawn_screenpipe_after_migration(
                 // open or reattach history while an authorized raw session is running below it.
                 if crate::disk_pressure_notifications::guard_enabled(&app_for_capture)
                     && screenpipe_core::raw_capture_ledger::is_enabled()
-                    && capture_arc.lock().await.as_ref().is_some_and(CaptureSession::runs_without_database)
-                    && screenpipe_engine::disk_pressure::available_space_for_path(&recording_config.data_dir)
-                        .is_some_and(|available| available <= screenpipe_events::LOW_DISK_THRESHOLD_BYTES)
+                    && capture_arc
+                        .lock()
+                        .await
+                        .as_ref()
+                        .is_some_and(CaptureSession::runs_without_database)
+                    && screenpipe_engine::disk_pressure::available_space_for_path(
+                        &recording_config.data_dir,
+                    )
+                    .is_some_and(|available| {
+                        available <= screenpipe_events::LOW_DISK_THRESHOLD_BYTES
+                    })
                 {
                     info!("local history deferred at its disk reserve; raw capture continues");
                     let _ = result_tx.send(Ok(false));
@@ -1849,7 +1872,10 @@ async fn spawn_screenpipe_after_migration(
                                 recording_config.port,
                             );
                         }
-                        let recording_without_database = capture_arc.lock().await.as_ref()
+                        let recording_without_database = capture_arc
+                            .lock()
+                            .await
+                            .as_ref()
                             .is_some_and(CaptureSession::runs_without_database);
                         if recording_without_database {
                             let _ = result_tx.send(Ok(false));
@@ -1881,7 +1907,10 @@ async fn spawn_screenpipe_after_migration(
                 // so a stop racing a full server spawn either prevents capture
                 // from starting or waits and then tears down the new session.
                 let mut capture_guard = capture_arc.lock().await;
-                if capture_guard.as_ref().is_some_and(CaptureSession::runs_without_database) {
+                if capture_guard
+                    .as_ref()
+                    .is_some_and(CaptureSession::runs_without_database)
+                {
                     if let Some(capture) = capture_guard.take() {
                         capture.stop_with_reason("derived_database_ready").await;
                     }
