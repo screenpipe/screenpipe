@@ -71,7 +71,8 @@ import { mountPiEventRouter } from "@/lib/stores/pi-event-router";
 import { mountPipeRunRecorder } from "@/lib/events/pipe-run-recorder";
 import { mountPipeWatchWriter } from "@/lib/events/pipe-watch-writer";
 import { useRecordingStorage } from "@/lib/hooks/use-recording-storage";
-import { RecordingStatus, type RecordingDevice, type RecordingAttention } from "@/components/recording-status";
+import { RecordingStatus, type RecordingDevice } from "@/components/recording-status";
+import { getRecordingAttention } from "@/lib/recording-attention";
 import { StarredTimeline } from "@/components/starred-sessions/starred-timeline";
 import Timeline from "@/components/rewind/timeline";
 import {
@@ -1213,14 +1214,7 @@ function HomeContent() {
 
   // Chat and Workflows share the same recorder state, events and controls.
   const recordingStorage = useRecordingStorage(isCapturePaused);
-  let recordingAttention: RecordingAttention | undefined;
-  if (isServerStarting) recordingAttention = "connecting";
-  else if (isServerDown) recordingAttention = "disconnected";
-  else if (!health || health.status === "error") recordingAttention = "connecting";
-  else if (health.status === "degraded") recordingAttention = "unavailable";
-  else if (health.vision_reason === "permission_denied") recordingAttention = "screen-permission";
-  else if (health.vision_reason === "capture_stalled") recordingAttention = "screen-stalled";
-  else if (health.capture_status?.status === "audio_stalled") recordingAttention = "audio-stalled";
+  const recordingAttention = getRecordingAttention({ health, isServerStarting, isServerDown });
   const allCaptureDisabled = !!(settings.disableAudio && settings.disableVision);
   const checkRecorder = async () => {
     await Promise.all([fetchHealth(), refreshRecordingDevices()]);
