@@ -29,7 +29,7 @@ Want to see exactly what Screenpipe reads? Hover a capture setting and it highli
 | --- | --- | --- |
 | Local text redaction | Keeping text processing on-device | A local PII model redacts text before selected AI workflows use it |
 | Local image redaction | Protecting screenshots before image workflows | A local image model redacts visual secrets when image PII is enabled |
-| Confidential enclave | high-accuracy redaction without trusting a normal cloud VM | Text is sent to an attested Tinfoil enclave with no disk and no request-body logs |
+| Confidential enclave | high-accuracy redaction without trusting a normal cloud VM | Text is sent to an attested AWS Nitro enclave with no disk and no request-body logs |
 | Cloud media analysis off | Strict local-only media handling | Cloud audio, video, and image analysis calls are blocked |
 
 The shield in chat uses the configured privacy filter path for AI searches. Local modes keep processing on your machine; enclave mode processes inside confidential compute.
@@ -95,13 +95,13 @@ Our filter uses [`openai/privacy-filter`](https://huggingface.co/openai/privacy-
 
 ## Why it's confidential
 
-We run the filter inside a **confidential-compute enclave** hosted by [Tinfoil](https://tinfoil.sh). Confidential compute uses CPU features (AMD SEV-SNP / Intel TDX) to encrypt the virtual machine's memory at the hardware level. Even the cloud provider running the physical hardware can't read the memory.
+We run the filter inside an [AWS Nitro Enclave](https://aws.amazon.com/ec2/nitro/nitro-enclaves/), an isolated compute environment with no persistent storage and no interactive access, not even for the operator of the parent instance.
 
 What that gives you:
 
 <CardGroup cols={2}>
   <Card title="Attested code" icon="badge-check">
-    The enclave publishes a signed hash of the container image it's running. You (or your client) can fetch the hash and check it against [the open-source code](https://github.com/screenpipe/privacy-filter). If the hashes don't match, the enclave is compromised and the client refuses to talk to it.
+    Before sending any content, screenpipe on your machine verifies the enclave's Nitro attestation proof and signer. If verification fails, screenpipe refuses to send anything.
   </Card>
   <Card title="No disk" icon="database">
     The enclave has no persistent storage. Nothing written during a request survives past the request — by design, not policy.
@@ -110,7 +110,7 @@ What that gives you:
     The [server code](https://github.com/screenpipe/privacy-filter/blob/main/server.py) doesn't log request bodies. Anyone can audit it.
   </Card>
   <Card title="Encrypted transport" icon="lock">
-    HTTPS from your machine to the enclave. TLS termination happens inside the attested boundary, so the decrypted text only exists in enclave memory.
+    Encrypted connection from your machine to the enclave. screenpipe checks that the TLS key belongs to the attested enclave, so the decrypted text only exists in enclave memory.
   </Card>
 </CardGroup>
 
@@ -148,10 +148,9 @@ In local mode, the enclave is not in the path: redaction happens on your machine
 
 ## Open source
 
-All three layers are auditable:
+Both layers are auditable:
 
-- **Filter service, Dockerfile, Tinfoil config:** [github.com/screenpipe/privacy-filter](https://github.com/screenpipe/privacy-filter)
+- **Filter service:** [github.com/screenpipe/privacy-filter](https://github.com/screenpipe/privacy-filter)
 - **Client integration in screenpipe-server:** [crates/screenpipe-engine/src/privacy_filter.rs](https://github.com/screenpipe/screenpipe/blob/main/crates/screenpipe-engine/src/privacy_filter.rs)
-- **Tinfoil attestation SDK** for independently verifying the running enclave: [docs.tinfoil.sh](https://docs.tinfoil.sh)
 
 If you find a way to make the filter leak data, [please tell us](mailto:security@screenpi.pe) — we take this one seriously.
