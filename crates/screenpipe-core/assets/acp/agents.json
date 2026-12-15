@@ -13,7 +13,7 @@
     "imageSrc": "/images/codex.svg",
     "presetName": "codex",
     "description": "Use Codex for this connection.",
-    "launch": { "kind": "npx", "package": "@agentclientprotocol/codex-acp@1.1.7", "args": [] }
+    "launch": { "kind": "npx", "package": "@agentclientprotocol/codex-acp@2.15.0", "args": [] }
   },
   {
     "id": "claude-acp",
