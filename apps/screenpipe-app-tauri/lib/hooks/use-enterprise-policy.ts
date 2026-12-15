@@ -8,7 +8,7 @@ import { useEnterpriseBuildStatus } from "./use-is-enterprise-build";
 import { commands, type ManagedTeamSkill } from "@/lib/utils/tauri";
 import { isLocalControlPlaneBase, tauriFetchWithDeadline } from "@/lib/http/tauri-fetch";
 import { getStore, useSettings } from "./use-settings";
-import { isAutoStartEnforced } from "./managed-settings";
+import { isAdditiveExclusion, isAutoStartEnforced } from "./managed-settings";
 import { getVersion } from "@tauri-apps/api/app";
 import { localFetch } from "@/lib/api";
 import { screenpipeWebUrl } from "@/lib/web-url";
@@ -739,7 +739,7 @@ export function useEnterprisePolicyRuntime() {
       const allHidden = [
         ...ENTERPRISE_DEFAULT_HIDDEN,
         ...(data.hiddenSections || []),
-        ...lockedKeys,
+        ...lockedKeys.filter((key) => !isAdditiveExclusion(key)),
       ];
       const result: EnterprisePolicy = {
         hiddenSections: [...new Set(allHidden)],
@@ -1254,7 +1254,7 @@ export function useEnterprisePolicyRuntime() {
     (settingKey: string) =>
       settingKey === "autoStartEnabled"
         ? isAutoStartEnforced(policy.lockedSettings)
-        : settingKey in policy.lockedSettings,
+        : !isAdditiveExclusion(settingKey) && settingKey in policy.lockedSettings,
     [policy.lockedSettings]
   );
   const getManagedValue = useCallback(

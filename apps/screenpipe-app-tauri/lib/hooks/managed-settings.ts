@@ -24,6 +24,12 @@ export function isAutoStartEnforced(locked: Record<string, unknown>): boolean {
   return locked.autoStartEnabled === "true";
 }
 
+// These rules are layered by the native recorder. The settings editor owns
+// only the employee's additions, even when the organization sends an empty list.
+export function isAdditiveExclusion(key: string): boolean {
+  return key === "ignoredWindows" || key === "ignoredUrls";
+}
+
 /** Reassert enterprise values after any local settings update or reset. */
 export function applyManagedOverrides<T extends Record<string, unknown>>(
   updates: T,
@@ -35,5 +41,8 @@ export function applyManagedOverrides<T extends Record<string, unknown>>(
   const overrides = { ...(managedValues as Record<string, unknown>) };
   // The retired toggle must not undo built-in context or its emergency shutoff.
   delete overrides.enableSemanticContext;
+  for (const key of Object.keys(overrides)) {
+    if (isAdditiveExclusion(key)) delete overrides[key];
+  }
   return { ...updates, ...overrides } as T;
 }

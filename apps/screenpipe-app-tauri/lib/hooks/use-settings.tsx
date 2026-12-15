@@ -37,6 +37,7 @@ import type {
 import { type FontSize, applyFontSize } from "@/lib/utils/font-size";
 import {
 	applyManagedOverrides,
+	isAdditiveExclusion,
 	type ManagedSettingValue,
 } from "./managed-settings";
 import {
@@ -1425,7 +1426,7 @@ function createSettingsStore() {
 			const managedValues = await activeManagedValues(settings);
 			if (managedValues) {
 				const managedChanged = Object.entries(managedValues).some(
-					([key, value]) => JSON.stringify(settings[key]) !== JSON.stringify(value)
+					([key, value]) => !isAdditiveExclusion(key) && JSON.stringify(settings[key]) !== JSON.stringify(value)
 				);
 				if (managedChanged) {
 					Object.assign(settings, applyManagedOverrides(settings, managedValues));

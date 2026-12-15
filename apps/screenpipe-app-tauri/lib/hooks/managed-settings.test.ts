@@ -16,6 +16,16 @@ describe("isAutoStartEnforced", () => {
 });
 
 describe("applyManagedOverrides", () => {
+  it("keeps employee app and website exclusions separate through updates and resets", () => {
+    const personal = { ignoredWindows: ["Notes"], ignoredUrls: ["personal.example"] };
+    const managed = { ignoredWindows: ["Payroll"], ignoredUrls: ["hr.example"], includedWindows: ["Browser"] };
+    expect(applyManagedOverrides(personal, managed)).toEqual({ ...personal, includedWindows: ["Browser"] });
+    expect(applyManagedOverrides(personal, { ignoredWindows: [], ignoredUrls: [] })).toEqual(personal);
+    expect(applyManagedOverrides({}, managed)).toEqual({ includedWindows: ["Browser"] });
+    expect(managed.ignoredWindows).toEqual(["Payroll"]);
+    expect(managed.ignoredUrls).toEqual(["hr.example"]);
+  });
+
   it("ignores the retired structured context toggle", () => {
     expect(applyManagedOverrides(
       { enableSemanticContext: true }, { enableSemanticContext: false },

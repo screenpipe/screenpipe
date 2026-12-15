@@ -1701,6 +1701,15 @@ export function PrivacySection() {
           Content filters
         </h2>
 
+        {isManagedDeployment && (["ignoredWindows", "ignoredUrls"] as const).some((key) => {
+          const rules = settings.enterpriseManagedSettings?.[key];
+          return Array.isArray(rules) && rules.length > 0;
+        }) && (
+          <p className="px-1 text-xs text-muted-foreground">
+            Your organization also blocks apps or websites. You can add your own
+            exclusions here. Removing them keeps the organization’s rules in place.
+          </p>
+        )}
         <ContentFiltersCard
           rules={windowRules}
           ignoredUrls={settings.ignoredUrls || []}
