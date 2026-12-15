@@ -1207,25 +1207,17 @@ impl ServerCore {
         // The single `pii_backend` config flag selects the inner
         // adapter for BOTH modalities:
         //   - "local"   → on-device ONNX models for both text and image
-        //   - "tinfoil" → confidential-compute CPU enclave (`cpus: 8, gpus: 0`) for both
+        //   - "nitro" → attested AWS Nitro enclave for both
         let backend = config.pii_backend.as_str();
-        let use_tinfoil = matches!(backend, "tinfoil" | "cloud" | "enclave");
+        let use_nitro = screenpipe_redact::adapters::nitro::is_cloud_backend(backend);
 
         // User-selected redaction classes (the `piiRedactionLabels`
         // setting, default ["secret"]). Local adapters return spans and
         // we filter client-side via the text/image policies built from
-        // this list; the tinfoil adapters forward the raw list so the
+        // this list; the nitro adapters forward the raw list so the
         // enclave filters server-side. `secret` is always included
         // regardless (see screenpipe_redact::parse_allow_list).
         let pii_labels = config.pii_redaction_labels.clone();
-
-        // Cloud Clerk JWT — same token used for the cloud transcription
-        // bearer (see line 96). Tinfoil's enclave is on the screenpipe
-        // cloud auth boundary, so the user's signed-in token is what
-        // authenticates redactor requests. Without this the worker logs
-        // "no api key — requests will be un-authenticated" on every
-        // restart even when the user is signed in.
-        let tinfoil_api_key = config.user_id.clone().filter(|s| !s.is_empty());
 
         // One shutdown signal, shared across both worker spawn paths and
         // stored on Self for `shutdown()` to fire on app quit.
@@ -1270,9 +1262,9 @@ impl ServerCore {
         }
 
         if config.async_pii_redaction {
+            use screenpipe_redact::adapters::nitro::{NitroConfig, NitroRedactor};
             use screenpipe_redact::adapters::onnx::{OnnxConfig, OnnxRedactor};
             use screenpipe_redact::adapters::opf::{OpfAdapter, OpfConfig};
-            use screenpipe_redact::adapters::tinfoil::{TinfoilConfig, TinfoilRedactor};
             use screenpipe_redact::pipeline::{Pipeline, PipelineConfig};
             use screenpipe_redact::worker::{Worker, WorkerConfig, ALL_TARGET_TABLES};
             use screenpipe_redact::Pseudonymizer;
@@ -1282,7 +1274,7 @@ impl ServerCore {
             // Consistent-pseudonym tokens (issue #4206), opt-in. Loads (or
             // creates on first run) the per-install key under the data dir.
             // On any IO error we log and fall back to static `[LABEL]`
-            // tags. No effect on the tinfoil backend (span-less output).
+            // tags. No effect on the nitro backend (span-less output).
             let pseudonymizer: Option<Arc<Pseudonymizer>> = if config.pii_redaction_pseudonyms {
                 match Pseudonymizer::load_or_create(&config.data_dir) {
                     Ok(p) => {
@@ -1307,7 +1299,7 @@ impl ServerCore {
             //                 huggingface.co/screenpipe/pii-text-redactor
             //                 in the background; until the download
             //                 finishes the worker runs regex-only.
-            //   - "tinfoil" → Tinfoil confidential-compute enclave.
+            //   - "nitro" → Nitro confidential-compute enclave.
             //
             // The worker is destructive-only: it overwrites the source
             // columns (`text` / `transcription` / `text_content` /
@@ -1315,17 +1307,15 @@ impl ServerCore {
             // `*_redacted_at`. That's what the user-facing "AI PII
             // removal" toggle means. The 20260507 migration drops the
             // dead duplicate columns the old non-destructive mode used.
-            if use_tinfoil {
-                let ai: Arc<dyn Redactor> = Arc::new(TinfoilRedactor::new(TinfoilConfig {
-                    api_key: tinfoil_api_key.clone(),
+            if use_nitro {
+                let ai: Arc<dyn Redactor> = Arc::new(NitroRedactor::new(NitroConfig {
                     labels: pii_labels.clone(),
                     ..Default::default()
                 }));
                 info!(
                     model = ai.name(),
                     version = ai.version(),
-                    has_api_key = tinfoil_api_key.is_some(),
-                    "starting async text-PII reconciliation worker (backend=tinfoil)"
+                    "starting async text-PII reconciliation worker (backend=nitro)"
                 );
                 let pipeline = Pipeline::regex_then_ai(
                     ai,
@@ -1424,7 +1414,7 @@ impl ServerCore {
                                     warn!(
                                         "couldn't load OPF redactor either ({e}); running \
                                          text-PII worker in regex-only mode. Switch backend \
-                                         to 'tinfoil' in Settings → Privacy → AI PII removal \
+                                         to Cloud in Settings → Privacy → AI PII removal \
                                          to use the cloud enclave instead."
                                     );
                                     Pipeline::regex_only_with_policy(policy.clone())
@@ -1458,27 +1448,23 @@ impl ServerCore {
         }
 
         if config.async_image_pii_redaction {
+            use screenpipe_redact::adapters::nitro_image::{NitroImageConfig, NitroImageRedactor};
             use screenpipe_redact::adapters::rfdetr::{RfdetrConfig, RfdetrRedactor};
-            use screenpipe_redact::adapters::tinfoil_image::{
-                TinfoilImageConfig, TinfoilImageRedactor,
-            };
             use screenpipe_redact::image::worker::{ImageWorker, ImageWorkerConfig};
             use screenpipe_redact::ImageRedactionPolicy;
             use screenpipe_redact::ImageRedactor;
 
             let pool = db.pool.clone();
             let writer = db.coordinated_writer();
-            if use_tinfoil {
-                let detector = Arc::new(TinfoilImageRedactor::new(TinfoilImageConfig {
-                    api_key: tinfoil_api_key.clone(),
+            if use_nitro {
+                let detector = Arc::new(NitroImageRedactor::new(NitroImageConfig {
                     labels: pii_labels.clone(),
                     ..Default::default()
                 })) as Arc<dyn ImageRedactor>;
                 info!(
                     model = detector.name(),
                     version = detector.version(),
-                    has_api_key = tinfoil_api_key.is_some(),
-                    "starting async image-PII worker (backend=tinfoil)"
+                    "starting async image-PII worker (backend=nitro)"
                 );
                 let _ = ImageWorker::new_with_writer(
                     pool,
@@ -1531,7 +1517,7 @@ impl ServerCore {
                         Err(e) => {
                             warn!(
                                 "image-PII (local) enabled but couldn't load local rfdetr image \
-                                 model; skipping: {e}. switch to backend=tinfoil in Settings to \
+                                 model; skipping: {e}. switch to Cloud in Settings to \
                                  use the cloud enclave instead."
                             );
                         }

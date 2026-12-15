@@ -744,6 +744,48 @@ mod tests {
         db.close().await;
     }
 
+    #[tokio::test]
+    #[ignore = "production Nitro using the synthetic profile fixture"]
+    async fn nitro_production_screenshot() {
+        use crate::adapters::nitro_image::{NitroImageConfig, NitroImageRedactor};
+        let pool = setup().await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("frame.jpg");
+        std::fs::write(
+            &path,
+            include_bytes!("../../tests/fixtures/nitro-profile.jpg"),
+        )
+        .unwrap();
+        let tree = r#"[{"role":"AXTextField","depth":1,"value":"alice.smith@example.com","bounds":{"left":0.37,"top":0.45,"width":0.15,"height":0.03}}]"#;
+        sqlx::query("INSERT INTO frames (timestamp, name, accessibility_tree_json) VALUES (datetime('now', '-1 hour'), ?, ?)")
+            .bind(path.to_string_lossy().as_ref()).bind(tree).execute(&pool).await.unwrap();
+        let labels = vec!["email".into()];
+        let policy = ImageRedactionPolicy::from_labels(&labels);
+        let detector = NitroImageRedactor::new(NitroImageConfig {
+            labels,
+            ..Default::default()
+        });
+        let worker = ImageWorker::new(
+            pool.clone(),
+            Arc::new(detector),
+            ImageWorkerConfig {
+                policy,
+                ..Default::default()
+            },
+        );
+        let outcome = worker.process_one().await.unwrap().unwrap();
+        assert!(outcome.regions_redacted > 0);
+        let output = image::open(&path).unwrap().to_rgb8();
+        // The email field is masked, while the name field remains visible.
+        assert!(output.get_pixel(800, 495).0.iter().all(|c| *c < 10));
+        assert!(output.get_pixel(795, 380).0.iter().any(|c| *c > 100));
+        let stamp: Option<i64> = sqlx::query_scalar("SELECT image_redacted_at FROM frames")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(stamp.is_some());
+    }
+
     /// Stub redactor — flags one region per frame.
     struct StubRedactor;
     #[async_trait]

@@ -2197,9 +2197,9 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
     if config.async_pii_redaction {
         use screenpipe_redact::{
             adapters::{
+                nitro::{NitroConfig, NitroRedactor},
                 onnx::{OnnxConfig, OnnxRedactor},
                 opf::{OpfAdapter, OpfConfig},
-                tinfoil::{TinfoilConfig, TinfoilRedactor},
             },
             pipeline::{Pipeline, PipelineConfig},
             worker::{RedactColumns, Worker, WorkerConfig, ALL_TARGET_TABLES},
@@ -2209,29 +2209,13 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
 
         info!("starting async PII reconciliation worker (destructive overwrite of source columns)");
 
-        // Pipeline: regex pre-pass + AI fallback. Regex catches
-        // structural PII deterministically and on-device. AI step
-        // resolves to (preference order):
-        //   1. v45_phase3 ONNX (xlm-roberta-base fine-tune, INT8, ~278 MB,
-        //      9 ms p50 on CPU, CoreML on macOS / DirectML on Windows
-        //      via the redact-onnx-* CI feature). First run downloads
-        //      from huggingface.co/screenpipe/pii-redactor under
-        //      v45_phase3_onnx/. Same checkpoint the Tinfoil container
-        //      and the desktop app's own worker use, so outputs match
-        //      across surfaces.
-        //   2. Legacy opf-rs (candle, OPF v6, ~74 ms p50 on Mac CPU,
-        //      ~2.8 GB) if v45 ONNX isn't compiled in or the download
-        //      fails.
-        //   3. Tinfoil confidential-compute enclave when TINFOIL_*
-        //      env vars are set and both local adapters are unavailable.
-        //   4. Regex-only otherwise (still destructive — overwrites
-        //      regex-redacted text into the source columns).
+        // Cloud is explicit. Local model failures never authorize remote inference.
         let pool = db.pool.clone();
         let frame_storage_db = Arc::clone(&db);
         let writer = db.coordinated_writer();
         let labels = config.pii_redaction_labels.clone();
-        let use_tinfoil = matches!(config.pii_backend.as_str(), "tinfoil" | "cloud" | "enclave");
-        let tinfoil_api_key = config.user_id.clone().filter(|s| !s.is_empty());
+        let use_nitro =
+            screenpipe_redact::adapters::nitro::is_cloud_backend(config.pii_backend.as_str());
         let database_error_hook = redact_database_error_hook.clone();
         // Consistent-pseudonym tokens (issue #4206), opt-in. Loads (or
         // creates on first run) the per-install key under the data dir;
@@ -2256,16 +2240,12 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
         tokio::spawn(async move {
             // Per-label allow-list from the `piiRedactionLabels` setting
             // (default ["secret"]). Local adapters filter client-side via
-            // this policy; the env-gated tinfoil fallback forwards the
+            // this policy; the remote adapter forwards the
             // raw labels so the enclave filters server-side.
             let policy = TextRedactionPolicy::from_labels(&labels);
-            let pipeline = if use_tinfoil {
-                info!(
-                    has_api_key = tinfoil_api_key.is_some(),
-                    "text-PII AI step: tinfoil CPU enclave (pii_backend=tinfoil)"
-                );
-                let ai: Arc<dyn Redactor> = Arc::new(TinfoilRedactor::new(TinfoilConfig {
-                    api_key: tinfoil_api_key,
+            let pipeline = if use_nitro {
+                info!("text-PII AI step: nitro CPU enclave (pii_backend=nitro)");
+                let ai: Arc<dyn Redactor> = Arc::new(NitroRedactor::new(NitroConfig {
                     labels: labels.clone(),
                     ..Default::default()
                 }));
@@ -2285,7 +2265,7 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
                     Ok(adapter) => {
                         info!(
                             "text-PII AI step: local v45_phase3 ONNX — same checkpoint as the \
-                         desktop app + Tinfoil container, sub-10 ms p50 on CPU"
+                         desktop app + Nitro container, sub-10 ms p50 on CPU"
                         );
                         let ai: Arc<dyn Redactor> = Arc::new(adapter);
                         Pipeline::regex_then_ai(
@@ -2326,43 +2306,20 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
                                 )
                             }
                             Err(e) => {
-                                if std::env::var("TINFOIL_API_KEY").is_ok()
-                                    || std::env::var("TINFOIL_BASE_URL").is_ok()
-                                {
-                                    info!(
-                                        "text-PII AI step: tinfoil enclave (local adapters \
-                                     unavailable: opf-rs={e})"
-                                    );
-                                    let ai: Arc<dyn Redactor> =
-                                        Arc::new(TinfoilRedactor::new(TinfoilConfig {
-                                            labels: labels.clone(),
-                                            ..Default::default()
-                                        }));
-                                    Pipeline::regex_then_ai(
-                                        ai,
-                                        PipelineConfig {
-                                            policy: policy.clone(),
-                                            ..Default::default()
-                                        },
-                                    )
-                                } else {
-                                    tracing::warn!(
-                                        "text-PII AI step disabled — both v45 ONNX and opf-rs \
-                                     unavailable ({e}), and no TINFOIL_* env vars set. Worker \
-                                     will run regex-only."
-                                    );
-                                    Pipeline::regex_only_with_policy(policy.clone())
-                                }
+                                tracing::warn!(
+                                    "local text-PII models unavailable ({e}), running regex-only"
+                                );
+                                Pipeline::regex_only_with_policy(policy.clone())
                             }
                         }
                     }
                 }
             };
             // Opt-in pseudonym tokens (no-op when `pseudonymizer` is None
-            // or the adapter is span-less, i.e. tinfoil).
+            // or the adapter is span-less, i.e. nitro).
             let pipeline = pipeline.with_pseudonyms(pseudonymizer);
-            let search_filter_arc = (!use_tinfoil)
-                .then(|| Arc::new(pipeline.with_all_pii_policy()) as Arc<dyn Redactor>);
+            let search_filter_arc =
+                (!use_nitro).then(|| Arc::new(pipeline.with_all_pii_policy()) as Arc<dyn Redactor>);
             let pipeline_arc = Arc::new(pipeline) as Arc<dyn Redactor>;
 
             // WHICH columns to scrub, from the `piiRedactionColumns` setting
@@ -2400,25 +2357,19 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
         );
     }
     if config.async_image_pii_redaction {
+        use screenpipe_redact::adapters::nitro_image::{NitroImageConfig, NitroImageRedactor};
         use screenpipe_redact::adapters::rfdetr::{RfdetrConfig, RfdetrRedactor};
-        use screenpipe_redact::adapters::tinfoil_image::{
-            TinfoilImageConfig, TinfoilImageRedactor,
-        };
         use screenpipe_redact::image::worker::{ImageWorker, ImageWorkerConfig};
         use screenpipe_redact::{ImageRedactionPolicy, ImageRedactor};
         use std::sync::Arc;
 
-        let use_tinfoil = matches!(config.pii_backend.as_str(), "tinfoil" | "cloud" | "enclave");
-        let tinfoil_api_key = config.user_id.clone().filter(|s| !s.is_empty());
+        let use_nitro =
+            screenpipe_redact::adapters::nitro::is_cloud_backend(config.pii_backend.as_str());
 
         #[allow(unused_mut)]
-        let mut detector_arc: Option<Arc<dyn ImageRedactor>> = if use_tinfoil {
-            info!(
-                has_api_key = tinfoil_api_key.is_some(),
-                "image-PII detector: tinfoil CPU enclave (pii_backend=tinfoil)"
-            );
-            Some(Arc::new(TinfoilImageRedactor::new(TinfoilImageConfig {
-                api_key: tinfoil_api_key,
+        let mut detector_arc: Option<Arc<dyn ImageRedactor>> = if use_nitro {
+            info!("image-PII detector: nitro CPU enclave (pii_backend=nitro)");
+            Some(Arc::new(NitroImageRedactor::new(NitroImageConfig {
                 labels: config.pii_redaction_labels.clone(),
                 ..Default::default()
             })) as Arc<dyn ImageRedactor>)
@@ -2426,7 +2377,7 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
             None
         };
         #[cfg(all(feature = "rfdetr-mlx", target_os = "macos", target_arch = "aarch64"))]
-        if !use_tinfoil {
+        if !use_nitro {
             if std::env::var_os("SCREENPIPE_ENABLE_EXPERIMENTAL_RFDETR_MLX").is_some() {
                 use screenpipe_redact::adapters::rfdetr_mlx::{RfdetrMlxConfig, RfdetrMlxRedactor};
                 let mlx_cfg = RfdetrMlxConfig::default();

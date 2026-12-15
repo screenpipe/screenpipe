@@ -141,8 +141,6 @@ hound = "3.5"
 audiopipe = { git = "https://github.com/EzraEllette/audiopipe.git", rev = "eb660d74867a6492ebf68ad4798bdc74d3902fd7", default-features = false }
 mlx-rs = "0.25"
 
-# Privacy filter enclave attestation (shared by engine + redact)
-tinfoil = { git = "https://github.com/tinfoilsh/tinfoil-rs", rev = "82143d767b540195dea265df0b01c4b4fc93c424" }
 
 # Cache
 moka = { version = "0.12", features = ["future"] }
