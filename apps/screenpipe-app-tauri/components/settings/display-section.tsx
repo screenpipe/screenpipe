@@ -4,7 +4,8 @@
 "use client";
 
 import { useGT, useMessages } from "gt-react";
-import React from "react";
+import React, { useRef } from "react";
+import posthog from "posthog-js";
 import { useSettings } from "@/lib/hooks/use-settings";
 import { commands } from "@/lib/utils/tauri";
 import { useTheme } from "@/components/theme-provider";
@@ -36,13 +37,44 @@ export function DisplaySection() {
 
   const gt = useGT();
   const m = useMessages();
-  const { settings, updateSettings } = useSettings();
+  const { settings, isSettingsLoaded, updateSettings } = useSettings();
   const { theme, setTheme } = useTheme();
   const { toast } = useToast();
   const { isMac, isWindows } = usePlatform();
+  const timelineModeChangeInFlight = useRef(false);
+  const timelineMode = settings?.overlayMode === "window" ? "window" : "fullscreen";
   const handleSettingsChange = (newSettings: Partial<Settings>) => {
     if (settings) {
       updateSettings(newSettings);
+    }
+  };
+
+  const changeTimelineMode = async (mode: "fullscreen" | "window", label: string) => {
+    if (!isSettingsLoaded || timelineModeChangeInFlight.current || mode === timelineMode) return;
+
+    timelineModeChangeInFlight.current = true;
+    try {
+      try {
+        await updateSettings({ overlayMode: mode });
+      } catch {
+        toast({ title: gt("Couldn't save Timeline Mode"), variant: "destructive" });
+        return;
+      }
+
+      if (settings.analyticsEnabled !== false) {
+        posthog.capture("timeline_mode_changed", {
+          previous_mode: timelineMode === "window" ? "window" : "overlay",
+          mode: mode === "window" ? "window" : "overlay",
+          source: "settings",
+        });
+      }
+      await commands.resetMainWindow().catch(() => {});
+      toast({
+        title: gt("Overlay mode updated"),
+        description: gt("Press the shortcut to open timeline in {mode} mode.", { mode: label }),
+      });
+    } finally {
+      timelineModeChangeInFlight.current = false;
     }
   };
 
@@ -154,21 +186,12 @@ export function DisplaySection() {
                 {([
                   { value: "fullscreen", label: gt("Overlay"), desc: gt("Floating panel") },
                   { value: "window", label: gt("Window"), desc: gt("Resizable window") },
-                ]).map((option) => {
-                  const isActive = (settings?.overlayMode ?? "fullscreen") === option.value;
+                ] as const).map((option) => {
+                  const isActive = timelineMode === option.value;
                   return (
                     <button
                       key={option.value}
-                      onClick={async () => {
-                        handleSettingsChange({ overlayMode: option.value });
-                        try {
-                          await commands.resetMainWindow();
-                        } catch (_) {}
-                        toast({
-                          title: gt("Overlay mode updated"),
-                          description: gt("Press the shortcut to open timeline in {mode} mode.", { mode: option.label }),
-                        });
-                      }}
+                      onClick={() => changeTimelineMode(option.value, option.label)}
                       type="button"
                       className={`flex-1 px-2.5 py-1.5 rounded-md border-2 transition-all text-left cursor-pointer ${
                         isActive
