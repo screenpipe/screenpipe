@@ -40,12 +40,7 @@ sha3 = "0.10"
 sqlx = { workspace = true, features = ["chrono"] }
 thiserror = { workspace = true }
 zeroize = { workspace = true }
-# Tinfoil enclave attestation: AMD SEV-SNP attestation + Sigstore code-
-# provenance verification + TLS cert pinning for the privacy-filter PII
-# redaction service. See adapters/tinfoil.rs for the threat model
-# (without this a compromised CA can still observe unredacted text in
-# transit even though the enclave itself is honest).
-tinfoil = { workspace = true }
+nitro-pii-client = { git = "https://github.com/screenpipe/privacy-filter.git", branch = "main" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 

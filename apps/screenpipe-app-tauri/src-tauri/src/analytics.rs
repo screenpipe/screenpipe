@@ -5,7 +5,7 @@
 use log::{error, info, warn};
 use reqwest::Client;
 use screenpipe_engine::telemetry_context::TelemetryContext;
-use screenpipe_redact::adapters::tinfoil::{TINFOIL_CONFIGURED_MODEL, TINFOIL_REDACTOR_VERSION};
+use screenpipe_redact::adapters::nitro::{NITRO_CONFIGURED_MODEL, NITRO_REDACTOR_VERSION};
 use screenpipe_redact::text_pii_metrics::{self, TextPiiCounts};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -150,11 +150,11 @@ fn audio_capture_mode_setting(settings: &serde_json::Value) -> &'static str {
 
 /// Report the backend the engine will actually use without forwarding an
 /// arbitrary persisted string to PostHog. `cloud` and `enclave` are legacy
-/// aliases that still select Tinfoil in `server_core`; every other value
+/// aliases that still select Nitro in `server_core`; every other value
 /// follows the engine's local fallback.
 fn effective_pii_backend_setting(settings: &serde_json::Value) -> &'static str {
-    match settings.get("piiBackend").and_then(|value| value.as_str()) {
-        Some("tinfoil" | "cloud" | "enclave") => "tinfoil",
+    match settings.get("piiBackend").and_then(|v| v.as_str()) {
+        Some(name) if screenpipe_redact::adapters::nitro::is_cloud_backend(name) => "nitro",
         _ => "local",
     }
 }
@@ -176,8 +176,8 @@ fn smart_pii_settings(settings: &serde_json::Value) -> serde_json::Value {
         "setting_pii_backend": backend,
         // A backend choice alone does not generate enclave traffic. This
         // derived field identifies installs where at least one Smart PII
-        // worker is enabled and will therefore use Tinfoil.
-        "setting_tinfoil_pii_active": backend == "tinfoil" && (text_enabled || image_enabled),
+        // worker is enabled and will therefore use Nitro.
+        "setting_nitro_pii_active": backend == "nitro" && (text_enabled || image_enabled),
     })
 }
 
@@ -567,7 +567,7 @@ impl AnalyticsManager {
                 continue;
             }
 
-            previous_text_pii = self.report_tinfoil_text_pii(previous_text_pii).await;
+            previous_text_pii = self.report_nitro_text_pii(previous_text_pii).await;
             let current = metrics::snapshot();
             let measured_at = std::time::Instant::now();
             let deltas: std::collections::BTreeMap<_, _> = current
@@ -614,7 +614,7 @@ impl AnalyticsManager {
         }
     }
 
-    async fn report_tinfoil_text_pii(&self, previous: TextPiiCounts) -> TextPiiCounts {
+    async fn report_nitro_text_pii(&self, previous: TextPiiCounts) -> TextPiiCounts {
         let current = text_pii_metrics::snapshot();
         if current == previous || !consent_enabled() {
             return previous;
@@ -623,9 +623,9 @@ impl AnalyticsManager {
             return current;
         }
         let properties = json!({
-            "backend": "tinfoil",
-            "configured_model_version": TINFOIL_CONFIGURED_MODEL,
-            "adapter_version": TINFOIL_REDACTOR_VERSION,
+            "backend": "nitro",
+            "configured_model_version": NITRO_CONFIGURED_MODEL,
+            "adapter_version": NITRO_REDACTOR_VERSION,
             "os": std::env::consts::OS,
             "attempts": current.attempts - previous.attempts,
             "model_unavailable": current.model_unavailable - previous.model_unavailable,
@@ -636,10 +636,10 @@ impl AnalyticsManager {
             "blocked_completions": current.blocked_completions - previous.blocked_completions,
         });
         if let Err(error) = self
-            .send_event("tinfoil_text_pii_reliability_v1", Some(properties))
+            .send_event("nitro_text_pii_reliability_v1", Some(properties))
             .await
         {
-            warn!("failed to send Tinfoil text PII reliability metrics: {error}");
+            warn!("failed to send Nitro text PII reliability metrics: {error}");
             return previous;
         }
         current
@@ -1210,8 +1210,8 @@ mod tests {
             json!({
                 "setting_async_pii_redaction": true,
                 "setting_async_image_pii_redaction": false,
-                "setting_pii_backend": "tinfoil",
-                "setting_tinfoil_pii_active": true,
+                "setting_pii_backend": "nitro",
+                "setting_nitro_pii_active": true,
             })
         );
     }
@@ -1221,14 +1221,14 @@ mod tests {
         assert_eq!(effective_pii_backend_setting(&json!({})), "local");
         assert_eq!(
             effective_pii_backend_setting(&json!({"piiBackend": "cloud"})),
-            "tinfoil"
+            "nitro"
         );
         assert_eq!(
             effective_pii_backend_setting(&json!({"piiBackend": "enclave"})),
-            "tinfoil"
+            "nitro"
         );
         assert_eq!(
-            smart_pii_settings(&json!({"piiBackend": "tinfoil"}))["setting_tinfoil_pii_active"],
+            smart_pii_settings(&json!({"piiBackend": "tinfoil"}))["setting_nitro_pii_active"],
             false
         );
         assert_eq!(
@@ -1268,8 +1268,8 @@ mod tests {
 
         assert_eq!(config["setting_async_pii_redaction"], false);
         assert_eq!(config["setting_async_image_pii_redaction"], true);
-        assert_eq!(config["setting_pii_backend"], "tinfoil");
-        assert_eq!(config["setting_tinfoil_pii_active"], true);
+        assert_eq!(config["setting_pii_backend"], "nitro");
+        assert_eq!(config["setting_nitro_pii_active"], true);
     }
 
     #[tokio::test]

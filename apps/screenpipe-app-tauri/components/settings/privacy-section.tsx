@@ -1516,10 +1516,9 @@ export function PrivacySection() {
                   </label>
                 </div>
                 <p className="text-[11px] text-muted-foreground">
-                  Local stays on-device — strongest privacy, slower on weak
-                  hardware. Cloud uses screenpipe&apos;s attested
-                  confidential-compute enclave — fast everywhere; your device
-                  verifies the open-source build before sending anything.
+                  Local keeps content on this device. Cloud sends enabled content
+                  over an encrypted connection after verifying the AWS Nitro
+                  enclave signer and TLS key.
                 </p>
 
                 {/* Axis 1 — WHAT to hide (PII categories). The primary knob:

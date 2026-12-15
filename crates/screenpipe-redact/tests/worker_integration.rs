@@ -1883,3 +1883,64 @@ async fn ui_events_ancestors_json_scrubbed_structure_preserved() {
     assert_eq!(hops[0]["role"], "AXWindow");
     assert_eq!(hops[2]["name"], "Reply", "non-PII hop name untouched");
 }
+
+#[tokio::test]
+#[ignore = "production Nitro with synthetic text in a disposable SQLite file"]
+async fn nitro_production_worker() {
+    use screenpipe_redact::{
+        adapters::nitro::{NitroConfig, NitroRedactor},
+        PipelineConfig, TextRedactionPolicy,
+    };
+    let (pool, _dir) = setup_db().await;
+    let labels = vec!["person".into(), "email".into()];
+    let policy = TextRedactionPolicy::from_labels(&labels);
+    let ai = Arc::new(NitroRedactor::new(NitroConfig {
+        labels,
+        ..Default::default()
+    }));
+    let input = "Contact Alice Smith at alice.smith@example.com or 415-555-0123.";
+    let output = ai.redact_required(input).await.unwrap();
+    assert!(output.redacted.contains("[PERSON]") && output.redacted.contains("[EMAIL]"));
+    assert!(output.redacted.contains("415-555-0123"));
+    sqlx::query("INSERT INTO frames (full_text) VALUES (?)")
+        .bind(input)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let pipeline = Pipeline::regex_then_ai(
+        ai,
+        PipelineConfig {
+            policy,
+            ..Default::default()
+        },
+    );
+    let worker = Worker::new(
+        pool.clone(),
+        Arc::new(pipeline),
+        WorkerConfig {
+            tables: vec![TargetTable::FullText],
+            ..test_worker_config()
+        },
+    );
+    let handle = worker.spawn();
+    wait_until("Nitro text committed", || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM frames WHERE full_text_redacted_at IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+            == 1
+    })
+    .await;
+    handle.abort();
+    let text: String = sqlx::query_scalar("SELECT full_text FROM frames")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(
+        text.contains("[PERSON]") && text.contains("[EMAIL]"),
+        "{text}"
+    );
+    assert!(!text.contains("Alice Smith") && !text.contains("alice.smith@example.com"));
+}

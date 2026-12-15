@@ -93,15 +93,9 @@ dirs = { workspace = true }
 rpassword = "5"
 
 # Client http and WebSocket
-reqwest = { workspace = true }
+reqwest = { workspace = true, features = ["stream"] }
 tokio-tungstenite = { workspace = true, features = ["native-tls"] }
 
-# Tinfoil enclave attestation: AMD SEV-SNP attestation + Sigstore code-provenance
-# verification + TLS cert pinning for the privacy-filter PII redaction service
-# (see src/privacy_filter.rs). Without this, a MITM or compromised CA could
-# observe unredacted text on its way to the enclave.
-# Upstream tinfoilsh/tinfoil-rs main, post-#21 (the ring-backend fix).
-tinfoil = { workspace = true }
 
 # base64
 base64 = { workspace = true }
