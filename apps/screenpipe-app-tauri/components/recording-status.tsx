@@ -20,7 +20,9 @@ import {
 import { cn } from "@/lib/utils";
 import { localFetch } from "@/lib/api";
 import { useGT } from "gt-react";
+import type { RecordingStorageWarning } from "@/lib/hooks/use-recording-storage";
 
+import type { RecordingAttention } from "@/lib/recording-attention";
 
 export interface RecordingDevice {
   name: string;
@@ -32,10 +34,6 @@ export interface RecordingDevice {
    * report it, in which case the monitor row stays display-only. */
   id?: number;
 }
-
-import type { RecordingStorageWarning } from "@/lib/hooks/use-recording-storage";
-
-export type RecordingAttention = "connecting" | "disconnected" | "unavailable" | "screen-permission" | "screen-stalled" | "audio-stalled";
 
 interface RecordingStatusProps {
   attention?: RecordingAttention;

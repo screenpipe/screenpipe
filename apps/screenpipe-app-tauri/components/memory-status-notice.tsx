@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, Loader2, Unplug } from "lucide-react";
 import { useGT } from "gt-react";
 import { Button } from "@/components/ui/button";
-import type { RecordingAttention } from "./recording-status";
+import type { RecordingAttention } from "@/lib/recording-attention";
 
 type MemoryNoticeState = RecordingAttention | "low-storage";
 type NoticeAction = { label: string; run: () => void; disabled?: boolean };
