@@ -784,6 +784,19 @@ describe("enterprise policy runtime manual activation", () => {
     );
   });
 
+  it("keeps personal exclusions editable while allowlists stay locked", async () => {
+    mockEnterpriseApi({ policy: { lockedSettings: {
+      ignoredWindows: ["Payroll"], ignoredUrls: ["hr.example"], includedWindows: ["Browser"],
+    } } });
+    const { result } = await renderEnterprisePolicy();
+    await act(async () => { await result.current.submitLicenseKey(KEY); });
+    await waitFor(() => expect(result.current.isSettingLocked("includedWindows")).toBe(true));
+    for (const key of ["ignoredWindows", "ignoredUrls"]) {
+      expect(result.current.isSettingLocked(key)).toBe(false);
+      expect(result.current.isSectionHidden(key)).toBe(false);
+    }
+  });
+
   it("leaves managed recording writes and restarts to the native process", async () => {
     vi.useFakeTimers();
     mockEnterpriseApi({ policy: { lockedSettings: { disableKeyboardCapture: "false" } } });

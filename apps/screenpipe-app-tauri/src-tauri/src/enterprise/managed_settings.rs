@@ -314,6 +314,29 @@ fn persist_update_policy_store<R: tauri::Runtime>(
     persist_snapshot_store(store, &HashMap::new(), raw, &Map::new(), root, save).map(|_| ())
 }
 
+// Policy exclusions live only in enterpriseManagedSettings. The editable
+// top-level arrays belong to the employee, including built-in privacy defaults.
+fn additive_exclusion(key: &str) -> bool {
+    matches!(key, "ignoredWindows" | "ignoredUrls")
+}
+
+pub(crate) fn apply_exclusions(
+    settings: &mut screenpipe_config::RecordingSettings,
+    managed: &Value,
+) {
+    fn extend<T: serde::de::DeserializeOwned + PartialEq>(rules: &mut Vec<T>, policy: &Value) {
+        for raw in policy.as_array().into_iter().flatten() {
+            if let Ok(rule) = serde_json::from_value::<T>(raw.clone()) {
+                if !rules.contains(&rule) {
+                    rules.push(rule);
+                }
+            }
+        }
+    }
+    extend(&mut settings.ignored_windows, &managed["ignoredWindows"]);
+    extend(&mut settings.ignored_urls, &managed["ignoredUrls"]);
+}
+
 /// Reuse the catalog's engine classification for restart admission and receipt.
 fn engine_settings(current: &Value) -> Value {
     Value::Object(
@@ -323,7 +346,9 @@ fn engine_settings(current: &Value) -> Value {
             .map(|definition| {
                 (
                     definition.device_key.clone(),
-                    (if definition.policy_key == "streamingMode" {
+                    (if definition.policy_key == "streamingMode"
+                        || additive_exclusion(&definition.device_key)
+                    {
                         current[MANAGED_SETTINGS].get(&definition.device_key)
                     } else {
                         current.get(&definition.device_key)
@@ -362,7 +387,7 @@ fn reconcile(locked: &HashMap<String, Value>, current: &Value) -> (Value, bool) 
     }
     let mut next = current.clone();
     for (key, value) in &managed {
-        if key != "streamingMode" {
+        if key != "streamingMode" && !additive_exclusion(key) {
             next[key] = value.clone();
         }
     }
@@ -879,7 +904,7 @@ mod tests {
         assert_eq!(config.audio_chunk_duration, 60);
         assert_eq!(config.capture_max_width, 1920);
         assert!(config.focused_window_screenshots);
-        assert_eq!(config.ignored_windows, vec!["Private"]);
+        assert!(config.ignored_windows.contains(&"Private".to_string()));
         assert_eq!(saved["settings"]["localRetentionDays"], 7);
         assert_eq!(saved["settings"]["listenOnLan"], true);
         assert_eq!(saved["settings"]["deviceId"], "unchanged-device");
@@ -958,6 +983,46 @@ mod tests {
     }
 
     #[test]
+    fn exclusions_are_additive_and_refresh_without_a_webview() {
+        let mut current = json!(crate::store::SettingsStore::default());
+        current["ignoredWindows"] = json!(["Notes", "Shared"]);
+        current["ignoredUrls"] = json!(["personal.example"]);
+        let org = policy(json!({
+            "ignoredWindows": ["Payroll", "Shared"],
+            "ignoredUrls": ["personal.example", {"domain":"hr.example", "includeSubdomains":true, "excludedSubdomains":[]}]
+        }));
+        let (mut saved, changed) = reconcile(&org, &current);
+        assert!(changed);
+        assert_eq!(saved["ignoredWindows"], current["ignoredWindows"]);
+        assert_eq!(saved["ignoredUrls"], current["ignoredUrls"]);
+        assert!(!reconcile(&org, &saved).1);
+        let effective = |value: &Value| {
+            serde_json::from_value::<crate::store::SettingsStore>(value.clone())
+                .unwrap()
+                .to_recording_settings()
+        };
+        let merged = effective(&saved);
+        assert_eq!(merged.ignored_windows, ["Notes", "Shared", "Payroll"]);
+        assert_eq!(merged.ignored_urls.len(), 2);
+        assert_eq!(json!(merged.ignored_urls)[1]["domain"], "hr.example");
+
+        // A personal reset cannot opt out of organization exclusions.
+        saved["ignoredWindows"] = json!([]);
+        saved["ignoredUrls"] = json!([]);
+        assert_eq!(effective(&saved).ignored_windows, ["Payroll", "Shared"]);
+        assert_eq!(effective(&saved).ignored_urls.len(), 2);
+        saved["ignoredWindows"] = json!(["Calendar"]);
+        saved["ignoredUrls"] = json!(["other.example"]);
+        let (removed, changed) = reconcile(&HashMap::new(), &saved);
+        assert!(changed);
+        assert_eq!(effective(&removed).ignored_windows, ["Calendar"]);
+        assert_eq!(
+            json!(effective(&removed).ignored_urls),
+            json!(["other.example"])
+        );
+    }
+
+    #[test]
     fn invalid_values_are_ignored_and_pii_hierarchy_remains_coherent() {
         let (next, _) = reconcile(
             &policy(json!({
@@ -977,7 +1042,10 @@ mod tests {
         assert_eq!(next["asyncPiiRedaction"], false);
         assert_eq!(next["asyncImagePiiRedaction"], false);
         assert_eq!(next["piiRedactionLabels"], json!(["email", "secret"]));
-        assert_eq!(next["ignoredUrls"][1]["domain"], "private.example.com");
+        assert_eq!(
+            next[MANAGED_SETTINGS]["ignoredUrls"][1]["domain"],
+            "private.example.com"
+        );
         let (enabled, _) = reconcile(&policy(json!({"asyncPiiRedaction": "true"})), &json!({}));
         assert_eq!(enabled["usePiiRemoval"], true);
     }
