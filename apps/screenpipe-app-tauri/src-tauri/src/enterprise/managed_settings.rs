@@ -328,9 +328,9 @@ fn engine_settings(current: &Value) -> Value {
                     } else {
                         current.get(&definition.device_key)
                     })
-                        .or(definition.default_value.as_ref())
-                        .cloned()
-                        .unwrap_or(Value::Null),
+                    .or(definition.default_value.as_ref())
+                    .cloned()
+                    .unwrap_or(Value::Null),
                 )
             })
             .collect(),
@@ -341,8 +341,10 @@ fn engine_settings(current: &Value) -> Value {
 fn reconcile(locked: &HashMap<String, Value>, current: &Value) -> (Value, bool) {
     let mut managed = Map::new();
     for def in DEFINITIONS.iter() {
-        if matches!(def.policy_key.as_str(), "autoStartEnabled" | "streamingMode" | "screenshotFrameRate")
-            && !cfg!(any(target_os = "macos", target_os = "windows"))
+        if matches!(
+            def.policy_key.as_str(),
+            "autoStartEnabled" | "streamingMode" | "screenshotFrameRate"
+        ) && !cfg!(any(target_os = "macos", target_os = "windows"))
         {
             continue;
         }
@@ -530,7 +532,8 @@ mod tests {
     }
 
     #[test]
-    fn update_policy_persists_without_a_webview_and_treats_mdm_as_manual_and_preserves_employee_choice() {
+    fn update_policy_persists_without_a_webview_and_treats_mdm_as_manual_and_preserves_employee_choice(
+    ) {
         let root = tempfile::tempdir().unwrap();
         let app = tauri::test::mock_builder()
             .plugin(tauri_plugin_store::Builder::default().build())
@@ -902,7 +905,8 @@ mod tests {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn streaming_policy_and_sampling_are_independent_and_removal_disables_mode() {
         let current = json!({"screenshotFrameRate": 2, "idleCaptureIntervalMs": 5000});
-        let (configured, restart) = reconcile(&policy(json!({"screenshotFrameRate": 20})), &current);
+        let (configured, restart) =
+            reconcile(&policy(json!({"screenshotFrameRate": 20})), &current);
         assert!(restart);
         assert_eq!(configured["screenshotFrameRate"], 20);
         assert_eq!(configured["idleCaptureIntervalMs"], 5000);

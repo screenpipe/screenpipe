@@ -25,17 +25,29 @@ static IMMUTABLE_DEPLOYMENT_APP_UI_HIDDEN: Lazy<bool> =
     Lazy::new(|| env_hides_app_ui() || bundled_enterprise_config_hides_app_ui());
 static PERSISTED_APP_UI_HIDDEN: Lazy<bool> = Lazy::new(user_enterprise_config_hides_app_ui);
 static DEPLOYMENT_SIMPLIFIED_UI: Lazy<bool> = Lazy::new(|| {
-    std::env::var("SCREENPIPE_ENTERPRISE_UI_MODE").ok().as_deref() == Some("simplified")
-        || bundled_enterprise_config_path().as_deref().is_some_and(config_has_simplified_ui)
+    std::env::var("SCREENPIPE_ENTERPRISE_UI_MODE")
+        .ok()
+        .as_deref()
+        == Some("simplified")
+        || bundled_enterprise_config_path()
+            .as_deref()
+            .is_some_and(config_has_simplified_ui)
 });
-static PERSISTED_SIMPLIFIED_UI: Lazy<bool> = Lazy::new(|| config_has_simplified_ui(&user_enterprise_config_path()));
+static PERSISTED_SIMPLIFIED_UI: Lazy<bool> =
+    Lazy::new(|| config_has_simplified_ui(&user_enterprise_config_path()));
 
-fn resolve_simplified_ui(full_hidden: bool, deployment: bool, server: Option<bool>, persisted: bool) -> bool {
+fn resolve_simplified_ui(
+    full_hidden: bool,
+    deployment: bool,
+    server: Option<bool>,
+    persisted: bool,
+) -> bool {
     !full_hidden && resolve_app_ui_hidden(deployment, server, persisted)
 }
 
 fn config_has_simplified_ui(path: &Path) -> bool {
-    std::fs::read_to_string(path).ok()
+    std::fs::read_to_string(path)
+        .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
         .is_some_and(|json| json["ui_mode"].as_str() == Some("simplified"))
 }
@@ -44,9 +56,17 @@ fn config_has_simplified_ui(path: &Path) -> bool {
 /// starring while all full-app entry points and local pipe runs stay disabled.
 pub fn is_simplified_ui() -> bool {
     let server = SERVER_POLICY_RECEIVED.load(Ordering::SeqCst).then(|| {
-        HIDDEN_SECTIONS.read().map(|sections| sections.contains("simplified_ui")).unwrap_or(false)
+        HIDDEN_SECTIONS
+            .read()
+            .map(|sections| sections.contains("simplified_ui"))
+            .unwrap_or(false)
     });
-    resolve_simplified_ui(full_app_ui_hidden(), *DEPLOYMENT_SIMPLIFIED_UI, server, *PERSISTED_SIMPLIFIED_UI)
+    resolve_simplified_ui(
+        full_app_ui_hidden(),
+        *DEPLOYMENT_SIMPLIFIED_UI,
+        server,
+        *PERSISTED_SIMPLIFIED_UI,
+    )
 }
 // Tray suppression is a SEPARATE axis from `is_app_ui_hidden()`.
 //
@@ -139,7 +159,9 @@ impl AiToolPolicy {
     }
 
     fn finish_initial_refresh(&self) {
-        self.state.lock().unwrap_or_else(|error| error.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
             .initial_refresh_complete = true;
     }
 }
@@ -452,7 +474,10 @@ pub(crate) fn begin_ai_tool_policy_refresh() -> impl FnOnce(bool) + Send {
     let request = AUTO_CONNECT_AI_TOOLS.begin_refresh();
     move |enabled| {
         if let Err(error) = apply_ai_tool_policy_at(
-            &AUTO_CONNECT_AI_TOOLS, request, enabled, &user_enterprise_config_path(),
+            &AUTO_CONNECT_AI_TOOLS,
+            request,
+            enabled,
+            &user_enterprise_config_path(),
         ) {
             tracing::warn!("enterprise: failed to cache AI-tool policy: {error}");
         }
@@ -696,7 +721,11 @@ pub(crate) fn observe_policy_outdated_response(
     }
     let outdated = serde_json::from_slice::<serde_json::Value>(body)
         .ok()
-        .and_then(|value| value.get("policy_outdated").and_then(serde_json::Value::as_bool))
+        .and_then(|value| {
+            value
+                .get("policy_outdated")
+                .and_then(serde_json::Value::as_bool)
+        })
         == Some(true);
     if outdated {
         notify_policy_outdated();

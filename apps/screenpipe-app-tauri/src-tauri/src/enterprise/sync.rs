@@ -133,7 +133,10 @@ pub(super) fn apply_input_upload_policy(license_key: &str, rows: &mut [UiEventRo
             .and_then(|(start, _)| start.parse::<i64>().ok());
         for row in rows {
             let recorded_at = chrono::DateTime::parse_from_rfc3339(&row.timestamp).ok();
-            if !since.zip(recorded_at).is_some_and(|(start, recorded)| recorded.timestamp_millis() >= start) {
+            if !since
+                .zip(recorded_at)
+                .is_some_and(|(start, recorded)| recorded.timestamp_millis() >= start)
+            {
                 row.text_content = None;
             }
         }
@@ -3046,13 +3049,8 @@ impl AuthBackoff {
     }
 
     pub(super) fn remaining_backoff(&self, now: tokio::time::Instant) -> Option<Duration> {
-        self.next_attempt_at.and_then(|next| {
-            if next > now {
-                Some(next - now)
-            } else {
-                None
-            }
-        })
+        self.next_attempt_at
+            .and_then(|next| if next > now { Some(next - now) } else { None })
     }
 
     pub(super) fn record_auth_failure(&mut self, now: tokio::time::Instant) -> Duration {
@@ -3771,12 +3769,18 @@ pub(crate) mod tests {
             .collect();
 
         apply_input_upload_policy("enterprise-fixture", &mut rows);
-        assert!(rows.iter().all(|row| row.text_content.as_deref() == Some(text.as_str())));
+        assert!(rows
+            .iter()
+            .all(|row| row.text_content.as_deref() == Some(text.as_str())));
 
         let before = rows[0].timestamp.clone();
-        let since = chrono::DateTime::parse_from_rfc3339(&before).unwrap().timestamp_millis();
+        let since = chrono::DateTime::parse_from_rfc3339(&before)
+            .unwrap()
+            .timestamp_millis();
         apply_input_upload_policy(&format!("RBT-{since}-fixture"), &mut rows);
-        assert!(rows.iter().all(|row| row.text_content.as_deref() == Some(text.as_str())));
+        assert!(rows
+            .iter()
+            .all(|row| row.text_content.as_deref() == Some(text.as_str())));
 
         apply_input_upload_policy(&format!("RBT-{}-fixture", since + 1), &mut rows);
         assert!(rows.iter().all(|row| row.text_content.is_none()));
@@ -4466,7 +4470,10 @@ pub(crate) mod tests {
             let d = backoff.record_auth_failure(t_curr);
             assert!(d <= Duration::from_secs(1800));
         }
-        assert_eq!(backoff.record_auth_failure(t_curr), Duration::from_secs(1800));
+        assert_eq!(
+            backoff.record_auth_failure(t_curr),
+            Duration::from_secs(1800)
+        );
 
         // Rotating license key resets backoff immediately
         cfg.license_key = "sek_rotated".into();
@@ -4497,7 +4504,10 @@ pub(crate) mod tests {
             LogPollOutcome::AuthDenied(status) => {
                 assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
             }
-            other => panic!("expected AuthDenied, got outcome: {:?}", matches!(other, LogPollOutcome::AuthDenied(_))),
+            other => panic!(
+                "expected AuthDenied, got outcome: {:?}",
+                matches!(other, LogPollOutcome::AuthDenied(_))
+            ),
         }
     }
 
