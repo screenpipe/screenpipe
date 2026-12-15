@@ -3407,7 +3407,7 @@ pub(crate) mod tests {
         assert_eq!(snap.avg_nodes_per_walk, 0);
     }
 
-    static LEDGER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static LEDGER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     pub(crate) struct LedgerTestGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 

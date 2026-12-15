@@ -41,8 +41,8 @@ pub(crate) struct MeetingRoomChangeResponse {
 // They used to be duplicated here, and the two copies drifting is how a single
 // calendar event ended up owning two meetings — keep exactly one definition.
 pub(crate) use crate::meeting_watcher::shared::calendar::{
-    resolve_calendar_binding, CalendarBinding, CalendarEventSignal, DetectorStopSignal,
-    MeetingAutoEndRequest,
+    resolve_calendar_binding, resolve_calendar_binding_with_optional_db, CalendarBinding,
+    CalendarEventSignal, DetectorStopSignal, MeetingAutoEndRequest,
 };
 
 /// Apply an explicit `detector_stop_tracking` signal: when it targets the live
@@ -67,6 +67,55 @@ pub(crate) fn handle_stop_signal(
         *last_explicit_stop_id = Some(stop_signal.meeting_id);
         sync_meeting_flag(false, None, in_meeting_flag, detector);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_auto_end_request_with_optional_db(
+    request: MeetingAutoEndRequest,
+    db: Option<&DatabaseManager>,
+    manual_meeting: &tokio::sync::RwLock<Option<i64>>,
+    state: &mut AudioProcessMeetingState,
+    suppressed_sessions: &mut Vec<SuppressedSession>,
+    in_meeting_flag: &AtomicBool,
+    detector: &Option<Arc<MeetingDetector>>,
+) {
+    if let Some(db) = db {
+        handle_auto_end_request(
+            request,
+            db,
+            manual_meeting,
+            state,
+            suppressed_sessions,
+            in_meeting_flag,
+            detector,
+        )
+        .await;
+        return;
+    }
+
+    let manual_matches = { *manual_meeting.read().await == Some(request.meeting_id) };
+    let detector_matches = active_or_ending_meeting_id(state) == Some(request.meeting_id);
+    if !(manual_matches || detector_matches) {
+        return;
+    }
+    debug!(
+        "audio-process meeting detector: auto-ended inactive live meeting without database (id={}, reason={})",
+        request.meeting_id,
+        request.reason.as_deref().unwrap_or("unknown")
+    );
+    if manual_matches {
+        let mut manual = manual_meeting.write().await;
+        if *manual == Some(request.meeting_id) {
+            *manual = None;
+        }
+    }
+    if detector_matches {
+        if let Some(session) = active_or_ending_suppressed_session(state, request.meeting_id) {
+            suppress_session(suppressed_sessions, session);
+        }
+        *state = AudioProcessMeetingState::Idle;
+    }
+    sync_meeting_flag(false, None, in_meeting_flag, detector);
 }
 
 /// Apply a `meeting_auto_end_requested` signal: end the targeted live meeting

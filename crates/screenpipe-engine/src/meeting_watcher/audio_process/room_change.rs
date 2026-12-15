@@ -172,7 +172,7 @@ pub(crate) fn detect_room_change(
                 first_seen_at,
                 is_browser,
                 ..
-            } if *meeting_id >= 0 => (
+            } if *meeting_id != -1 => (
                 *meeting_id,
                 platform,
                 session_key,
@@ -190,7 +190,7 @@ pub(crate) fn detect_room_change(
                 is_browser,
                 since,
                 ..
-            } if *meeting_id >= 0 => (
+            } if *meeting_id != -1 => (
                 *meeting_id,
                 platform,
                 session_key,

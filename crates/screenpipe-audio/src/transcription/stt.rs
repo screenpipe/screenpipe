@@ -469,7 +469,7 @@ async fn run_stt_with_speaker(
     {
         Ok(output) => {
             let diarization_segments = offset_diarization_segments(output, segment.start);
-            let fallback_cluster = (!segment.embedding.is_empty()
+            let fallback_speaker = (!segment.embedding.is_empty()
                 && crate::speaker::identify_gate::speaker_identify_decision(
                     crate::speaker::identify_gate::segment_duration_secs(
                         segment.start,
@@ -483,9 +483,14 @@ async fn run_stt_with_speaker(
                         .parse::<usize>()
                         .ok()
                         .map(|id| format!("speaker:{id}"))
+                        .or_else(|| {
+                            (!segment.speaker.trim().is_empty()
+                                && !segment.speaker.trim().eq_ignore_ascii_case("unknown"))
+                            .then(|| segment.speaker.trim().to_string())
+                        })
                 })
                 .flatten();
-            let speaker_label = local_speaker_label.or(fallback_cluster.as_deref());
+            let speaker_label = local_speaker_label.or(fallback_speaker.as_deref());
             let result = TranscriptionResult {
                 input: AudioInput {
                     data: Arc::new(audio),

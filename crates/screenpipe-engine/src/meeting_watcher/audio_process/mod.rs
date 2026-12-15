@@ -102,9 +102,9 @@ pub mod e2e;
 mod state;
 pub(crate) use state::*;
 
-/// Run the audio-process-first meeting detection loop.
-pub async fn run_audio_process_meeting_detection_loop(
-    db: Arc<DatabaseManager>,
+/// Run the audio-process-first meeting detection loop with an optional SQLite handle.
+pub async fn run_audio_process_meeting_detection_loop_with_optional_db(
+    db: Option<Arc<DatabaseManager>>,
     in_meeting_flag: Arc<AtomicBool>,
     manual_meeting: Arc<tokio::sync::RwLock<Option<i64>>>,
     mut shutdown_rx: broadcast::Receiver<()>,
@@ -124,62 +124,66 @@ pub async fn run_audio_process_meeting_detection_loop(
     let mut last_unresolved_browser_log: Option<Instant> = None;
     let mut room_tracker = RoomChangeTracker::default();
     let mut last_ended_room: Option<EndedRoom> = None;
+    let mut next_ephemeral_meeting_id: i64 = -2;
+    let mut ephemeral_calendar_binding: Option<(i64, Option<String>)> = None;
     // `(meeting_id, bound calendar event key)` for the live meeting, so the
     // per-tick boundary check reads the DB once per meeting, not once per poll.
     let mut bound_calendar_cache: Option<(i64, Option<String>)> = None;
 
-    if close_orphaned_meetings_on_start {
-        match db.close_orphaned_meetings().await {
-            Ok(0) => debug!("audio-process meeting detector: no orphaned meetings"),
-            Ok(n) => info!(
-                "audio-process meeting detector: closed {} orphaned meeting(s)",
-                n
-            ),
-            Err(e) => warn!(
-                "audio-process meeting detector: failed to close orphaned meetings: {}",
-                e
-            ),
+    if let Some(db) = db.as_deref() {
+        if close_orphaned_meetings_on_start {
+            match db.close_orphaned_meetings().await {
+                Ok(0) => debug!("audio-process meeting detector: no orphaned meetings"),
+                Ok(n) => info!(
+                    "audio-process meeting detector: closed {} orphaned meeting(s)",
+                    n
+                ),
+                Err(e) => warn!(
+                    "audio-process meeting detector: failed to close orphaned meetings: {}",
+                    e
+                ),
+            }
         }
-    }
 
-    if let Ok(Some(meeting)) = db.get_most_recent_active_meeting().await {
-        let now = Instant::now();
-        state = AudioProcessMeetingState::Active {
-            meeting_id: meeting.id,
-            platform: meeting.meeting_app.clone(),
-            session_key: ProcessKey::reattached(&meeting.meeting_app),
-            meeting_url: None,
-            first_seen_at: now,
-            last_seen_at: now,
-            is_browser: false,
-        };
-        // Reattaching after a restart: the DB knows a meeting was active but
-        // the sensor has no live process snapshot to attribute it to yet.
-        // Derive `manual` from the meeting row's detection_source: this publish
-        // deterministically runs AFTER the app's capture-restart restore path
-        // (which publishes ActiveMeeting{manual: true} for manual meetings —
-        // see recording.rs), and hardcoding `manual: false` here clobbered
-        // that, stripping a restored manual meeting of its manual piggyback.
-        // `pid: None` here is TRANSIENT for detected meetings: the loop keeps
-        // resolution running for the reattached key (`needs_ax_resolution`)
-        // and republishes the pid from the first live candidate that resolves
-        // to this platform (see the heal before the end-of-tick resync), so
-        // the piggyback sweep re-engages instead of riding the stable path
-        // for the rest of the meeting.
-        sync_meeting_flag(
-            true,
-            Some(screenpipe_audio::meeting_detector::ActiveMeeting {
-                pid: None,
-                bundle_id: None,
-                manual: meeting.detection_source == "manual",
-            }),
-            &in_meeting_flag,
-            &detector,
-        );
-        info!(
-            "audio-process meeting detector: reattached active meeting (id={}, app={})",
-            meeting.id, meeting.meeting_app
-        );
+        if let Ok(Some(meeting)) = db.get_most_recent_active_meeting().await {
+            let now = Instant::now();
+            state = AudioProcessMeetingState::Active {
+                meeting_id: meeting.id,
+                platform: meeting.meeting_app.clone(),
+                session_key: ProcessKey::reattached(&meeting.meeting_app),
+                meeting_url: None,
+                first_seen_at: now,
+                last_seen_at: now,
+                is_browser: false,
+            };
+            // Reattaching after a restart: the DB knows a meeting was active but
+            // the sensor has no live process snapshot to attribute it to yet.
+            // Derive `manual` from the meeting row's detection_source: this publish
+            // deterministically runs AFTER the app's capture-restart restore path
+            // (which publishes ActiveMeeting{manual: true} for manual meetings —
+            // see recording.rs), and hardcoding `manual: false` here clobbered
+            // that, stripping a restored manual meeting of its manual piggyback.
+            // `pid: None` here is TRANSIENT for detected meetings: the loop keeps
+            // resolution running for the reattached key (`needs_ax_resolution`)
+            // and republishes the pid from the first live candidate that resolves
+            // to this platform (see the heal before the end-of-tick resync), so
+            // the piggyback sweep re-engages instead of riding the stable path
+            // for the rest of the meeting.
+            sync_meeting_flag(
+                true,
+                Some(screenpipe_audio::meeting_detector::ActiveMeeting {
+                    pid: None,
+                    bundle_id: None,
+                    manual: meeting.detection_source == "manual",
+                }),
+                &in_meeting_flag,
+                &detector,
+            );
+            info!(
+                "audio-process meeting detector: reattached active meeting (id={}, app={})",
+                meeting.id, meeting.meeting_app
+            );
+        }
     }
 
     let mut cal_sub = subscribe_to_event::<Vec<CalendarEventSignal>>("calendar_events");
@@ -191,9 +195,10 @@ pub async fn run_audio_process_meeting_detection_loop(
         subscribe_to_event::<MeetingRoomChangeResponse>(ROOM_CHANGE_RESPONSE_EVENT);
 
     info!(
-        "audio-process meeting detector: loop started (profiles={}, ignored_apps={})",
+        "audio-process meeting detector: loop started (profiles={}, ignored_apps={}, database_ready={})",
         profiles.len(),
-        ignored_terms.len()
+        ignored_terms.len(),
+        db.is_some()
     );
 
     loop {
@@ -201,7 +206,9 @@ pub async fn run_audio_process_meeting_detection_loop(
             _ = tokio::time::sleep(interval) => {}
             _ = shutdown_rx.recv() => {
                 info!("audio-process meeting detector: shutdown received");
-                end_active_meeting_on_shutdown(&db, &state).await;
+                if let Some(db) = db.as_deref() {
+                    end_active_meeting_on_shutdown(db, &state).await;
+                }
                 sync_meeting_flag(false, None, &in_meeting_flag, &detector);
                 return;
             }
@@ -223,9 +230,9 @@ pub async fn run_audio_process_meeting_detection_loop(
         }
 
         if let Some(event) = auto_end_sub.next().now_or_never().flatten() {
-            handle_auto_end_request(
+            handle_auto_end_request_with_optional_db(
                 event.data,
-                &db,
+                db.as_deref(),
                 &manual_meeting,
                 &mut state,
                 &mut suppressed_sessions,
@@ -246,6 +253,31 @@ pub async fn run_audio_process_meeting_detection_loop(
                     );
                 }
             }
+        }
+
+        if crate::schedule_monitor::schedule_paused() {
+            if let Some(meeting_id) = active_or_ending_meeting_id(&state) {
+                if let (Some(db), true) = (db.as_deref(), meeting_id >= 0) {
+                    let now_ts = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+                    if let Ok(persisted_end) = db
+                        .end_meeting_with_typed_text(meeting_id, &now_ts, true, None)
+                        .await
+                    {
+                        capture_meeting_outcome(db, meeting_id, flap_count).await;
+                        emit_ended_and_status(db, &manual_meeting, meeting_id, &persisted_end)
+                            .await;
+                    }
+                }
+                flap_count = 0;
+                bound_calendar_cache = None;
+                ephemeral_calendar_binding = None;
+            }
+            if !matches!(state, AudioProcessMeetingState::Idle) {
+                state = AudioProcessMeetingState::Idle;
+            }
+            sync_meeting_flag(false, None, &in_meeting_flag, &detector);
+            interval = IDLE_POLL_INTERVAL;
+            continue;
         }
 
         {
@@ -294,8 +326,8 @@ pub async fn run_audio_process_meeting_detection_loop(
         let now = Instant::now();
         let now_utc = Utc::now();
 
-        let (candidates, live_candidates) = build_candidates(
-            &db,
+        let (candidates, live_candidates) = build_candidates_with_optional_db(
+            db.as_deref(),
             &profiles,
             &ignored_terms,
             &processes,
@@ -315,8 +347,8 @@ pub async fn run_audio_process_meeting_detection_loop(
         // which glue two consecutive calls in the same browser into one row.
         let room_change = {
             let live_meeting_id = active_or_ending_meeting_id(&state);
-            let bound_key = match live_meeting_id {
-                Some(id) => {
+            let bound_key = match (db.as_deref(), live_meeting_id) {
+                (Some(db), Some(id)) if id >= 0 => {
                     if bound_calendar_cache.as_ref().map(|(cached, _)| *cached) != Some(id) {
                         let key = match db.meeting_calendar_event_id(id).await {
                             Ok(key) => key,
@@ -334,7 +366,11 @@ pub async fn run_audio_process_meeting_detection_loop(
                         .as_ref()
                         .and_then(|(_, key)| key.clone())
                 }
-                None => {
+                (None, Some(id)) => ephemeral_calendar_binding
+                    .as_ref()
+                    .filter(|(cached, _)| *cached == id)
+                    .and_then(|(_, key)| key.clone()),
+                _ => {
                     bound_calendar_cache = None;
                     None
                 }
@@ -460,9 +496,11 @@ pub async fn run_audio_process_meeting_detection_loop(
                 AudioProcessStateAction::RoomChanged { .. }
                 | AudioProcessStateAction::StartMeeting { .. } => {}
             }
-            apply_state_action(
+            apply_state_action_with_optional_db(
                 action,
-                &db,
+                db.as_deref(),
+                &mut next_ephemeral_meeting_id,
+                &mut ephemeral_calendar_binding,
                 &manual_meeting,
                 &mut state,
                 &mut suppressed_sessions,

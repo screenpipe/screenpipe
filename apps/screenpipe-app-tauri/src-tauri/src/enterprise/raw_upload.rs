@@ -1569,4 +1569,138 @@ $form.Add_Shown({{
         assert_eq!(second_payload["revision"], 2);
         assert_eq!(second_payload["sequence"], 2);
     }
+
+    #[tokio::test]
+    async fn unified_raw_transcript_batch_matches_across_enterprise_and_business_workspaces() {
+        let _ledger_guard = LEDGER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ledger::disable();
+
+        let captured_at = chrono::DateTime::parse_from_rfc3339("2026-12-12T08:00:00.000Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let raw_text = "Quarterly review with owner@example.com and password: sample-password";
+        let speaker_context = json!({
+            "device_name": "Built-in Mic (input)",
+            "device_type": "Input",
+            "capture_timestamp": captured_at.timestamp(),
+            "start_time": 0.0,
+            "end_time": 4.5,
+            "sample_rate": 16000,
+            "channels": 1,
+            "diarization_provider": "deepgram",
+        });
+
+        let mut decrypted_by_tier = Vec::new();
+        for (workspace_id, license) in [
+            ("enterprise-org-workspace", "ent-license"),
+            ("business-team-workspace", "biz-license"),
+        ] {
+            let server = MockServer::start().await;
+            let scope = Scope {
+                policy: Url::parse(&format!("{}/api/enterprise/policy", server.uri())).unwrap(),
+                workspace: workspace_id.into(),
+                device: "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
+            };
+            let dir = tempfile::tempdir().unwrap();
+            scope.configure(&dir.path().join("spool")).unwrap();
+            let source = ledger::source_id().unwrap();
+
+            ledger::append(
+                captured_at,
+                speaker_context.clone(),
+                vec![json!({
+                    "kind": "screenpipe.transcript",
+                    "schema_version": 1,
+                    "media_type": "text/plain",
+                    "encoding": "utf8",
+                    "payload": raw_text,
+                    "speaker": "SPEAKER_00",
+                })],
+            )
+            .unwrap();
+
+            let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
+            let public_der = private.to_public_key().to_public_key_der().unwrap();
+            let key = VerifiedUploadKey {
+                key_arn: "arn:aws:kms:us-west-2:000000000000:key/unified-transcript".into(),
+                public_key_der: public_der.as_bytes().into(),
+            };
+            let stored_object: std::sync::Arc<std::sync::Mutex<Vec<u8>>> =
+                std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stored_for_put = stored_object.clone();
+            let action = |name: &'static str| {
+                move |r: &wiremock::Request| {
+                    r.body_json::<Value>().is_ok_and(|b| b["action"] == name)
+                }
+            };
+            Mock::given(method("POST"))
+                .and(path("/api/enterprise/raw-uploads"))
+                .and(action("start"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "transport": "azure_block",
+                    "upload_id": "transcript-upload",
+                    "destination_id": "transcript-dest",
+                    "part_size": 4 * 1024 * 1024,
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/api/enterprise/raw-uploads"))
+                .and(query_param("action", "block"))
+                .respond_with(move |r: &wiremock::Request| {
+                    stored_for_put.lock().unwrap().extend_from_slice(&r.body);
+                    ResponseTemplate::new(204)
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/api/enterprise/raw-uploads"))
+                .and(action("complete"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let http = Client::new();
+            scope.send_ready(&http, license, &key).await.unwrap();
+            assert!(ledger::pending().unwrap().is_empty());
+
+            let requests = server.received_requests().await.unwrap();
+            let complete_req = requests.iter().find(|r| action("complete")(r)).unwrap();
+            let batch_id =
+                Uuid::parse_str(complete_req.headers["x-batch-id"].to_str().unwrap()).unwrap();
+            let wire_bytes = stored_object.lock().unwrap().clone();
+            assert!(!String::from_utf8_lossy(&wire_bytes).contains("owner@example.com"));
+            assert!(!String::from_utf8_lossy(&wire_bytes).contains("sample-password"));
+
+            let decrypted = decrypt_batch_object(&private, &scope, source, batch_id, &wire_bytes);
+            let lines: Vec<Value> = decrypted
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(lines.len(), 3);
+            assert_eq!(lines[0]["format"], "screenpipe.raw-capture-batch");
+            assert_eq!(lines[1]["format"], "screenpipe.raw-capture-ledger");
+            assert_eq!(lines[1]["workspace_id"], workspace_id);
+            decrypted_by_tier.push((lines[1]["context"].clone(), lines[2].clone()));
+            ledger::disable();
+        }
+
+        assert_eq!(decrypted_by_tier[0], decrypted_by_tier[1]);
+        assert_eq!(decrypted_by_tier[0].0, speaker_context);
+        assert_eq!(
+            decrypted_by_tier[0].1,
+            json!({
+                "kind": "screenpipe.transcript",
+                "schema_version": 1,
+                "media_type": "text/plain",
+                "encoding": "utf8",
+                "payload": raw_text,
+                "speaker": "SPEAKER_00",
+            })
+        );
+    }
 }

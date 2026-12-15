@@ -363,7 +363,7 @@ pub(crate) async fn end_active_meeting_on_shutdown(
     db: &DatabaseManager,
     state: &AudioProcessMeetingState,
 ) {
-    if let Some(meeting_id) = active_or_ending_meeting_id(state) {
+    if let Some(meeting_id) = active_or_ending_meeting_id(state).filter(|id| *id >= 0) {
         let now = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
         if let Err(e) = db
             .end_meeting(meeting_id, &now, Some(MEETING_END_REASON_SHUTDOWN))
@@ -489,6 +489,209 @@ async fn apply_start_meeting(
         }
     }
     *flap_count = 0;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_start_meeting_without_db(
+    params: StartMeetingParams,
+    next_ephemeral_meeting_id: &mut i64,
+    ephemeral_calendar_binding: &mut Option<(i64, Option<String>)>,
+    manual_meeting: &tokio::sync::RwLock<Option<i64>>,
+    state: &mut AudioProcessMeetingState,
+    flap_count: &mut u32,
+    in_meeting_flag: &AtomicBool,
+    detector: &Option<Arc<MeetingDetector>>,
+    calendar_events: &[CalendarEventSignal],
+    now: Instant,
+    action_now_utc: DateTime<Utc>,
+) {
+    let StartMeetingParams {
+        platform,
+        session_key,
+        meeting_url,
+        first_seen_at,
+        is_browser,
+        pid,
+        bundle_id,
+    } = params;
+    if let Some(id) = *manual_meeting.read().await {
+        debug!(
+            "audio-process meeting detector: start blocked without database by manual meeting {}; waiting",
+            id
+        );
+        *state = AudioProcessMeetingState::Idle;
+        let current_active_meeting = detector.as_ref().and_then(|d| d.active_meeting());
+        sync_meeting_flag(true, current_active_meeting, in_meeting_flag, detector);
+        *flap_count = 0;
+        return;
+    }
+
+    let calendar = resolve_calendar_binding_with_optional_db(
+        None,
+        calendar_events,
+        action_now_utc,
+        meeting_url.as_deref(),
+    )
+    .await;
+    let meeting_id = *next_ephemeral_meeting_id;
+    *next_ephemeral_meeting_id -= 1;
+    *ephemeral_calendar_binding = Some((meeting_id, calendar.map(|c| c.key)));
+    info!(
+        "audio-process meeting detector: meeting started without database (ephemeral_id={}, app={})",
+        meeting_id, platform
+    );
+    *state = AudioProcessMeetingState::Active {
+        meeting_id,
+        platform,
+        session_key,
+        meeting_url,
+        first_seen_at,
+        last_seen_at: now,
+        is_browser,
+    };
+    sync_meeting_flag(
+        true,
+        Some(screenpipe_audio::meeting_detector::ActiveMeeting {
+            pid,
+            bundle_id,
+            manual: false,
+        }),
+        in_meeting_flag,
+        detector,
+    );
+    *flap_count = 0;
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn apply_state_action_with_optional_db(
+    action: AudioProcessStateAction,
+    db: Option<&DatabaseManager>,
+    next_ephemeral_meeting_id: &mut i64,
+    ephemeral_calendar_binding: &mut Option<(i64, Option<String>)>,
+    manual_meeting: &tokio::sync::RwLock<Option<i64>>,
+    state: &mut AudioProcessMeetingState,
+    suppressed_sessions: &mut Vec<SuppressedSession>,
+    flap_count: &mut u32,
+    in_meeting_flag: &AtomicBool,
+    detector: &Option<Arc<MeetingDetector>>,
+    last_explicit_stop_id: Option<i64>,
+    last_ended_room: Option<&EndedRoom>,
+    calendar_events: &[CalendarEventSignal],
+    now: Instant,
+    action_now_utc: DateTime<Utc>,
+) {
+    if let Some(db) = db {
+        apply_state_action(
+            action,
+            db,
+            manual_meeting,
+            state,
+            suppressed_sessions,
+            flap_count,
+            in_meeting_flag,
+            detector,
+            last_explicit_stop_id,
+            last_ended_room,
+            calendar_events,
+            now,
+            action_now_utc,
+        )
+        .await;
+        return;
+    }
+
+    match action {
+        AudioProcessStateAction::StartMeeting {
+            platform,
+            session_key,
+            meeting_url,
+            first_seen_at,
+            is_browser,
+            pid,
+            bundle_id,
+        } => {
+            apply_start_meeting_without_db(
+                StartMeetingParams {
+                    platform,
+                    session_key,
+                    meeting_url,
+                    first_seen_at,
+                    is_browser,
+                    pid,
+                    bundle_id,
+                },
+                next_ephemeral_meeting_id,
+                ephemeral_calendar_binding,
+                manual_meeting,
+                state,
+                flap_count,
+                in_meeting_flag,
+                detector,
+                calendar_events,
+                now,
+                action_now_utc,
+            )
+            .await;
+        }
+        AudioProcessStateAction::EndMeeting {
+            meeting_id,
+            suppressed_session,
+        } => {
+            if let Some(session) = suppressed_session {
+                suppress_session(suppressed_sessions, session);
+            }
+            *flap_count = 0;
+            *ephemeral_calendar_binding = None;
+            info!(
+                "audio-process meeting detector: meeting ended without database (ephemeral_id={})",
+                meeting_id
+            );
+            sync_meeting_flag(false, None, in_meeting_flag, detector);
+        }
+        AudioProcessStateAction::RoomChanged {
+            ended_meeting_id,
+            ended_session,
+            changed_at,
+            platform,
+            session_key,
+            meeting_url,
+            is_browser,
+            pid,
+            bundle_id,
+            ..
+        } => {
+            info!(
+                "audio-process meeting detector: {} moved to a different call without database — ending ephemeral meeting {} and starting a new one",
+                platform, ended_meeting_id
+            );
+            suppress_session(suppressed_sessions, ended_session);
+            *flap_count = 0;
+            *ephemeral_calendar_binding = None;
+            sync_meeting_flag(false, None, in_meeting_flag, detector);
+            apply_start_meeting_without_db(
+                StartMeetingParams {
+                    platform,
+                    session_key,
+                    meeting_url,
+                    first_seen_at: changed_at,
+                    is_browser,
+                    pid,
+                    bundle_id,
+                },
+                next_ephemeral_meeting_id,
+                ephemeral_calendar_binding,
+                manual_meeting,
+                state,
+                flap_count,
+                in_meeting_flag,
+                detector,
+                calendar_events,
+                now,
+                action_now_utc,
+            )
+            .await;
+        }
+    }
 }
 
 /// Apply the state machine's emitted action: start/adopt a meeting or end one,

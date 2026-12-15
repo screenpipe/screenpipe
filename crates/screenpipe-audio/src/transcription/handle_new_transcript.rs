@@ -165,10 +165,11 @@ pub(crate) async fn append_raw_transcript(
     captured_at: chrono::DateTime<chrono::Utc>,
     context: serde_json::Value,
     text: &str,
+    local_speaker_label: Option<&str>,
     diarization_segments: &[TranscriptionDiarizationSegment],
 ) {
     if raw_capture_ledger::is_enabled() && !text.trim().is_empty() {
-        let entries = raw_transcript_entries(text, None, diarization_segments);
+        let entries = raw_transcript_entries(text, local_speaker_label, diarization_segments);
         append_transcript_entries(captured_at, context, entries).await;
     }
 }
@@ -264,6 +265,10 @@ pub(crate) async fn handle_new_transcript_with_optional_db(
         }
         metrics.record_transcription_completed();
 
+        // `run_stt` already appended the unredacted transcript (and speaker
+        // metadata) to `raw_capture_ledger` at transcription completion before
+        // enqueueing to `transcription_receiver`. Everything below is strictly
+        // the local SQLite branch (overlap dedup, PII redaction, DB rows).
         let Some(db) = db.as_deref() else {
             continue;
         };
@@ -370,11 +375,7 @@ pub(crate) async fn handle_new_transcript_with_optional_db(
                 if let (Some(ref callback), Some(ref result)) = (&on_insert, &result) {
                     callback(AudioInsertInfo {
                         audio_chunk_id: result.audio_chunk_id,
-                        transcription: if pii_removal_scope == PiiRemovalScope::SecretsOnly {
-                            pii_removal_scope.redact(&insert_transcription)
-                        } else {
-                            insert_transcription
-                        },
+                        transcription: pii_removal_scope.redact(&insert_transcription),
                         device_name: device_name.clone(),
                         is_input,
                         audio_file_path: audio_file_path.clone(),
@@ -434,6 +435,7 @@ mod tests {
         assert_eq!(context["device_name"], "test mic");
         assert_eq!(context["start_time"], 0.25);
         assert_eq!(context["end_time"], 1.0);
+        assert!(context["diarization_provider"].is_null());
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["payload"], text);
         assert!(entries[0].get("speaker").is_none());
@@ -486,6 +488,59 @@ mod tests {
         assert_eq!(turns[0]["speaker"], "SPEAKER_00");
         assert_eq!(turns[1]["payload"], "Yes.");
         assert_eq!(turns[1]["speaker"], "SPEAKER_01");
+    }
+
+    #[test]
+    fn raw_transcript_includes_speaker_metadata_and_multi_speaker_turns() {
+        let text = "Call me@example.com with password: sample-password";
+        let mut local = result(String::new(), 1_700_000_000, Some(text));
+        local.speaker_embedding = vec![0.25; 16];
+        let (_, _, local_entries) = raw_transcript(&local, Some("speaker:1")).unwrap();
+        assert_eq!(local_entries.len(), 1);
+        assert_eq!(local_entries[0]["kind"], "screenpipe.transcript");
+        assert_eq!(local_entries[0]["schema_version"], 1);
+        assert_eq!(local_entries[0]["media_type"], "text/plain");
+        assert_eq!(local_entries[0]["encoding"], "utf8");
+        assert_eq!(local_entries[0]["payload"], text);
+        assert_eq!(local_entries[0]["speaker"], "speaker:1");
+
+        let mut provider = result(
+            String::new(),
+            1_700_000_000,
+            Some("Hello me@example.com. Reply password: sample-password."),
+        );
+        provider.diarization_provider = Some("deepgram".into());
+        provider.diarization_segments = vec![
+            TranscriptionDiarizationSegment {
+                provider_speaker_label: "SPEAKER_00".into(),
+                speaker_id: None,
+                transcription: "Hello me@example.com.".into(),
+                start_time: 0.1,
+                end_time: 0.5,
+                confidence: Some(0.98),
+                overlap: false,
+            },
+            TranscriptionDiarizationSegment {
+                provider_speaker_label: "SPEAKER_01".into(),
+                speaker_id: None,
+                transcription: "Reply password: sample-password.".into(),
+                start_time: 0.6,
+                end_time: 0.9,
+                confidence: Some(0.97),
+                overlap: false,
+            },
+        ];
+        let (_, provider_ctx, provider_entries) =
+            raw_transcript(&provider, Some("unknown")).unwrap();
+        assert_eq!(provider_ctx["diarization_provider"], "deepgram");
+        assert_eq!(provider_entries.len(), 2);
+        assert_eq!(provider_entries[0]["speaker"], "SPEAKER_00");
+        assert_eq!(provider_entries[0]["payload"], "Hello me@example.com.");
+        assert_eq!(provider_entries[1]["speaker"], "SPEAKER_01");
+        assert_eq!(
+            provider_entries[1]["payload"],
+            "Reply password: sample-password."
+        );
     }
 
     #[tokio::test]
