@@ -20,12 +20,20 @@ import { StarredSessionPanel } from "./starred-session-panel";
 import { StarredTimeline } from "./starred-timeline";
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
+  listIpc: vi.fn(),
+  saveIpc: vi.fn(),
   chat: vi.fn(),
   reveal: vi.fn(),
   events: new Map<string, () => void>(),
 }));
 vi.mock("@/lib/hooks/use-tauri-event", () => ({ useTauriEvent: (name: string, callback: () => void) => { mocks.events.set(name, callback); } }));
 vi.mock("@/lib/api", () => ({ localFetch: mocks.fetch }));
+vi.mock("@/lib/utils/tauri", () => ({
+  commands: {
+    listStarredSessions: mocks.listIpc,
+    saveStarredSession: mocks.saveIpc,
+  },
+}));
 vi.mock("@/lib/chat-utils", () => ({ showChatWithPrefill: mocks.chat }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ revealItemInDir: mocks.reveal }));
 let saved: StarredSession[];
@@ -59,6 +67,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   cleanup();
   vi.useRealTimers();
 });
@@ -250,6 +259,30 @@ describe("starred sessions", () => {
         end: new Date(Date.now() + 60000).toISOString(),
       }),
     ).rejects.toThrow("End the session");
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+  it("uses Tauri IPC commands without localFetch when running in Tauri", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    mocks.listIpc.mockImplementation(async () => ({
+      status: "ok",
+      data: saved,
+    }));
+    mocks.saveIpc.mockImplementation(async (input) => {
+      const row = { ...input, revision: input.revision + 1, has_audio: false };
+      saved = [row, ...saved.filter((s) => s.id !== row.id)];
+      return { status: "ok", data: row };
+    });
+
+    const hook = renderHook(useStarredSessions);
+    await waitFor(() => expect(hook.result.current.ready).toBe(true));
+    await act(() => hook.result.current.start(15));
+    expect(hook.result.current.active?.revision).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await act(() => hook.result.current.end());
+    expect(hook.result.current.active).toBeUndefined();
+    expect(saved[0].revision).toBe(2);
+    expect(mocks.listIpc).toHaveBeenCalled();
+    expect(mocks.saveIpc).toHaveBeenCalledTimes(2);
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 });

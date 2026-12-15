@@ -25,17 +25,29 @@ static IMMUTABLE_DEPLOYMENT_APP_UI_HIDDEN: Lazy<bool> =
     Lazy::new(|| env_hides_app_ui() || bundled_enterprise_config_hides_app_ui());
 static PERSISTED_APP_UI_HIDDEN: Lazy<bool> = Lazy::new(user_enterprise_config_hides_app_ui);
 static DEPLOYMENT_SIMPLIFIED_UI: Lazy<bool> = Lazy::new(|| {
-    std::env::var("SCREENPIPE_ENTERPRISE_UI_MODE").ok().as_deref() == Some("simplified")
-        || bundled_enterprise_config_path().as_deref().is_some_and(config_has_simplified_ui)
+    std::env::var("SCREENPIPE_ENTERPRISE_UI_MODE")
+        .ok()
+        .as_deref()
+        == Some("simplified")
+        || bundled_enterprise_config_path()
+            .as_deref()
+            .is_some_and(config_has_simplified_ui)
 });
-static PERSISTED_SIMPLIFIED_UI: Lazy<bool> = Lazy::new(|| config_has_simplified_ui(&user_enterprise_config_path()));
+static PERSISTED_SIMPLIFIED_UI: Lazy<bool> =
+    Lazy::new(|| config_has_simplified_ui(&user_enterprise_config_path()));
 
-fn resolve_simplified_ui(full_hidden: bool, deployment: bool, server: Option<bool>, persisted: bool) -> bool {
+fn resolve_simplified_ui(
+    full_hidden: bool,
+    deployment: bool,
+    server: Option<bool>,
+    persisted: bool,
+) -> bool {
     !full_hidden && resolve_app_ui_hidden(deployment, server, persisted)
 }
 
 fn config_has_simplified_ui(path: &Path) -> bool {
-    std::fs::read_to_string(path).ok()
+    std::fs::read_to_string(path)
+        .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
         .is_some_and(|json| json["ui_mode"].as_str() == Some("simplified"))
 }
@@ -44,9 +56,17 @@ fn config_has_simplified_ui(path: &Path) -> bool {
 /// starring while all full-app entry points and local pipe runs stay disabled.
 pub fn is_simplified_ui() -> bool {
     let server = SERVER_POLICY_RECEIVED.load(Ordering::SeqCst).then(|| {
-        HIDDEN_SECTIONS.read().map(|sections| sections.contains("simplified_ui")).unwrap_or(false)
+        HIDDEN_SECTIONS
+            .read()
+            .map(|sections| sections.contains("simplified_ui"))
+            .unwrap_or(false)
     });
-    resolve_simplified_ui(full_app_ui_hidden(), *DEPLOYMENT_SIMPLIFIED_UI, server, *PERSISTED_SIMPLIFIED_UI)
+    resolve_simplified_ui(
+        full_app_ui_hidden(),
+        *DEPLOYMENT_SIMPLIFIED_UI,
+        server,
+        *PERSISTED_SIMPLIFIED_UI,
+    )
 }
 // Tray suppression is a SEPARATE axis from `is_app_ui_hidden()`.
 //
@@ -139,7 +159,9 @@ impl AiToolPolicy {
     }
 
     fn finish_initial_refresh(&self) {
-        self.state.lock().unwrap_or_else(|error| error.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
             .initial_refresh_complete = true;
     }
 }
@@ -452,7 +474,10 @@ pub(crate) fn begin_ai_tool_policy_refresh() -> impl FnOnce(bool) + Send {
     let request = AUTO_CONNECT_AI_TOOLS.begin_refresh();
     move |enabled| {
         if let Err(error) = apply_ai_tool_policy_at(
-            &AUTO_CONNECT_AI_TOOLS, request, enabled, &user_enterprise_config_path(),
+            &AUTO_CONNECT_AI_TOOLS,
+            request,
+            enabled,
+            &user_enterprise_config_path(),
         ) {
             tracing::warn!("enterprise: failed to cache AI-tool policy: {error}");
         }
@@ -633,8 +658,9 @@ pub fn set_enterprise_policy(hidden_sections: Vec<String>, enforce_auto_start: b
 /// only for a transition, so concurrent grants cannot each resume capture.
 pub(crate) fn update_recording_authorized(authorized: bool) -> bool {
     let previous = RECORDING_AUTHORIZED.swap(authorized, Ordering::SeqCst);
-    #[cfg(feature = "enterprise-support")]
     if !authorized {
+        set_raw_only_mode(false);
+        #[cfg(feature = "enterprise-support")]
         crate::enterprise_sync::stop_raw_uploader();
     }
     if previous != authorized {
@@ -649,6 +675,62 @@ pub(crate) fn update_recording_authorized(authorized: bool) -> bool {
 /// Current process-local Enterprise recording grant.
 pub fn recording_authorized() -> bool {
     RECORDING_AUTHORIZED.load(Ordering::SeqCst)
+}
+
+static RAW_ONLY_MODE: AtomicBool = AtomicBool::new(false);
+static POLICY_OUTDATED_NOTIFY: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+pub(crate) fn set_raw_only_mode(enabled: bool) {
+    RAW_ONLY_MODE.store(enabled, Ordering::SeqCst);
+}
+
+pub(crate) fn raw_only_capture_enabled() -> bool {
+    RAW_ONLY_MODE.load(Ordering::SeqCst) && screenpipe_core::raw_capture_ledger::is_enabled()
+}
+
+pub(crate) async fn wait_for_policy_outdated() {
+    POLICY_OUTDATED_NOTIFY.notified().await;
+}
+
+pub(crate) fn notify_policy_outdated() {
+    if !raw_only_capture_enabled() {
+        POLICY_OUTDATED_NOTIFY.notify_one();
+    }
+}
+
+pub(crate) fn observe_policy_outdated_headers(headers: &reqwest::header::HeaderMap) -> bool {
+    let outdated = headers
+        .get("x-screenpipe-policy-outdated")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            let trimmed = value.trim();
+            !trimmed.is_empty() && !matches!(trimmed, "0" | "false")
+        });
+    if outdated {
+        notify_policy_outdated();
+    }
+    outdated
+}
+
+pub(crate) fn observe_policy_outdated_response(
+    headers: &reqwest::header::HeaderMap,
+    body: &[u8],
+) -> bool {
+    if observe_policy_outdated_headers(headers) {
+        return true;
+    }
+    let outdated = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("policy_outdated")
+                .and_then(serde_json::Value::as_bool)
+        })
+        == Some(true);
+    if outdated {
+        notify_policy_outdated();
+    }
+    outdated
 }
 
 /// Current startup enrollment policy. The first read restores the last

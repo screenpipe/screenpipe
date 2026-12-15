@@ -120,7 +120,7 @@ pub use recording_config::RecordingConfig;
 
 pub use calendar_speaker_id::start_speaker_identification;
 pub use cloud_search::{CloudSearchClient, CloudSearchMetadata, CloudStatus};
-pub use meeting_watcher::start_meeting_watcher;
+pub use meeting_watcher::{start_meeting_watcher, start_meeting_watcher_with_optional_db};
 pub use power::{start_power_manager, start_power_manager_with_pref, PowerManagerHandle};
 pub use resource_monitor::{ResourceMonitor, ResourceTelemetryReporter, RestartSignal};
 pub use screenpipe_core::Language;

@@ -178,9 +178,27 @@ pub(crate) async fn create_memory_handler(
     validate_content(&payload.content)?;
     validate_tags(&payload.tags)?;
 
+    let memory_key = uuid::Uuid::new_v4().to_string();
     let tags_json = serde_json::to_string(&payload.tags).unwrap_or_else(|_| "[]".to_string());
-    let enriched_ctx = enrich_source_context_with_device(payload.source_context);
+    let enriched_ctx = stamp_memory_key(
+        enrich_source_context_with_device(payload.source_context),
+        &memory_key,
+    );
     let source_context_json = enriched_ctx.map(|v| v.to_string());
+
+    // Commit unredacted memory to raw_capture_ledger at admission before waiting
+    // on SQLite write locks (SCR-1464 Boundaries 1-3).
+    append_raw_memory_at_admission(
+        &memory_key,
+        None,
+        None,
+        &payload.content,
+        &payload.source,
+        &payload.tags,
+        payload.importance,
+        payload.frame_id,
+    )
+    .await;
 
     let id = state
         .db
@@ -315,17 +333,46 @@ pub(crate) async fn update_memory_handler(
         validate_tags(tags)?;
     }
 
+    let existing = state.db.get_memory_by_id(id).await.ok();
+    let memory_key = existing
+        .as_ref()
+        .and_then(|row| extract_memory_key(row.source_context.as_deref()))
+        .unwrap_or_else(|| format!("local:{id}"));
+
     let tags_json = payload
         .tags
-        .map(|t| serde_json::to_string(&t).unwrap_or_else(|_| "[]".to_string()));
-    // Re-stamp `_device` on update so a row whose source_context is replaced
-    // by a caller (UI, pipe) doesn't lose its provenance. If the caller
-    // didn't pass source_context at all, leave the existing DB row alone.
+        .as_ref()
+        .map(|t| serde_json::to_string(t).unwrap_or_else(|_| "[]".to_string()));
+    // Re-stamp `_device` and `_memory_key` on update so a row whose source_context
+    // is replaced by a caller (UI, pipe) doesn't lose its provenance or raw key.
     let source_context_json = payload.source_context.map(|v| {
-        enrich_source_context_with_device(Some(v))
+        stamp_memory_key(enrich_source_context_with_device(Some(v)), &memory_key)
             .unwrap()
             .to_string()
     });
+
+    if let Some(ref current) = existing {
+        let merged_content = payload.content.as_deref().unwrap_or(&current.content);
+        let merged_tags: Vec<String> = payload.tags.clone().unwrap_or_else(|| {
+            current
+                .tags
+                .as_deref()
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or_default()
+        });
+        let merged_importance = payload.importance.unwrap_or(current.importance);
+        append_raw_memory_at_admission(
+            &memory_key,
+            Some(id),
+            Some(&current.created_at),
+            merged_content,
+            &current.source,
+            &merged_tags,
+            merged_importance,
+            current.frame_id,
+        )
+        .await;
+    }
 
     state
         .db
@@ -457,6 +504,85 @@ pub(crate) fn enrich_source_context_with_device(ctx: Option<Value>) -> Option<Va
     Some(enriched)
 }
 
+pub(crate) fn stamp_memory_key(ctx: Option<Value>, memory_key: &str) -> Option<Value> {
+    match ctx {
+        None | Some(Value::Null) => Some(json!({ "_memory_key": memory_key })),
+        Some(Value::Object(mut map)) => {
+            map.insert(
+                "_memory_key".to_string(),
+                Value::String(memory_key.to_string()),
+            );
+            Some(Value::Object(map))
+        }
+        Some(other) => Some(json!({ "_value": other, "_memory_key": memory_key })),
+    }
+}
+
+pub(crate) fn extract_memory_key(source_context: Option<&str>) -> Option<String> {
+    let parsed: Value = serde_json::from_str(source_context?).ok()?;
+    parsed
+        .get("_memory_key")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn append_raw_memory_at_admission(
+    memory_key: &str,
+    memory_id: Option<i64>,
+    created_at_override: Option<&str>,
+    content: &str,
+    source: &str,
+    tags: &[String],
+    importance: f64,
+    frame_id: Option<i64>,
+) {
+    if !screenpipe_core::raw_capture_ledger::is_enabled() || content.is_empty() {
+        return;
+    }
+    let now = chrono::Utc::now();
+    let now_str = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let created_at = created_at_override
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&now_str)
+        .to_string();
+    let clean_source = if source.trim().is_empty() {
+        "user".to_string()
+    } else {
+        source.to_string()
+    };
+    let clean_importance = if importance.is_finite() {
+        importance.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let clean_frame_id = frame_id.filter(|id| *id > 0);
+    let memory_key = memory_key.to_string();
+    let content = content.to_string();
+    let tags = tags.to_vec();
+    let appended = tokio::task::spawn_blocking(move || {
+        screenpipe_core::raw_capture_ledger::append_memory(
+            now,
+            screenpipe_core::raw_capture_ledger::RawMemoryEntry {
+                memory_key: &memory_key,
+                memory_id: memory_id.filter(|id| *id > 0),
+                created_at: &created_at,
+                updated_at: &now_str,
+                content: &content,
+                source: &clean_source,
+                tags: &tags,
+                importance: clean_importance,
+                frame_id: clean_frame_id,
+            },
+        )
+    })
+    .await;
+    if !matches!(appended, Ok(Ok(()))) {
+        tracing::warn!("raw memory entry could not be appended");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,5 +644,242 @@ mod tests {
             Some("raw note text")
         );
         assert!(obj.get("_device").and_then(|v| v.as_str()).is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn memories_and_feedback_commit_unredacted_to_raw_ledger_before_sqlite_write_lock() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use screenpipe_core::raw_capture_ledger as ledger;
+        use std::time::Duration;
+        use tower::ServiceExt;
+
+        let _guard = crate::ui_recorder::tests::LedgerTestGuard::acquire();
+        let root = tempfile::tempdir().unwrap();
+        let spool = tempfile::tempdir().unwrap();
+        ledger::configure(
+            spool.path().to_path_buf(),
+            "ws-raw-unified".into(),
+            "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
+        )
+        .unwrap();
+
+        let db = Arc::new(
+            screenpipe_db::DatabaseManager::new(
+                &root.path().join("db.sqlite").to_string_lossy(),
+                Default::default(),
+            )
+            .await
+            .unwrap(),
+        );
+        let audio = Arc::new(
+            screenpipe_audio::audio_manager::AudioManagerBuilder::new()
+                .is_disabled(true)
+                .output_path(root.path().join("audio"))
+                .build(db.clone())
+                .await
+                .unwrap(),
+        );
+        let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let mut server = crate::SCServer::new(
+            db.clone(),
+            addr,
+            root.path().to_path_buf(),
+            true,
+            true,
+            audio,
+            false,
+            "balanced".into(),
+        );
+        server.timeline_disabled = true;
+        server.advertise_mdns = false;
+        let router = server.try_create_router().await.unwrap();
+
+        // Hold SQLite's BEGIN IMMEDIATE write lock to prove raw_capture_ledger
+        // receives both unredacted entries immediately at admission without waiting on SQLite.
+        let write_lock = db.begin_immediate_with_retry().await.unwrap();
+
+        let mem_router = router.clone();
+        let mem_task = tokio::spawn(async move {
+            mem_router
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/memories")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({
+                                "content": "Primary contact is jane.doe@example.com",
+                                "source": "user",
+                                "tags": ["team", "jane.doe@example.com"],
+                                "importance": 0.85,
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+
+        let fb_router = router.clone();
+        let fb_task = tokio::spawn(async move {
+            fb_router
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/feedback")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({
+                                "target": { "kind": "notification", "id": "daily-recap" },
+                                "producer_ref": "pipe:daily-recap",
+                                "rating": "down",
+                                "comment": "Omit jane.doe@example.com from recap",
+                                "snapshot": { "body": "Sent to jane.doe@example.com" },
+                                "context": { "channel": "ops" },
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while ledger::pending().unwrap().len() < 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "raw ledger must receive memory and feedback while SQLite write lock is held"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !mem_task.is_finished(),
+            "SQLite write should still be blocked"
+        );
+        assert!(
+            !fb_task.is_finished(),
+            "SQLite write should still be blocked"
+        );
+
+        let read_entries = || -> Vec<Value> {
+            ledger::pending()
+                .unwrap()
+                .iter()
+                .map(|item| {
+                    let raw = String::from_utf8(ledger::read(item).unwrap()).unwrap();
+                    serde_json::from_str(raw.lines().nth(1).unwrap()).unwrap()
+                })
+                .collect()
+        };
+        let initial = read_entries();
+        let first_mem: Value = serde_json::from_str(
+            initial
+                .iter()
+                .find(|e| e["kind"] == "screenpipe.memory")
+                .unwrap()["payload"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let first_fb: Value = serde_json::from_str(
+            initial
+                .iter()
+                .find(|e| e["kind"] == "screenpipe.feedback")
+                .unwrap()["payload"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            first_mem["content"],
+            "Primary contact is jane.doe@example.com"
+        );
+        assert_eq!(first_fb["comment"], "Omit jane.doe@example.com from recap");
+
+        let snap = ledger::pending().unwrap();
+        ledger::flush(&snap).unwrap();
+
+        // Release SQLite write lock so the initial HTTP requests finish, then verify
+        // updates/re-ratings preserve the exact same memory_key and feedback_id.
+        drop(write_lock);
+        let mem_resp = mem_task.await.unwrap();
+        assert_eq!(mem_resp.status(), StatusCode::OK);
+        let mem_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(mem_resp.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let mem_id = mem_body["id"].as_i64().unwrap();
+        let fb_resp = fb_task.await.unwrap();
+        assert_eq!(fb_resp.status(), StatusCode::OK);
+
+        let update_resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/memories/{mem_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({ "content": "Updated contact is jane.doe@example.com" }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(update_resp.status(), StatusCode::OK);
+
+        let rerate_resp = router
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/feedback")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "target": { "kind": "notification", "id": "daily-recap" },
+                            "rating": "up",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rerate_resp.status(), StatusCode::OK);
+
+        let updated = read_entries();
+        let second_mem: Value = serde_json::from_str(
+            updated
+                .iter()
+                .find(|e| e["kind"] == "screenpipe.memory")
+                .unwrap()["payload"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let second_fb: Value = serde_json::from_str(
+            updated
+                .iter()
+                .find(|e| e["kind"] == "screenpipe.feedback")
+                .unwrap()["payload"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(second_mem["memory_key"], first_mem["memory_key"]);
+        assert_eq!(
+            second_mem["content"],
+            "Updated contact is jane.doe@example.com"
+        );
+        assert_eq!(second_fb["feedback_id"], first_fb["feedback_id"]);
+        assert_eq!(second_fb["created_at"], first_fb["created_at"]);
+        assert_eq!(second_fb["rating"], "up");
+
+        db.close().await;
     }
 }

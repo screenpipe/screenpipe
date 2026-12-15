@@ -178,11 +178,14 @@ impl SegmentationManager {
         }
     }
 
-    /// Seed a known speaker embedding (e.g. from DB centroid).
-    /// Returns the assigned local speaker ID.
-    pub fn seed_speaker(&self, embedding: Array1<f32>) -> Option<usize> {
+    /// Seed a known speaker embedding with an optional speaker display name.
+    pub fn seed_named_speaker(
+        &self,
+        embedding: Array1<f32>,
+        name: Option<String>,
+    ) -> Option<usize> {
         if let Ok(mut mgr) = self.embedding_manager.lock() {
-            Some(mgr.seed_speaker(embedding))
+            Some(mgr.seed_named_speaker(embedding, name))
         } else {
             None
         }

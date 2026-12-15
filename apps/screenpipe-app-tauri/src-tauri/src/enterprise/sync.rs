@@ -133,7 +133,10 @@ pub(super) fn apply_input_upload_policy(license_key: &str, rows: &mut [UiEventRo
             .and_then(|(start, _)| start.parse::<i64>().ok());
         for row in rows {
             let recorded_at = chrono::DateTime::parse_from_rfc3339(&row.timestamp).ok();
-            if !since.zip(recorded_at).is_some_and(|(start, recorded)| recorded.timestamp_millis() >= start) {
+            if !since
+                .zip(recorded_at)
+                .is_some_and(|(start, recorded)| recorded.timestamp_millis() >= start)
+            {
                 row.text_content = None;
             }
         }
@@ -579,6 +582,9 @@ pub trait LocalApiClient: Send + Sync {
 
     async fn initialized_upload_source_id(&self) -> Option<String> {
         None
+    }
+    async fn legacy_sync_disabled(&self) -> bool {
+        false
     }
     /// Desktop-only boundary; headless clients retain their configured identity.
     async fn device_identity_migration(
@@ -1250,7 +1256,7 @@ async fn post_jsonl_with_identity(
             "content_length": body.len(), "sha256": screenpipe_core::sync::crypto::compute_checksum(&body)});
         let mut complete = ticket.clone();
         complete["action"] = serde_json::json!("complete");
-        TicketedPipeline::new(
+        let receipt = TicketedPipeline::new(
             TicketedConfig::new(url, url)
                 .with_http(client.clone())
                 .with_control_headers(headers)
@@ -1258,6 +1264,7 @@ async fn post_jsonl_with_identity(
         )
         .upload(&body, "application/x-ndjson", &ticket, &complete)
         .await?;
+        crate::enterprise_policy::observe_policy_outdated_headers(&receipt.completion_headers);
         return Ok(());
     }
     let mut request = client
@@ -1291,6 +1298,9 @@ async fn post_jsonl_with_identity(
 
     let status = resp.status();
     if status.is_success() {
+        let headers = resp.headers().clone();
+        let bytes = resp.bytes().await.unwrap_or_default();
+        crate::enterprise_policy::observe_policy_outdated_response(&headers, &bytes);
         return Ok(());
     }
     if status == reqwest::StatusCode::FORBIDDEN {
@@ -3039,13 +3049,8 @@ impl AuthBackoff {
     }
 
     pub(super) fn remaining_backoff(&self, now: tokio::time::Instant) -> Option<Duration> {
-        self.next_attempt_at.and_then(|next| {
-            if next > now {
-                Some(next - now)
-            } else {
-                None
-            }
-        })
+        self.next_attempt_at
+            .and_then(|next| if next > now { Some(next - now) } else { None })
     }
 
     pub(super) fn record_auth_failure(&mut self, now: tokio::time::Instant) -> Duration {
@@ -3317,24 +3322,26 @@ async fn run_diagnostic_reports(
         let now = tokio::time::Instant::now();
         if auth_backoff.check(&cfg, now) {
             let mut auth_failed = false;
-            match screenshot_delivery::report(
-                &cfg,
-                &http,
-                local.as_ref(),
-                last_screenshot_diagnostic.as_deref(),
-            )
-            .await
-            {
-                Ok(Some(at)) => {
-                    auth_backoff.record_success();
-                    last_screenshot_diagnostic = Some(at);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    if error.contains("401") || error.contains("403") {
-                        auth_failed = true;
+            if !local.legacy_sync_disabled().await {
+                match screenshot_delivery::report(
+                    &cfg,
+                    &http,
+                    local.as_ref(),
+                    last_screenshot_diagnostic.as_deref(),
+                )
+                .await
+                {
+                    Ok(Some(at)) => {
+                        auth_backoff.record_success();
+                        last_screenshot_diagnostic = Some(at);
                     }
-                    warn!(%error, "Screenshot diagnostic retained; support reporting will retry");
+                    Ok(None) => {}
+                    Err(error) => {
+                        if error.contains("401") || error.contains("403") {
+                            auth_failed = true;
+                        }
+                        warn!(%error, "Screenshot diagnostic retained; support reporting will retry");
+                    }
                 }
             }
             match diagnostics::report(&cfg, &http, last_diagnostic.as_deref()).await {
@@ -3589,8 +3596,9 @@ pub async fn run(
 
     loop {
         // The independent native policy watcher and support-log poller remain
-        // available while optional data uploads are suspended.
-        if crate::search_only::is_active() {
+        // available while optional data uploads are suspended or database-free
+        // raw-only mode started without a local SQLite server.
+        if crate::search_only::is_active() || local.legacy_sync_disabled().await {
             if sleep_or_shutdown(SYNC_INTERVAL, &mut shutdown).await {
                 break;
             }
@@ -3761,12 +3769,18 @@ pub(crate) mod tests {
             .collect();
 
         apply_input_upload_policy("enterprise-fixture", &mut rows);
-        assert!(rows.iter().all(|row| row.text_content.as_deref() == Some(text.as_str())));
+        assert!(rows
+            .iter()
+            .all(|row| row.text_content.as_deref() == Some(text.as_str())));
 
         let before = rows[0].timestamp.clone();
-        let since = chrono::DateTime::parse_from_rfc3339(&before).unwrap().timestamp_millis();
+        let since = chrono::DateTime::parse_from_rfc3339(&before)
+            .unwrap()
+            .timestamp_millis();
         apply_input_upload_policy(&format!("RBT-{since}-fixture"), &mut rows);
-        assert!(rows.iter().all(|row| row.text_content.as_deref() == Some(text.as_str())));
+        assert!(rows
+            .iter()
+            .all(|row| row.text_content.as_deref() == Some(text.as_str())));
 
         apply_input_upload_policy(&format!("RBT-{}-fixture", since + 1), &mut rows);
         assert!(rows.iter().all(|row| row.text_content.is_none()));
@@ -4456,7 +4470,10 @@ pub(crate) mod tests {
             let d = backoff.record_auth_failure(t_curr);
             assert!(d <= Duration::from_secs(1800));
         }
-        assert_eq!(backoff.record_auth_failure(t_curr), Duration::from_secs(1800));
+        assert_eq!(
+            backoff.record_auth_failure(t_curr),
+            Duration::from_secs(1800)
+        );
 
         // Rotating license key resets backoff immediately
         cfg.license_key = "sek_rotated".into();
@@ -4487,7 +4504,10 @@ pub(crate) mod tests {
             LogPollOutcome::AuthDenied(status) => {
                 assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
             }
-            other => panic!("expected AuthDenied, got outcome: {:?}", matches!(other, LogPollOutcome::AuthDenied(_))),
+            other => panic!(
+                "expected AuthDenied, got outcome: {:?}",
+                matches!(other, LogPollOutcome::AuthDenied(_))
+            ),
         }
     }
 

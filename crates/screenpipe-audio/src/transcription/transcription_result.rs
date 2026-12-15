@@ -300,11 +300,7 @@ fn diarization_segments_for_insert(
                 overlap: segment.overlap,
                 metadata: Some(
                     serde_json::json!({
-                        "text": if scope == PiiRemovalScope::SecretsOnly {
-                            scope.redact(&segment.transcription)
-                        } else {
-                            segment.transcription.clone()
-                        },
+                        "text": scope.redact(&segment.transcription),
                     })
                     .to_string(),
                 ),

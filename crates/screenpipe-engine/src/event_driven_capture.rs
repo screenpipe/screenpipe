@@ -3693,6 +3693,10 @@ async fn do_capture(
     // Apply adaptive budget overrides: expensive apps (Electron/Discord) get
     // reduced max_nodes and timeout to avoid blocking their UI thread.
     let mut config = params.tree_walker_config.clone();
+    if screenpipe_core::raw_capture_ledger::is_enabled() {
+        config.capture_app_identity = true;
+        config.capture_semantic_structure = true;
+    }
 
     // Get focused metadata for budget decisions. AppSwitch triggers carry
     // the name directly; for all other triggers (visual change, idle, manual)

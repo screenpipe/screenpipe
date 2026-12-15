@@ -112,8 +112,8 @@ pub(crate) fn get_active_tracking(
 /// excluded via `ignoredMeetingApps`. The ignore filter runs before the AX
 /// scan so an excluded app costs nothing past enumeration, and applies uniformly
 /// to native, browser, and DB-hint matches.
-pub(crate) async fn discover_running_apps(
-    db: &DatabaseManager,
+pub(crate) async fn discover_running_apps_with_optional_db(
+    db: Option<&DatabaseManager>,
     profiles: &[MeetingDetectionProfile],
     has_browser_profiles: bool,
     tracking: Option<ActiveTracking>,
@@ -122,16 +122,15 @@ pub(crate) async fn discover_running_apps(
     // 0. Check recent frames in DB for browser meeting URLs.
     // Only run this query if any profile has browser URL patterns configured,
     // to avoid unnecessary DB work when no browser-based meetings are possible.
-    let db_browser_hints = if has_browser_profiles {
-        match db_find_browser_meetings(db, profiles).await {
+    let db_browser_hints = match db.filter(|_| has_browser_profiles) {
+        Some(db) => match db_find_browser_meetings(db, profiles).await {
             Ok(hints) => hints,
             Err(e) => {
                 debug!("meeting v2: db browser hint query failed: {}", e);
                 Vec::new()
             }
-        }
-    } else {
-        Vec::new()
+        },
+        None => Vec::new(),
     };
 
     // 1. Find running meeting app processes (blocking AX calls for native apps)
@@ -232,14 +231,20 @@ pub(crate) async fn scan_running_apps(
 /// Ending meeting alive when controls are hidden but the call is still live.
 /// Output audio is only queried in Ending (the `&&` short-circuits the DB call
 /// otherwise) and is RMS-gated so a silent (output) chunk alone cannot count.
-pub(crate) async fn ending_keepalive(
-    db: &DatabaseManager,
+pub(crate) async fn ending_keepalive_with_optional_db(
+    db: Option<&DatabaseManager>,
     detector: &Option<Arc<screenpipe_audio::meeting_detector::MeetingDetector>>,
     state: &MeetingState,
     calendar_events: &[CalendarEventSignal],
 ) -> (bool, bool) {
     let in_ending = matches!(state, MeetingState::Ending { .. });
-    let recent_output_chunk = in_ending && db.has_recent_output_audio(30).await.unwrap_or(false);
+    let recent_output_chunk = in_ending
+        && match db {
+            Some(db) => db.has_recent_output_audio(30).await.unwrap_or(false),
+            None => detector
+                .as_ref()
+                .is_some_and(|d| d.output_chunk_within(30_000)),
+        };
     // No detector wired (tests / detector disabled) -> default true.
     let recent_voice_activity = detector
         .as_ref()

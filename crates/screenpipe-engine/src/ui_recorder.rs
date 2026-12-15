@@ -2994,7 +2994,7 @@ mod scroll_burst_tests {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -3407,12 +3407,12 @@ mod tests {
         assert_eq!(snap.avg_nodes_per_walk, 0);
     }
 
-    static LEDGER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static LEDGER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    struct LedgerTestGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    pub(crate) struct LedgerTestGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 
     impl LedgerTestGuard {
-        fn acquire() -> Self {
+        pub(crate) fn acquire() -> Self {
             let guard = LEDGER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             raw_capture_ledger::disable();
             raw_capture_ledger::clear_ui_event_spool_diagnostic();

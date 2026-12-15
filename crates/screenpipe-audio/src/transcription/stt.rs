@@ -335,6 +335,7 @@ pub(crate) async fn process_audio_input_with_optional_db(
 
     let is_output_device = audio.device.device_type == crate::core::device::DeviceType::Output;
     let device_name = audio.device.to_string();
+    let loop_embedding_manager = embedding_manager.clone();
     let (mut segments, speech_ratio_ok, speech_ratio) = prepare_segments(
         &audio_data,
         vad_engine,
@@ -396,13 +397,15 @@ pub(crate) async fn process_audio_input_with_optional_db(
 
     while let Some(segment) = segments.recv().await {
         let path = file_path.clone();
-        let transcription_result = run_stt(
+        let local_speaker = resolve_segment_speaker_label(&segment, &loop_embedding_manager);
+        let transcription_result = run_stt_with_speaker(
             segment,
             audio.device.clone(),
             &device_name,
             path,
             timestamp,
             session,
+            local_speaker.as_deref(),
         )
         .await?;
 
@@ -418,6 +421,26 @@ pub(crate) async fn process_audio_input_with_optional_db(
     Ok(())
 }
 
+fn resolve_segment_speaker_label(
+    segment: &SpeechSegment,
+    embedding_manager: &Arc<StdMutex<EmbeddingManager>>,
+) -> Option<String> {
+    let cluster_id = segment.speaker.trim().parse::<usize>().ok()?;
+    if let Ok(mgr) = embedding_manager.lock() {
+        if let Some(name) = mgr.speaker_name(cluster_id) {
+            return Some(name.to_string());
+        }
+    }
+    if !segment.embedding.is_empty()
+        && crate::speaker::identify_gate::speaker_identify_decision(
+            crate::speaker::identify_gate::segment_duration_secs(segment.start, segment.end),
+        ) != crate::speaker::identify_gate::SpeakerIdentifyDecision::Skip
+    {
+        return Some(format!("speaker:{cluster_id}"));
+    }
+    None
+}
+
 pub async fn run_stt(
     segment: SpeechSegment,
     device: Arc<AudioDevice>,
@@ -425,6 +448,18 @@ pub async fn run_stt(
     path: String,
     timestamp: u64,
     session: &mut TranscriptionSession,
+) -> Result<TranscriptionResult> {
+    run_stt_with_speaker(segment, device, device_name, path, timestamp, session, None).await
+}
+
+async fn run_stt_with_speaker(
+    segment: SpeechSegment,
+    device: Arc<AudioDevice>,
+    device_name: &str,
+    path: String,
+    timestamp: u64,
+    session: &mut TranscriptionSession,
+    local_speaker_label: Option<&str>,
 ) -> Result<TranscriptionResult> {
     let audio = segment.samples.clone();
     let sample_rate = segment.sample_rate;
@@ -434,6 +469,28 @@ pub async fn run_stt(
     {
         Ok(output) => {
             let diarization_segments = offset_diarization_segments(output, segment.start);
+            let fallback_speaker = (!segment.embedding.is_empty()
+                && crate::speaker::identify_gate::speaker_identify_decision(
+                    crate::speaker::identify_gate::segment_duration_secs(
+                        segment.start,
+                        segment.end,
+                    ),
+                ) != crate::speaker::identify_gate::SpeakerIdentifyDecision::Skip)
+                .then(|| {
+                    segment
+                        .speaker
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .map(|id| format!("speaker:{id}"))
+                        .or_else(|| {
+                            (!segment.speaker.trim().is_empty()
+                                && !segment.speaker.trim().eq_ignore_ascii_case("unknown"))
+                            .then(|| segment.speaker.trim().to_string())
+                        })
+                })
+                .flatten();
+            let speaker_label = local_speaker_label.or(fallback_speaker.as_deref());
             let result = TranscriptionResult {
                 input: AudioInput {
                     data: Arc::new(audio),
@@ -452,7 +509,7 @@ pub async fn run_stt(
                 diarization_provider: diarization_segments.diarization_provider,
                 diarization_segments: diarization_segments.diarization_segments,
             };
-            super::handle_new_transcript::append_live_transcript(&result).await;
+            super::handle_new_transcript::append_live_transcript(&result, speaker_label).await;
             Ok(result)
         }
         Err(e) => {

@@ -52,9 +52,7 @@ pub(crate) fn parse_overlay_anchor(action: &str) -> Option<&str> {
 pub(crate) fn parse_overlay_display(action: &str) -> Option<&str> {
     let display = action.strip_prefix("set_overlay_display:")?;
     let looks_like_uuid = display.len() == 36
-        && display
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() || c == '-')
+        && display.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
         && display
             .char_indices()
             .filter(|(_, c)| *c == '-')
@@ -78,12 +76,16 @@ pub(super) fn install_shortcut_action_callback(app_handle: &tauri::AppHandle) {
     // here rather than adding a second startup hook that could drift.
     crate::native_timeline::set_action_callback(native_timeline_action_callback);
     install_native_timeline_placement(app_handle);
-    if STARRED_STATE_INSTALLED.set(()).is_err() { return; }
+    if STARRED_STATE_INSTALLED.set(()).is_err() {
+        return;
+    }
     use tauri::Listener;
     app_handle.listen("starred-session-state", |event| {
         if let Ok(end) = serde_json::from_str::<Option<String>>(event.payload()) {
-            let until = end.and_then(|value| chrono::DateTime::parse_from_rfc3339(&value).ok())
-                .map(|value| value.timestamp_millis()).unwrap_or(0);
+            let until = end
+                .and_then(|value| chrono::DateTime::parse_from_rfc3339(&value).ok())
+                .map(|value| value.timestamp_millis())
+                .unwrap_or(0);
             native_shortcut_reminder::set_starred_until(until);
         }
     });
@@ -111,12 +113,10 @@ fn install_native_timeline_placement(app_handle: &tauri::AppHandle) {
         let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(event.payload()) else {
             return;
         };
-        payload["historyAccessRestricted"] = serde_json::json!(
-            attach_handle
-                .state::<crate::recording::RecordingState>()
-                .history_access
-                .is_restricted()
-        );
+        payload["historyAccessRestricted"] = serde_json::json!(attach_handle
+            .state::<crate::recording::RecordingState>()
+            .history_access
+            .is_restricted());
         payload["hostWindow"] = serde_json::json!(-1);
         let pointer = host_window_pointer(&attach_handle, &payload);
         if let Some(pointer) = pointer {
@@ -520,7 +520,10 @@ fn run_pipe_from_notification(
                 "transient": true,
             }),
             Err(e) => {
-                error!("failed to run pipe '{}' from notification action: {}", pipe, e);
+                error!(
+                    "failed to run pipe '{}' from notification action: {}",
+                    pipe, e
+                );
                 serde_json::json!({
                     "title": format!("couldn't run {pipe}"),
                     "body": format!("the run request failed: {e}"),
@@ -575,9 +578,7 @@ pub(crate) fn track_native_overlay_event(
     event: &'static str,
     mut props: serde_json::Value,
 ) {
-    if let Some(analytics) =
-        app.try_state::<std::sync::Arc<crate::analytics::AnalyticsManager>>()
-    {
+    if let Some(analytics) = app.try_state::<std::sync::Arc<crate::analytics::AnalyticsManager>>() {
         let analytics = std::sync::Arc::clone(&analytics);
         if let Some(obj) = props.as_object_mut() {
             obj.insert("surface".into(), serde_json::json!("native_overlay"));
@@ -783,14 +784,21 @@ pub(crate) fn dispatch_notification_action(json: String) {
             );
             match request.send() {
                 Ok(response) if response.status().is_success() => {}
-                Ok(response) => error!(
-                    status = %response.status(),
-                    "failed to persist native notification feedback"
-                ),
-                Err(error) => error!(
-                    "failed to reach local feedback API from native notification: {}",
-                    error
-                ),
+                Ok(response) => {
+                    error!(
+                        status = %response.status(),
+                        "failed to persist native notification feedback"
+                    );
+                }
+                Err(error) => {
+                    // When database-free capture runs before the local HTTP server
+                    // starts, commit valid feedback directly to the raw ledger.
+                    append_native_feedback_fallback(&payload);
+                    error!(
+                        "failed to reach local feedback API from native notification: {}",
+                        error
+                    );
+                }
             }
         });
         return;
@@ -1005,10 +1013,7 @@ pub(crate) fn dispatch_notification_action(json: String) {
             .and_then(|v| v.as_str())
             == Some("record-hd")
     {
-        let body = parsed
-            .as_ref()
-            .and_then(|v| v.get("body"))
-            .cloned();
+        let body = parsed.as_ref().and_then(|v| v.get("body")).cloned();
         let deeplink_url = parsed
             .as_ref()
             .and_then(|v| v.get("deeplinkUrl").or_else(|| v.get("deeplink_url")))
@@ -1119,6 +1124,107 @@ pub(crate) fn dispatch_notification_action(json: String) {
     // still goes to the JS handler. The overlay window owns those because
     // they need access to posthog / localforage.
     let _ = app.emit("native-notification-action", &json);
+}
+
+fn append_native_feedback_fallback(payload: &serde_json::Value) {
+    if !screenpipe_core::raw_capture_ledger::is_enabled() {
+        return;
+    }
+    let clean = |v: Option<&serde_json::Value>| -> Option<String> {
+        let s = v?.as_str()?.trim();
+        (!s.is_empty() && !s.chars().any(char::is_control)).then(|| s.to_string())
+    };
+    let Some(target) = payload.get("target").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let Some(target_kind) = clean(target.get("kind")).map(|s| s.to_ascii_lowercase()) else {
+        return;
+    };
+    if target_kind.chars().count() > 64
+        || !target_kind
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.'))
+    {
+        return;
+    }
+    let Some(target_id) = clean(target.get("id")).filter(|s| s.chars().count() <= 512) else {
+        return;
+    };
+    let target_version = clean(target.get("version"));
+    if target_version
+        .as_ref()
+        .is_some_and(|v| v.chars().count() > 512)
+    {
+        return;
+    }
+    let producer_ref = clean(payload.get("producer_ref"));
+    if producer_ref
+        .as_ref()
+        .is_some_and(|p| p.chars().count() > 256)
+    {
+        return;
+    }
+    let Some(rating) = payload
+        .get("rating")
+        .and_then(|v| v.as_str())
+        .filter(|r| matches!(*r, "up" | "down"))
+    else {
+        return;
+    };
+    let comment = payload
+        .get("comment")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    if comment
+        .as_ref()
+        .is_some_and(|c| rating != "down" || c.chars().count() > 2_000)
+    {
+        return;
+    }
+    let snapshot = payload.get("snapshot").filter(|v| !v.is_null());
+    if snapshot.is_some_and(|v| serde_json::to_string(v).map_or(true, |s| s.len() > 64 * 1024)) {
+        return;
+    }
+    let raw_ctx = payload
+        .get("context")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let context = if raw_ctx.is_object() {
+        raw_ctx
+    } else {
+        serde_json::json!({ "value": raw_ctx })
+    };
+    if serde_json::to_string(&context).map_or(true, |s| s.len() > 16 * 1024) {
+        return;
+    }
+    let now = chrono::Utc::now();
+    let now_str = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let feedback_id = screenpipe_core::raw_capture_ledger::deterministic_feedback_id(
+        &target_kind,
+        &target_id,
+        target_version.as_deref(),
+        "local-user",
+    );
+    if let Err(error) = screenpipe_core::raw_capture_ledger::append_feedback(
+        now,
+        screenpipe_core::raw_capture_ledger::RawFeedbackEntry {
+            feedback_id: &feedback_id,
+            target_kind: &target_kind,
+            target_id: &target_id,
+            target_version: target_version.as_deref(),
+            producer_ref: producer_ref.as_deref(),
+            actor_id: "local-user",
+            rating,
+            comment,
+            snapshot,
+            context: &context,
+            created_at: &now_str,
+            updated_at: &now_str,
+        },
+    ) {
+        warn!("failed to append native feedback to raw ledger: {error}");
+    }
 }
 
 fn is_meeting_deeplink(url: &str) -> bool {
@@ -1312,48 +1418,10 @@ fn stop_native_overlay_meeting(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-// The native menu uses the same engine writes as the webview and CLI. This
-// runs on the existing callback worker, never the macOS UI thread.
+// The native menu shares the same durable starred-interval store + raw capture
+// ledger path as the shortcut, webview, and local API, without requiring SQLite.
 fn native_star_session(app: &tauri::AppHandle, minutes: u32, hd: bool) -> Result<(), String> {
-    use crate::recording::local_api_context_from_app;
-    let api = local_api_context_from_app(app);
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let now = chrono::Utc::now();
-    let body = if minutes == 0 {
-        let response = api
-            .apply_auth_blocking(
-                client
-                    .get(api.url("/starred-sessions"))
-                    .query(&[("start_time", now.to_rfc3339())]),
-            )
-            .send()
-            .map_err(|e| e.to_string())?
-            .error_for_status()
-            .map_err(|e| e.to_string())?;
-        let value: serde_json::Value = response.json().map_err(|e| e.to_string())?;
-        let mut row = value["data"]
-            .as_array()
-            .and_then(|a| a.first())
-            .cloned()
-            .ok_or("No active starred session")?;
-        row["end"] = serde_json::json!(now);
-        row
-    } else {
-        serde_json::json!({"id":uuid::Uuid::new_v4().to_string(),"start":now,"end":now+chrono::Duration::minutes(minutes as i64),"hd_requested":hd,"revision":0})
-    };
-    let response = api
-        .apply_auth_blocking(client.post(api.url("/starred-sessions")).json(&body))
-        .send()
-        .map_err(|e| e.to_string())?;
-    if !response.status().is_success() {
-        return Err(
-            "Could not save the session. Open session controls to check its current state.".into(),
-        );
-    }
-    Ok(())
+    tauri::async_runtime::block_on(super::starred_sessions::star_for_minutes(app, minutes, hd))
 }
 
 fn native_shortcut_action_callback_inner(action_ptr: *const std::os::raw::c_char) {
@@ -1365,7 +1433,15 @@ fn native_shortcut_action_callback_inner(action_ptr: *const std::os::raw::c_char
         .to_string();
     info!("native shortcut action: {}", action);
     if crate::enterprise_policy::is_simplified_ui()
-        && matches!(action.as_str(), "open_timeline" | "open_chat" | "open_search" | "open_settings" | "open_overlay_settings") {
+        && matches!(
+            action.as_str(),
+            "open_timeline"
+                | "open_chat"
+                | "open_search"
+                | "open_settings"
+                | "open_overlay_settings"
+        )
+    {
         return;
     }
 
@@ -1581,10 +1657,9 @@ fn native_shortcut_action_callback_inner(action_ptr: *const std::os::raw::c_char
 #[cfg(test)]
 mod tests {
     use super::{
-        chat_prefill_payload_from_action,
-        native_overlay_meeting_note_id, notification_copy_value, notification_deeplink_target,
-        notification_source_url, parse_meeting_deeplink, parse_overlay_anchor,
-        resolve_timeline_event_target, start_meeting_join_screen_detail,
+        chat_prefill_payload_from_action, native_overlay_meeting_note_id, notification_copy_value,
+        notification_deeplink_target, notification_source_url, parse_meeting_deeplink,
+        parse_overlay_anchor, resolve_timeline_event_target, start_meeting_join_screen_detail,
         viewer_path_from_notification_url, SHORTCUT_OVERLAY_ANCHORS,
     };
     use serde_json::json;
@@ -1740,7 +1815,10 @@ mod tests {
             "context": { "meeting_id": 147 },
         }))
         .expect("open_in_chat pipe action should build a prefill");
-        assert_eq!(prefill["prompt"], "run the meeting-summary pipe with the provided context");
+        assert_eq!(
+            prefill["prompt"],
+            "run the meeting-summary pipe with the provided context"
+        );
         assert_eq!(prefill["autoSend"], true);
         assert_eq!(prefill["targetWindow"], "chat");
         assert!(prefill["context"]
@@ -1932,5 +2010,52 @@ mod tests {
 
             assert_eq!(notification_source_url(&action), Some(expected.to_string()));
         }
+    }
+
+    #[test]
+    fn native_feedback_fallback_commits_valid_feedback_and_rejects_invalid_payloads() {
+        use screenpipe_core::raw_capture_ledger as ledger;
+
+        let dir = tempfile::tempdir().unwrap();
+        ledger::configure(
+            dir.path().to_path_buf(),
+            "ws-native-fb".into(),
+            "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
+        )
+        .unwrap();
+
+        // Up-rating with a comment is invalid per ai_feedback contract and must be ignored.
+        super::append_native_feedback_fallback(&json!({
+            "type": "feedback",
+            "target": { "kind": "notification", "id": "recap-1" },
+            "rating": "up",
+            "comment": "invalid on thumbs up",
+        }));
+        assert!(ledger::pending().unwrap().is_empty());
+
+        // Valid down-rating commits unredacted feedback immediately to raw_capture_ledger.
+        super::append_native_feedback_fallback(&json!({
+            "type": "feedback",
+            "target": { "kind": "notification", "id": "recap-1" },
+            "producer_ref": "pipe:daily-recap",
+            "rating": "down",
+            "comment": "Remove jane.doe@example.com",
+            "snapshot": { "title": "Daily Recap" },
+            "context": { "notification_type": "pipe" },
+        }));
+
+        let items = ledger::pending().unwrap();
+        assert_eq!(items.len(), 1);
+        let raw = String::from_utf8(ledger::read(&items[0]).unwrap()).unwrap();
+        let entry: serde_json::Value = serde_json::from_str(raw.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(entry["kind"], "screenpipe.feedback");
+        let payload: serde_json::Value =
+            serde_json::from_str(entry["payload"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["target_kind"], "notification");
+        assert_eq!(payload["target_id"], "recap-1");
+        assert_eq!(payload["rating"], "down");
+        assert_eq!(payload["comment"], "Remove jane.doe@example.com");
+
+        ledger::disable();
     }
 }

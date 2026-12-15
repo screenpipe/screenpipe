@@ -524,7 +524,7 @@ pub(crate) fn active_or_ending_meeting_id(state: &AudioProcessMeetingState) -> O
     match state {
         AudioProcessMeetingState::Active { meeting_id, .. }
         | AudioProcessMeetingState::Ending { meeting_id, .. }
-            if *meeting_id >= 0 =>
+            if *meeting_id != -1 =>
         {
             Some(*meeting_id)
         }

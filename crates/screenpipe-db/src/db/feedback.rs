@@ -6,6 +6,29 @@ use super::*;
 use crate::FeedbackRecord;
 
 impl DatabaseManager {
+    /// Non-locking read lookup for an existing feedback record's `(id, created_at)`.
+    pub async fn find_existing_feedback_identity(
+        &self,
+        target_kind: &str,
+        target_id: &str,
+        target_version: Option<&str>,
+        actor_id: &str,
+    ) -> Result<Option<(String, String)>, SqlxError> {
+        let mut conn = self.acquire_read().await?;
+        sqlx::query_as(
+            "SELECT id, created_at FROM feedback \
+             WHERE target_kind = ?1 AND target_id = ?2 AND target_version = ?3 AND actor_id = ?4 \
+               AND device_id = '' \
+             LIMIT 1",
+        )
+        .bind(target_kind)
+        .bind(target_id)
+        .bind(target_version.unwrap_or(""))
+        .bind(actor_id)
+        .fetch_optional(&mut *conn)
+        .await
+    }
+
     /// Insert or replace the feedback from one actor for one target version.
     /// The original id and created_at survive a re-rating.
     pub async fn upsert_feedback(

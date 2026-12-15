@@ -3,13 +3,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Star } from "lucide-react";
 import { emit } from "@tauri-apps/api/event";
-import { localFetch } from "@/lib/api";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import type { StarredSession } from "./use-starred-sessions";
+import {
+  listStarredSessionsClient,
+  type StarredSession,
+} from "./use-starred-sessions";
 
 export function SessionHistory() {
   const [open, setOpen] = useState(false);
@@ -34,24 +36,22 @@ export function SessionHistory() {
     setBusy(true);
     setError(undefined);
     try {
-      const params = new URLSearchParams({
-        limit: "20",
-        offset: String(cursor.current),
-        end_time: snapshot.current,
-      });
+      let start_time: string | undefined;
+      let end_time: string = snapshot.current;
       if (day) {
         const start = new Date(`${day}T00:00:00`);
         const end = new Date(start);
         end.setDate(end.getDate() + 1);
-        params.set("start_time", start.toISOString());
-        params.set("end_time", end.toISOString());
+        start_time = start.toISOString();
+        end_time = end.toISOString();
       }
-      const response = await localFetch(`/starred-sessions?${params}`);
-      const result = await response.json();
-      if (!response.ok || !Array.isArray(result.data))
-        throw new Error(result.error || "Could not load sessions.");
+      const next: StarredSession[] = await listStarredSessionsClient({
+        limit: 20,
+        offset: cursor.current,
+        start_time,
+        end_time,
+      });
       if (token !== epoch.current) return;
-      const next: StarredSession[] = result.data;
       cursor.current += next.length;
       setHasMore(next.length === 20);
       setRows((previous) => [

@@ -3032,6 +3032,83 @@ fn windows_title_sweep_ignores_calendar_named_calls_as_before() {
     }
 }
 
+#[tokio::test]
+async fn database_free_ui_scan_lifecycle_and_detector_output_keepalive() {
+    use screenpipe_audio::{core::device::DeviceType, meeting_detector::MeetingDetector};
+
+    let detector = Arc::new(MeetingDetector::new());
+    let detector_opt = Some(detector.clone());
+    let in_meeting_flag = AtomicBool::new(false);
+    let manual_meeting = tokio::sync::RwLock::new(None);
+    let mut next_ephemeral_id = -2;
+    let mut flap_count = 0;
+
+    let mut state = MeetingState::Active {
+        meeting_id: -1,
+        app: "Zoom".to_string(),
+        started_at: Utc::now(),
+        last_seen: Instant::now(),
+        is_browser: false,
+    };
+    apply_state_action_with_optional_db(
+        StateAction::StartMeeting {
+            app: "Zoom".to_string(),
+        },
+        None,
+        &mut next_ephemeral_id,
+        &manual_meeting,
+        &mut state,
+        &mut flap_count,
+        None,
+        &[],
+        &[],
+        false,
+    )
+    .await;
+    sync_meeting_flag(true, &in_meeting_flag, &detector_opt);
+    assert!(matches!(state, MeetingState::Active { meeting_id: -2, .. }));
+    assert!(detector.is_in_meeting());
+
+    // Output chunk + voice activity on MeetingDetector keeps Ending alive without SQLite.
+    let ending_state = MeetingState::Ending {
+        meeting_id: -2,
+        app: "Zoom".to_string(),
+        started_at: Utc::now(),
+        since: Instant::now() - Duration::from_secs(5),
+        is_browser: false,
+        controls_seen_in_ending: 0,
+    };
+    let (has_output_before, keep_alive_before) =
+        ending_keepalive_with_optional_db(None, &detector_opt, &ending_state, &[]).await;
+    assert!(!has_output_before);
+    assert!(!keep_alive_before);
+
+    detector.on_audio_chunk(&DeviceType::Output);
+    detector.on_audio_activity(&DeviceType::Output, true);
+    let (has_output_after, keep_alive_after) =
+        ending_keepalive_with_optional_db(None, &detector_opt, &ending_state, &[]).await;
+    assert!(has_output_after);
+    assert!(keep_alive_after);
+
+    // Explicit auto-end without SQLite clears active state and detector flag.
+    let mut interval = ACTIVE_SCAN_INTERVAL;
+    handle_auto_end_request_with_optional_db(
+        MeetingAutoEndRequest {
+            meeting_id: -2,
+            reason: Some("inactivity".into()),
+        },
+        None,
+        &manual_meeting,
+        &mut state,
+        &mut interval,
+        &in_meeting_flag,
+        &detector_opt,
+    )
+    .await;
+    assert!(matches!(state, MeetingState::Idle));
+    assert!(!detector.is_in_meeting());
+}
+
 #[test]
 fn title_contains_meeting_code_requires_standalone_lowercase_token() {
     // Real pop-out shapes.

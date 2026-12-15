@@ -717,11 +717,13 @@ impl VisionManager {
             capture_window_bounds: self.config.focused_window_screenshots,
             ignore_incognito_windows: self.config.ignore_incognito_windows,
             enhanced_incognito_detection: self.config.enhanced_incognito_detection,
-            capture_app_identity: self.config.enable_semantic_context
+            capture_app_identity: (self.config.enable_semantic_context
                 && (self.config.semantic_context_mode.includes_memory()
-                    || self.config.semantic_context_mode.includes_computer_use()),
-            capture_semantic_structure: self.config.enable_semantic_context
-                && self.config.semantic_context_mode.includes_memory(),
+                    || self.config.semantic_context_mode.includes_computer_use()))
+                || screenpipe_core::raw_capture_ledger::is_enabled(),
+            capture_semantic_structure: (self.config.enable_semantic_context
+                && self.config.semantic_context_mode.includes_memory())
+                || screenpipe_core::raw_capture_ledger::is_enabled(),
             capture_automation_structure: self.config.enable_semantic_context
                 && self.config.semantic_context_mode.includes_computer_use(),
             ..TreeWalkerConfig::default()

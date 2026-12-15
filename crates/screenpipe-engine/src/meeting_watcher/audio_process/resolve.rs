@@ -5,22 +5,25 @@
 
 use super::*;
 
-pub(crate) async fn resolve_tracked_candidates(
-    db: &DatabaseManager,
+pub(crate) async fn resolve_tracked_candidates_with_optional_db(
+    db: Option<&DatabaseManager>,
     profiles: &[MeetingDetectionProfile],
     ignored_terms: &[String],
     tracked: &[(ProcessKey, TrackedProcess)],
     ax_candidates: Vec<AxResolvedCandidate>,
 ) -> Vec<ResolvedMeetingCandidate> {
-    let evidence = match db_find_browser_evidence(db).await {
-        Ok(evidence) => evidence,
-        Err(e) => {
-            debug!(
-                "audio-process meeting detector: DB browser evidence query failed: {}",
-                e
-            );
-            Vec::new()
-        }
+    let evidence = match db {
+        Some(db) => match db_find_browser_evidence(db).await {
+            Ok(evidence) => evidence,
+            Err(e) => {
+                debug!(
+                    "audio-process meeting detector: DB browser evidence query failed: {}",
+                    e
+                );
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
     };
 
     tracked
@@ -1039,9 +1042,34 @@ async fn scan_messaging_call_signals(
 /// Run the full candidate pipeline for one snapshot: sticky tracking, optional
 /// AX fallback, profile/URL resolution, then ignore/suppression filtering.
 /// Returns `(candidates, live_candidates)`.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_candidates(
     db: &DatabaseManager,
+    profiles: &[MeetingDetectionProfile],
+    ignored_terms: &[String],
+    processes: &[AudioInputProcess],
+    tracker: &mut StickyProcessTracker,
+    suppressed_sessions: &mut Vec<SuppressedSession>,
+    state: &AudioProcessMeetingState,
+    now: Instant,
+) -> (Vec<ResolvedMeetingCandidate>, Vec<ResolvedMeetingCandidate>) {
+    build_candidates_with_optional_db(
+        Some(db),
+        profiles,
+        ignored_terms,
+        processes,
+        tracker,
+        suppressed_sessions,
+        state,
+        now,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn build_candidates_with_optional_db(
+    db: Option<&DatabaseManager>,
     profiles: &[MeetingDetectionProfile],
     ignored_terms: &[String],
     processes: &[AudioInputProcess],
@@ -1063,8 +1091,14 @@ pub(crate) async fn build_candidates(
     } else {
         Vec::new()
     };
-    let mut candidates =
-        resolve_tracked_candidates(db, profiles, ignored_terms, &tracked, ax_candidates).await;
+    let mut candidates = resolve_tracked_candidates_with_optional_db(
+        db,
+        profiles,
+        ignored_terms,
+        &tracked,
+        ax_candidates,
+    )
+    .await;
 
     candidates.retain(|candidate| !matches!(candidate, ResolvedMeetingCandidate::Ignored));
 

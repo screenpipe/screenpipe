@@ -107,14 +107,15 @@ struct PlatformTreeWalkRunner {
 impl PlatformTreeWalkRunner {
     fn new(config: TreeWalkerConfig) -> Self {
         Self {
-            walker: create_tree_walker(config),
+            walker: create_tree_walker(crate::paired_capture::with_raw_ledger_identity(config)),
         }
     }
 }
 
 impl TreeWalkRunner for PlatformTreeWalkRunner {
     fn walk(&mut self, config: TreeWalkerConfig) -> TreeWalkResult {
-        self.walker.update_config(config);
+        self.walker
+            .update_config(crate::paired_capture::with_raw_ledger_identity(config));
         crate::paired_capture::run_accessibility_tree_walk(self.walker.as_ref())
     }
 

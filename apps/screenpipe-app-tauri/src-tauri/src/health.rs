@@ -1255,6 +1255,33 @@ fn apply_capture_session_status(
     }
 }
 
+fn apply_database_free_capture_status(
+    base_status: RecordingStatus,
+    server_responding: bool,
+    running_without_database: Option<bool>,
+    raw_only_mode: bool,
+    start_in_progress: bool,
+    schedule_paused: bool,
+    capture_intended: bool,
+) -> RecordingStatus {
+    if server_responding || (running_without_database != Some(true) && !raw_only_mode) {
+        return base_status;
+    }
+    if schedule_paused {
+        return RecordingStatus::ScheduledPause;
+    }
+    if running_without_database == Some(true) {
+        return RecordingStatus::Recording;
+    }
+    if start_in_progress {
+        return RecordingStatus::Starting;
+    }
+    if !capture_intended {
+        return RecordingStatus::Paused;
+    }
+    base_status
+}
+
 fn apply_manual_recovery_status(
     status: RecordingStatus,
     manual_recovery_required: bool,
@@ -1555,30 +1582,34 @@ pub async fn start_health_check(app: tauri::AppHandle) -> Result<()> {
                 current_status,
             );
 
-            let (capture_running, start_in_progress_raw, capture_intended) = if let Some(
-                recording_state,
-            ) =
-                app.try_state::<crate::recording::RecordingState>()
-            {
-                let start_in_progress = recording_state.is_starting.load(Ordering::SeqCst)
-                    || recording_state.is_starting_capture.load(Ordering::SeqCst);
-                let capture_running = recording_state
-                    .capture
-                    .try_lock()
-                    .ok()
-                    .map(|capture| capture.is_some());
-                // Source of truth for "the user wants capture on" — lets the
-                // tray tell a deliberate pause (intent OFF → Paused) from a
-                // handle desync while the engine is healthy (intent ON →
-                // trust /health, don't stick on "Starting…"/Paused).
-                (
-                    capture_running,
-                    start_in_progress,
-                    recording_state.capture_intended(),
-                )
-            } else {
-                (None, false, false)
-            };
+            let (capture_running, running_without_database, start_in_progress_raw, capture_intended) =
+                if let Some(recording_state) = app.try_state::<crate::recording::RecordingState>()
+                {
+                    let start_in_progress = recording_state.is_starting.load(Ordering::SeqCst)
+                        || recording_state.is_starting_capture.load(Ordering::SeqCst);
+                    let (capture_running, running_without_database) =
+                        match recording_state.capture.try_lock() {
+                            Ok(capture) => (
+                                Some(capture.is_some()),
+                                Some(capture.as_ref().is_some_and(
+                                    crate::capture_session::CaptureSession::runs_without_database,
+                                )),
+                            ),
+                            Err(_) => (None, None),
+                        };
+                    // Source of truth for "the user wants capture on" — lets the
+                    // tray tell a deliberate pause (intent OFF → Paused) from a
+                    // handle desync while the engine is healthy (intent ON →
+                    // trust /health, don't stick on "Starting…"/Paused).
+                    (
+                        capture_running,
+                        running_without_database,
+                        start_in_progress,
+                        recording_state.capture_intended(),
+                    )
+                } else {
+                    (None, None, false, false)
+                };
             #[cfg(feature = "enterprise-support")]
             if crate::enterprise::recording_events::is_bound() {
                 let measurement = health_result.as_ref().ok().map(|h| {
@@ -1651,11 +1682,27 @@ pub async fn start_health_check(app: tauri::AppHandle) -> Result<()> {
             // Engine intentionally pauses capture outside the work-hours
             // schedule and reports it in /health; surface it as ScheduledPause
             // so the tray doesn't show a stuck "Starting…".
-            let schedule_paused = matches!(&health_result, Ok(h) if h.schedule_paused);
+            let raw_only_mode = crate::enterprise_policy::raw_only_capture_enabled();
+            let schedule_paused = match &health_result {
+                Ok(h) => h.schedule_paused,
+                Err(_) if running_without_database == Some(true) || raw_only_mode => {
+                    screenpipe_engine::schedule_monitor::schedule_paused()
+                }
+                Err(_) => false,
+            };
             let status = apply_capture_session_status(
                 status,
                 health_result.is_ok(),
                 capture_running,
+                start_in_progress,
+                schedule_paused,
+                capture_intended,
+            );
+            let status = apply_database_free_capture_status(
+                status,
+                health_result.is_ok(),
+                running_without_database,
+                raw_only_mode && !ever_connected,
                 start_in_progress,
                 schedule_paused,
                 capture_intended,
@@ -1669,17 +1716,19 @@ pub async fn start_health_check(app: tauri::AppHandle) -> Result<()> {
             // should be on (parity with the CLI daemon's launchd/systemd
             // KeepAlive). All the crash-vs-deliberate-stop and storm guards live
             // in respawn_engine_if_crashed / EngineRespawnCheck.
-            respawn_engine_if_crashed(
-                &app,
-                health_result.is_ok(),
-                ever_connected,
-                consecutive_failures,
-                start_in_progress,
-                start_time.elapsed(),
-                &mut server_respawns,
-                &mut last_restart_triggered,
-                &mut last_port_conflict_notified,
-            );
+            if running_without_database != Some(true) && !(raw_only_mode && !ever_connected) {
+                respawn_engine_if_crashed(
+                    &app,
+                    health_result.is_ok(),
+                    ever_connected,
+                    consecutive_failures,
+                    start_in_progress,
+                    start_time.elapsed(),
+                    &mut server_respawns,
+                    &mut last_restart_triggered,
+                    &mut last_port_conflict_notified,
+                );
+            }
 
             // NOTE: Runtime permission-loss detection has moved to
             // `screenpipe-engine::permission_monitor` + capture-module emissions.
@@ -3886,6 +3935,58 @@ mod tests {
         assert_eq!(
             apply_manual_recovery_status(RecordingStatus::Stopped, false),
             RecordingStatus::Stopped
+        );
+    }
+
+    #[test]
+    fn test_database_free_raw_only_capture_status_without_server() {
+        assert_eq!(
+            apply_database_free_capture_status(
+                RecordingStatus::Stopped,
+                false,
+                Some(true),
+                true,
+                false,
+                false,
+                true,
+            ),
+            RecordingStatus::Recording
+        );
+        assert_eq!(
+            apply_database_free_capture_status(
+                RecordingStatus::Stopped,
+                false,
+                Some(true),
+                true,
+                false,
+                true,
+                true,
+            ),
+            RecordingStatus::ScheduledPause
+        );
+        assert_eq!(
+            apply_database_free_capture_status(
+                RecordingStatus::Stopped,
+                false,
+                Some(false),
+                true,
+                false,
+                false,
+                false,
+            ),
+            RecordingStatus::Paused
+        );
+        assert_eq!(
+            apply_database_free_capture_status(
+                RecordingStatus::Stopped,
+                false,
+                Some(false),
+                true,
+                true,
+                false,
+                true,
+            ),
+            RecordingStatus::Starting
         );
     }
 

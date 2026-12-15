@@ -8,8 +8,12 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use oasgen::{oasgen, OaSchema};
+use screenpipe_core::starred_intervals::{
+    SaveStarredError, SaveStarredRequest, StarredIntervalStore, StoredStarredSession,
+};
+use screenpipe_db::DatabaseManager;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -17,19 +21,89 @@ use std::{
     time::Duration,
 };
 
+const DB_ENRICH_TIMEOUT: Duration = Duration::from_millis(50);
+
 type Error = (StatusCode, Json<Value>);
 fn error(status: StatusCode, message: &str) -> Error {
     (status, Json(json!({"error": message})))
 }
-fn database_error(e: sqlx::Error) -> Error {
-    tracing::error!(error = %e, "starred session storage failed");
-    error(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "could not access starred sessions",
-    )
-}
+
 pub(crate) fn stamp(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::Millis, true)
+    screenpipe_core::starred_intervals::stamp(t)
+}
+
+pub(crate) async fn reconcile_starred_intervals_with_db(
+    store: Arc<StarredIntervalStore>,
+    db: Arc<DatabaseManager>,
+) {
+    for session in store.all_sessions() {
+        if let Err(error) = db
+            .sync_starred_session(
+                &session.id,
+                &session.start,
+                &session.end,
+                session.hd_requested,
+                session.revision,
+            )
+            .await
+        {
+            tracing::warn!(%error, id = %session.id, "deferred starred session SQLite sync failed");
+        }
+    }
+    if let Ok(rows) = db.all_starred_sessions_raw().await {
+        if let Err(error) = store.import_from_db_async(rows).await {
+            tracing::warn!(%error, "could not import existing starred sessions from SQLite");
+        }
+    }
+}
+
+pub(crate) fn spawn_independent_db_sync(
+    db: Arc<DatabaseManager>,
+    session: StoredStarredSession,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        if let Err(error) = db
+            .sync_starred_session(
+                &session.id,
+                &session.start,
+                &session.end,
+                session.hd_requested,
+                session.revision,
+            )
+            .await
+        {
+            tracing::warn!(%error, id = %session.id, "independent starred session SQLite sync failed");
+        }
+        let _ = tx.send(());
+    });
+    rx
+}
+
+async fn try_import_from_db_bounded(store: &Arc<StarredIntervalStore>, db: &DatabaseManager) {
+    let _ = tokio::time::timeout(DB_ENRICH_TIMEOUT, async {
+        if let Ok(rows) = db.all_starred_sessions_raw().await {
+            let _ = store.import_from_db_async(rows).await;
+        }
+    })
+    .await;
+}
+
+async fn intervals_have_audio_bounded(
+    db: &DatabaseManager,
+    sessions: &[StoredStarredSession],
+) -> Vec<bool> {
+    if sessions.is_empty() {
+        return Vec::new();
+    }
+    let ranges: Vec<(String, String)> = sessions
+        .iter()
+        .map(|s| (s.start.clone(), s.end.clone()))
+        .collect();
+    match tokio::time::timeout(DB_ENRICH_TIMEOUT, db.starred_intervals_have_audio(&ranges)).await {
+        Ok(Ok(flags)) if flags.len() == sessions.len() => flags,
+        _ => vec![false; sessions.len()],
+    }
 }
 
 #[derive(OaSchema, Serialize)]
@@ -53,6 +127,19 @@ impl From<screenpipe_db::StarredSession> for StarredSession {
         }
     }
 }
+impl StarredSession {
+    fn from_stored(s: StoredStarredSession, has_audio: bool) -> Self {
+        Self {
+            id: s.id,
+            start: s.start,
+            end: s.end,
+            hd_requested: s.hd_requested,
+            revision: s.revision,
+            has_audio,
+        }
+    }
+}
+
 #[derive(OaSchema, Deserialize)]
 pub(crate) struct ListQuery {
     pub start_time: Option<DateTime<Utc>>,
@@ -92,33 +179,30 @@ pub(crate) async fn list(
             "start_time must precede end_time",
         ));
     }
-    let rows = if let Some(id) = query.id {
+
+    try_import_from_db_bounded(&state.starred_intervals, &state.db).await;
+    let cutoff_s = cutoff.map(stamp);
+    let stored = if let Some(id) = query.id {
         state
-            .db
-            .get_starred_session(&id)
-            .await
-            .map_err(database_error)?
+            .starred_intervals
+            .get(&id, cutoff_s.as_deref())
             .into_iter()
-            .collect()
+            .collect::<Vec<_>>()
     } else {
-        state
-            .db
-            .list_starred_sessions(
-                &stamp(start),
-                &stamp(end),
-                query.limit.unwrap_or(20).clamp(1, 100),
-                query.offset.unwrap_or(0),
-            )
-            .await
-            .map_err(database_error)?
+        state.starred_intervals.list(
+            &stamp(start),
+            &stamp(end),
+            query.limit.unwrap_or(20).clamp(1, 100),
+            query.offset.unwrap_or(0),
+            cutoff_s.as_deref(),
+        )
     };
-    // Do not expose a session spanning inaccessible history (including audio
-    // metadata computed over its full range).
+    let audio_flags = intervals_have_audio_bounded(&state.db, &stored).await;
     Ok(Json(SessionList {
-        data: rows
+        data: stored
             .into_iter()
-            .filter(|s| cutoff.is_none_or(|c| s.start >= stamp(c)))
-            .map(Into::into)
+            .zip(audio_flags)
+            .map(|(s, has_audio)| StarredSession::from_stored(s, has_audio))
             .collect(),
     }))
 }
@@ -134,24 +218,21 @@ pub(crate) struct SaveSession {
     #[serde(default)]
     pub revision: i64,
 }
-fn validate(s: &SaveSession, now: DateTime<Utc>) -> Result<(), Error> {
-    if uuid::Uuid::parse_str(&s.id).is_err() || s.revision < 0 || s.revision == i64::MAX {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "valid UUID and nonnegative revision required",
-        ));
+
+fn map_save_error(err: SaveStarredError) -> Error {
+    match err {
+        SaveStarredError::InvalidUuidOrRevision | SaveStarredError::InvalidRange => {
+            error(StatusCode::BAD_REQUEST, err.message())
+        }
+        SaveStarredError::OutsideAccessibleHistory => error(StatusCode::FORBIDDEN, err.message()),
+        SaveStarredError::HdUnavailable | SaveStarredError::Conflict => {
+            error(StatusCode::CONFLICT, err.message())
+        }
+        SaveStarredError::Storage(ref cause) => {
+            tracing::error!(error = %cause, "starred session storage failed");
+            error(StatusCode::INTERNAL_SERVER_ERROR, err.message())
+        }
     }
-    if s.start > now
-        || stamp(s.end) <= stamp(s.start)
-        || s.end - s.start > chrono::Duration::hours(24)
-        || s.end > now + chrono::Duration::hours(2)
-    {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "range must start in the past, be under 24 hours, and end within 2 hours from now",
-        ));
-    }
-    Ok(())
 }
 
 #[oasgen]
@@ -167,50 +248,29 @@ pub(crate) async fn save(
         ));
     }
     let now = Utc::now();
-    validate(&request, now)?;
-    if state
-        .history_access
-        .cutoff(now)
-        .is_some_and(|c| request.start < c)
-    {
-        return Err(error(
-            StatusCode::FORBIDDEN,
-            "session starts outside accessible history",
-        ));
-    }
-    if request.hd_requested && request.end > now && state.high_fps_controller.is_none() {
-        return Err(error(StatusCode::CONFLICT, "HD capture is unavailable"));
-    }
     let _write = state.starred_session_writes.lock().await;
-    let previous = state
-        .db
-        .get_starred_session(&request.id)
-        .await
-        .map_err(database_error)?;
-    let changed = previous.as_ref().is_none_or(|s| {
-        s.start != stamp(request.start)
-            || s.end != stamp(request.end)
-            || s.hd_requested != request.hd_requested
-    });
-    if !state
-        .db
-        .save_starred_session(
-            &request.id,
-            &stamp(request.start),
-            &stamp(request.end),
-            request.hd_requested,
-            request.revision,
-            &stamp(now),
+    if request.revision > 0 && !state.starred_intervals.has_session(&request.id) {
+        try_import_from_db_bounded(&state.starred_intervals, &state.db).await;
+    }
+
+    let outcome = state
+        .starred_intervals
+        .save_async(
+            SaveStarredRequest {
+                id: request.id.clone(),
+                start: request.start,
+                end: request.end,
+                hd_requested: request.hd_requested,
+                revision: request.revision,
+            },
+            now,
+            state.history_access.cutoff(now),
+            state.high_fps_controller.is_some(),
         )
         .await
-        .map_err(database_error)?
-    {
-        return Err(error(
-            StatusCode::CONFLICT,
-            "sessions changed in another window; reload before saving",
-        ));
-    }
-    if changed {
+        .map_err(map_save_error)?;
+
+    if outcome.changed {
         state.starred_revision.fetch_add(1, Ordering::SeqCst);
         if let Some(controller) = &state.high_fps_controller {
             let remaining = (request.end - now).to_std().unwrap_or(Duration::ZERO);
@@ -224,32 +284,40 @@ pub(crate) async fn save(
             );
         }
     }
-    let row = state
-        .db
-        .get_starred_session(&request.id)
+
+    let synced = spawn_independent_db_sync(state.db.clone(), outcome.session.clone());
+    let _ = tokio::time::timeout(DB_ENRICH_TIMEOUT, synced).await;
+    let has_audio = intervals_have_audio_bounded(&state.db, std::slice::from_ref(&outcome.session))
         .await
-        .map_err(database_error)?
-        .ok_or_else(|| error(StatusCode::NOT_FOUND, "session no longer exists"))?;
-    Ok(Json(row.into()))
+        .into_iter()
+        .next()
+        .unwrap_or(false);
+
+    Ok(Json(StarredSession::from_stored(
+        outcome.session,
+        has_audio,
+    )))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use screenpipe_core::starred_intervals::validate_request;
+
     #[test]
     fn rejects_invalid_and_unbounded_sessions() {
         let now = Utc::now();
-        let mut s = SaveSession {
+        let mut s = SaveStarredRequest {
             id: uuid::Uuid::new_v4().to_string(),
             start: now,
             end: now + chrono::Duration::minutes(15),
             hd_requested: false,
             revision: 0,
         };
-        assert!(validate(&s, now).is_ok());
+        assert!(validate_request(&s, now).is_ok());
         s.end = now;
-        assert!(validate(&s, now).is_err());
+        assert!(validate_request(&s, now).is_err());
         s.end = now + chrono::Duration::hours(3);
-        assert!(validate(&s, now).is_err());
+        assert!(validate_request(&s, now).is_err());
     }
 }

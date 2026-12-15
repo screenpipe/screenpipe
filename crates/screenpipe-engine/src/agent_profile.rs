@@ -246,13 +246,35 @@ async fn save_profile(
         .chars()
         .take(200)
         .collect::<String>();
-    let source_context = crate::routes::memories::enrich_source_context_with_device(Some(json!({
-        "kind": "agent-profile",
-        "session_id": source,
-    })))
+    let memory_key = existing
+        .as_ref()
+        .and_then(|row| {
+            crate::routes::memories::extract_memory_key(row.source_context.as_deref())
+                .or_else(|| Some(format!("local:{}", row.id)))
+        })
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let source_context = crate::routes::memories::stamp_memory_key(
+        crate::routes::memories::enrich_source_context_with_device(Some(json!({
+            "kind": "agent-profile",
+            "session_id": source,
+        }))),
+        &memory_key,
+    )
     .map(|value| value.to_string());
     let tags_json = serde_json::to_string(&tags)
         .map_err(|error| ProfileError::Internal(format!("could not serialize tags: {error}")))?;
+
+    crate::routes::memories::append_raw_memory_at_admission(
+        &memory_key,
+        existing.as_ref().map(|row| row.id),
+        existing.as_ref().map(|row| row.created_at.as_str()),
+        content,
+        "agent-profile",
+        &tags,
+        importance,
+        existing.as_ref().and_then(|row| row.frame_id),
+    )
+    .await;
 
     let saved_id = if let Some(existing) = existing {
         db.update_memory(

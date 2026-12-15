@@ -267,27 +267,64 @@ pub(crate) async fn set_ai_feedback_handler(
         .as_ref()
         .map(|value| json_string(value, "feedback snapshot", MAX_SNAPSHOT_BYTES))
         .transpose()?;
-    let context = json_string(
-        payload.context.as_ref().unwrap_or(&json!({})),
-        "feedback context",
-        MAX_CONTEXT_BYTES,
-    )?;
-    let now = Utc::now().to_rfc3339();
+    let context_value = payload.context.unwrap_or_else(|| json!({}));
+    let context = json_string(&context_value, "feedback context", MAX_CONTEXT_BYTES)?;
+    let now_dt = Utc::now();
+    let now = now_dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let default_id = screenpipe_core::raw_capture_ledger::deterministic_feedback_id(
+        &payload.target.kind,
+        &payload.target.id,
+        payload.target.version.as_deref(),
+        ACTOR_ID,
+    );
+    let existing = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        state.db.find_existing_feedback_identity(
+            &payload.target.kind,
+            &payload.target.id,
+            payload.target.version.as_deref(),
+            ACTOR_ID,
+        ),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten();
+    let (feedback_id, created_at) = existing.unwrap_or_else(|| (default_id, now.clone()));
+    let rating_str = payload.rating.as_str();
+
+    append_raw_feedback_at_admission(
+        now_dt,
+        &feedback_id,
+        &payload.target.kind,
+        &payload.target.id,
+        payload.target.version.as_deref(),
+        payload.producer_ref.as_deref(),
+        ACTOR_ID,
+        rating_str,
+        payload.comment.as_deref(),
+        payload.snapshot.as_ref(),
+        &context_value,
+        &created_at,
+        &now,
+    )
+    .await;
+
     let saved = state
         .db
         .upsert_feedback(&DbFeedbackRecord {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: feedback_id,
             target_kind: payload.target.kind,
             target_id: payload.target.id,
             target_version: payload.target.version,
             producer_ref: payload.producer_ref,
             actor_id: ACTOR_ID.to_string(),
-            rating: payload.rating.as_str().to_string(),
+            rating: rating_str.to_string(),
             comment: payload.comment,
             snapshot,
             context,
             device_id: None,
-            created_at: now.clone(),
+            created_at,
             updated_at: now,
         })
         .await
@@ -296,6 +333,66 @@ pub(crate) async fn set_ai_feedback_handler(
     Ok(Json(SetFeedbackResponse {
         feedback: saved.try_into()?,
     }))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn append_raw_feedback_at_admission(
+    captured_at: chrono::DateTime<Utc>,
+    feedback_id: &str,
+    target_kind: &str,
+    target_id: &str,
+    target_version: Option<&str>,
+    producer_ref: Option<&str>,
+    actor_id: &str,
+    rating: &str,
+    comment: Option<&str>,
+    snapshot: Option<&Value>,
+    context: &Value,
+    created_at: &str,
+    updated_at: &str,
+) {
+    if !screenpipe_core::raw_capture_ledger::is_enabled() {
+        return;
+    }
+    let normalized_context = if context.is_object() {
+        context.clone()
+    } else {
+        json!({ "value": context })
+    };
+    let feedback_id = feedback_id.to_string();
+    let target_kind = target_kind.to_string();
+    let target_id = target_id.to_string();
+    let target_version = target_version.map(str::to_owned);
+    let producer_ref = producer_ref.map(str::to_owned);
+    let actor_id = actor_id.to_string();
+    let rating = rating.to_string();
+    let comment = comment.map(str::to_owned);
+    let snapshot = snapshot.cloned();
+    let created_at = created_at.to_string();
+    let updated_at = updated_at.to_string();
+    let appended = tokio::task::spawn_blocking(move || {
+        screenpipe_core::raw_capture_ledger::append_feedback(
+            captured_at,
+            screenpipe_core::raw_capture_ledger::RawFeedbackEntry {
+                feedback_id: &feedback_id,
+                target_kind: &target_kind,
+                target_id: &target_id,
+                target_version: target_version.as_deref(),
+                producer_ref: producer_ref.as_deref(),
+                actor_id: &actor_id,
+                rating: &rating,
+                comment: comment.as_deref(),
+                snapshot: snapshot.as_ref(),
+                context: &normalized_context,
+                created_at: &created_at,
+                updated_at: &updated_at,
+            },
+        )
+    })
+    .await;
+    if !matches!(appended, Ok(Ok(()))) {
+        tracing::warn!("raw feedback entry could not be appended");
+    }
 }
 
 fn structured_output_feedback(

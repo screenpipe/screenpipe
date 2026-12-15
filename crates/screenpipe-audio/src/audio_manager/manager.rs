@@ -542,6 +542,39 @@ impl AudioManager {
         self.on_transcription_insert = Some(cb);
     }
 
+    #[doc(hidden)]
+    pub fn force_speech_vad_for_test(&mut self) {
+        struct AlwaysSpeechVad;
+        impl VadEngine for AlwaysSpeechVad {
+            fn is_voice_segment(&mut self, _: &[f32]) -> Result<bool> {
+                Ok(true)
+            }
+            fn audio_type(&mut self, _: &[f32]) -> Result<vad_rs::VadStatus> {
+                Ok(vad_rs::VadStatus::Speech)
+            }
+            fn set_speech_threshold(&mut self, _: Option<f32>) {}
+        }
+        self.vad_engine = Arc::new(Mutex::new(Box::new(AlwaysSpeechVad)));
+    }
+
+    #[doc(hidden)]
+    pub async fn start_central_handlers_for_test(
+        &self,
+    ) -> Result<(JoinHandle<()>, JoinHandle<()>)> {
+        Ok((
+            self.start_audio_receiver_handler().await?,
+            self.start_transcription_receiver_handler().await?,
+        ))
+    }
+
+    #[doc(hidden)]
+    pub async fn send_audio_input_for_test(&self, input: AudioInput) {
+        self.recording_sender
+            .send_async(input)
+            .await
+            .expect("recording_sender open");
+    }
+
     pub async fn start(&self) -> Result<()> {
         if self.options.read().await.is_disabled {
             info!("audio manager start skipped because audio capture is disabled");
@@ -1973,26 +2006,37 @@ impl AudioManager {
     /// this does NOT remove devices from `enabled_devices` since DRM pause
     /// is temporary.
     pub async fn stop_output_devices(&self) -> Result<()> {
-        use crate::core::device::DeviceType;
+        use crate::core::device::{parse_audio_device, DeviceType};
 
-        let output_devices: Vec<AudioDevice> = self
+        let running_outputs: Vec<AudioDevice> = self
             .current_devices()
             .into_iter()
             .filter(|d| d.device_type == DeviceType::Output)
             .collect();
+        let mut gated_outputs = running_outputs.clone();
+        for enabled_name in self.enabled_devices().await {
+            if let Ok(device) = parse_audio_device(&enabled_name) {
+                if device.device_type == DeviceType::Output && !gated_outputs.contains(&device) {
+                    gated_outputs.push(device);
+                }
+            }
+        }
 
-        if output_devices.is_empty() {
+        if gated_outputs.is_empty() {
             return Ok(());
         }
 
         info!(
-            "DRM: stopping {} output (SCK) audio device(s)",
-            output_devices.len()
+            "DRM: stopping {} running output (SCK) audio device(s) ({} gated)",
+            running_outputs.len(),
+            gated_outputs.len()
         );
 
-        // Publish the gate before teardown so recovery cannot reopen an output.
-        *self.drm_stopped_devices.write().await = output_devices.clone();
-        for device in &output_devices {
+        // Publish the gate before teardown (including configured-but-idle
+        // outputs in meetings-only mode) so recovery or a meeting start during
+        // DRM pause cannot open an SCK output until DRM clears.
+        *self.drm_stopped_devices.write().await = gated_outputs;
+        for device in &running_outputs {
             if let Err(e) = self.stop_device_recording(device).await {
                 warn!("DRM: failed to stop audio device {}: {:?}", device, e);
             }
@@ -2542,7 +2586,8 @@ async fn seed_speakers_from_db(db: &Arc<DatabaseManager>, seg_mgr: &Arc<Segmenta
         Ok(speakers) if !speakers.is_empty() => {
             for (_db_id, name, centroid) in &speakers {
                 let emb = ndarray::Array1::from_vec(centroid.clone());
-                seg_mgr.seed_speaker(emb);
+                let clean_name = (!name.trim().is_empty()).then(|| name.trim().to_string());
+                seg_mgr.seed_named_speaker(emb, clean_name);
                 debug!("seeded speaker '{}' into embedding manager", name);
             }
             info!(
@@ -4194,5 +4239,187 @@ mod tests {
             !is_drm_blocked,
             "after DRM clears, device should not be blocked"
         );
+    }
+
+    #[tokio::test]
+    async fn drm_stop_output_devices_gates_idle_meetings_only_outputs_until_cleared() {
+        let media = tempfile::tempdir().unwrap();
+        let detector = Arc::new(MeetingDetector::new());
+        let mut enabled_devices = HashSet::new();
+        enabled_devices.insert("Built-in Mic (input)".to_string());
+        enabled_devices.insert("System Audio (output)".to_string());
+
+        let manager = AudioManager::new_with_optional_db(
+            AudioManagerOptions {
+                is_disabled: true,
+                audio_capture_mode: AudioCaptureMode::MeetingsOnly,
+                enabled_devices,
+                output_path: Some(media.path().into()),
+                meeting_detector: Some(detector),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert!(manager.current_devices().is_empty());
+        manager.stop_output_devices().await.unwrap();
+        {
+            let stopped = manager.drm_stopped_devices.read().await;
+            assert_eq!(stopped.len(), 1);
+            assert_eq!(stopped[0].name, "System Audio");
+            assert_eq!(stopped[0].device_type, DeviceType::Output);
+        }
+
+        manager.start_output_devices().await.unwrap();
+        assert!(manager.drm_stopped_devices.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shadow_mode_meeting_audio_commits_unredacted_raw_ledger_and_redacts_sqlite_only() {
+        let _ledger = crate::transcription::RAW_TRANSCRIPT_LEDGER_TEST_LOCK
+            .lock()
+            .await;
+        use crate::transcription::deepgram::DeepgramTranscriptionConfig;
+        use screenpipe_core::raw_capture_ledger;
+        use vad_rs::VadStatus;
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        struct SpeechVad;
+        impl VadEngine for SpeechVad {
+            fn is_voice_segment(&mut self, _: &[f32]) -> Result<bool> {
+                Ok(true)
+            }
+            fn audio_type(&mut self, _: &[f32]) -> Result<VadStatus> {
+                Ok(VadStatus::Speech)
+            }
+            fn set_speech_threshold(&mut self, _: Option<f32>) {}
+        }
+
+        struct DisableLedgerOnDrop;
+        impl Drop for DisableLedgerOnDrop {
+            fn drop(&mut self) {
+                raw_capture_ledger::disable();
+            }
+        }
+
+        let ledger_dir = tempfile::tempdir().unwrap();
+        let media = tempfile::tempdir().unwrap();
+        raw_capture_ledger::configure(
+            ledger_dir.path().into(),
+            "shadow-workspace".into(),
+            "shadow-device".into(),
+        )
+        .unwrap();
+        let _disable_ledger = DisableLedgerOnDrop;
+
+        let db = Arc::new(
+            DatabaseManager::new(
+                media.path().join("db.sqlite").to_str().unwrap(),
+                Default::default(),
+            )
+            .await
+            .unwrap(),
+        );
+        let raw_text = "Reach jane@example.com with password: sample-password";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "results": {
+                    "channels": [{
+                        "alternatives": [{
+                            "transcript": raw_text,
+                            "words": [
+                                {"word": "reach", "punctuated_word": "Reach", "start": 0.0, "end": 0.2, "speaker": 0, "confidence": 0.99},
+                                {"word": "jane@example.com", "punctuated_word": "jane@example.com", "start": 0.2, "end": 0.5, "speaker": 0, "confidence": 0.99},
+                                {"word": "with", "punctuated_word": "with", "start": 0.5, "end": 0.6, "speaker": 0, "confidence": 0.99},
+                                {"word": "password", "punctuated_word": "password:", "start": 0.6, "end": 0.8, "speaker": 0, "confidence": 0.99},
+                                {"word": "sample-password", "punctuated_word": "sample-password", "start": 0.8, "end": 1.0, "speaker": 0, "confidence": 0.99}
+                            ]
+                        }]
+                    }]
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let detector = Arc::new(MeetingDetector::new());
+        let mut manager = AudioManager::new_with_optional_db(
+            AudioManagerOptions {
+                is_disabled: true,
+                audio_capture_mode: AudioCaptureMode::MeetingsOnly,
+                transcription_mode: TranscriptionMode::Realtime,
+                transcription_engine: Arc::new(AudioTranscriptionEngine::Deepgram),
+                deepgram_config: Some(DeepgramTranscriptionConfig {
+                    endpoint: format!("{}/v1/listen", server.uri()),
+                    auth_token: "test".into(),
+                    auth_header_prefix: "Bearer",
+                }),
+                output_path: Some(media.path().into()),
+                meeting_detector: Some(detector.clone()),
+                use_pii_removal: true,
+                ..Default::default()
+            },
+            Some(db.clone()),
+        )
+        .await
+        .unwrap();
+        manager.vad_engine = Arc::new(Mutex::new(Box::new(SpeechVad)));
+        let recordings = manager.start_audio_receiver_handler().await.unwrap();
+        let transcripts = manager
+            .start_transcription_receiver_handler()
+            .await
+            .unwrap();
+        let capture = AudioInput {
+            data: Arc::new((0..16000).map(|n| (n as f32 * 0.1).sin() * 0.1).collect()),
+            sample_rate: SAMPLE_RATE,
+            channels: 1,
+            device: Arc::new(AudioDevice::new(
+                "shadow test mic".into(),
+                DeviceType::Input,
+            )),
+            capture_timestamp: 1_700_000_123,
+        };
+
+        detector.set_v2_in_meeting(true);
+        manager.recording_sender.send_async(capture).await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if manager.metrics.snapshot().db_inserted > 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("SQLite branch must finish inserting redacted transcript");
+
+        let items = raw_capture_ledger::pending().unwrap();
+        assert_eq!(items.len(), 1);
+        let plain = String::from_utf8(raw_capture_ledger::read(&items[0]).unwrap()).unwrap();
+        let mut lines = plain.lines();
+        let header: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        let entry: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(header["context"]["device_name"], "shadow test mic");
+        assert_eq!(header["context"]["diarization_provider"], "deepgram");
+        assert_eq!(entry["speaker"], "SPEAKER_00");
+        assert_eq!(entry["payload"], raw_text);
+
+        let rows = db
+            .query_raw_sql("SELECT transcription FROM audio_transcriptions")
+            .await
+            .unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(
+            rows[0]["transcription"],
+            "Reach [EMAIL] with password: [PASSWORD]"
+        );
+
+        recordings.abort();
+        transcripts.abort();
+        db.close().await;
     }
 }
