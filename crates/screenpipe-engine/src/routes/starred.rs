@@ -51,7 +51,7 @@ pub(crate) async fn reconcile_starred_intervals_with_db(
         }
     }
     if let Ok(rows) = db.all_starred_sessions_raw().await {
-        if let Err(error) = store.import_from_db(&rows) {
+        if let Err(error) = store.import_from_db_async(rows).await {
             tracing::warn!(%error, "could not import existing starred sessions from SQLite");
         }
     }
@@ -80,10 +80,10 @@ pub(crate) fn spawn_independent_db_sync(
     rx
 }
 
-async fn try_import_from_db_bounded(store: &StarredIntervalStore, db: &DatabaseManager) {
+async fn try_import_from_db_bounded(store: &Arc<StarredIntervalStore>, db: &DatabaseManager) {
     let _ = tokio::time::timeout(DB_ENRICH_TIMEOUT, async {
         if let Ok(rows) = db.all_starred_sessions_raw().await {
-            let _ = store.import_from_db(&rows);
+            let _ = store.import_from_db_async(rows).await;
         }
     })
     .await;
@@ -255,8 +255,8 @@ pub(crate) async fn save(
 
     let outcome = state
         .starred_intervals
-        .save(
-            &SaveStarredRequest {
+        .save_async(
+            SaveStarredRequest {
                 id: request.id.clone(),
                 start: request.start,
                 end: request.end,
@@ -267,6 +267,7 @@ pub(crate) async fn save(
             state.history_access.cutoff(now),
             state.high_fps_controller.is_some(),
         )
+        .await
         .map_err(map_save_error)?;
 
     if outcome.changed {

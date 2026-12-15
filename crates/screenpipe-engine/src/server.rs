@@ -837,16 +837,23 @@ impl SCServer {
         }
 
         let starred_intervals =
-            screenpipe_core::starred_intervals::StarredIntervalStore::open(&self.screenpipe_dir)
-                .unwrap_or_else(|e| {
+            match screenpipe_core::starred_intervals::StarredIntervalStore::open_async(
+                self.screenpipe_dir.clone(),
+            )
+            .await
+            {
+                Ok(store) => store,
+                Err(e) => {
                     error!(
                         "Failed to open starred intervals store in {:?}: {}",
                         self.screenpipe_dir, e
                     );
                     let fallback = std::env::temp_dir().join("screenpipe-starred-fallback");
-                    screenpipe_core::starred_intervals::StarredIntervalStore::open(&fallback)
+                    screenpipe_core::starred_intervals::StarredIntervalStore::open_async(fallback)
+                        .await
                         .expect("open fallback starred intervals store")
-                });
+                }
+            };
         tokio::spawn(crate::routes::starred::reconcile_starred_intervals_with_db(
             starred_intervals.clone(),
             protected_db.clone(),

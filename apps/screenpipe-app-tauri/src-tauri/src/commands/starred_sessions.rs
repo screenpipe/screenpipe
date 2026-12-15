@@ -188,7 +188,6 @@ pub struct SaveStarredSessionInput {
     pub revision: i64,
 }
 
-#[cfg(any(test, not(test)))]
 fn toggle_body(
     rows: &[serde_json::Value],
     now: chrono::DateTime<chrono::Utc>,
@@ -226,7 +225,7 @@ struct AppStarredContext {
     search_only: bool,
 }
 
-fn resolve_context(
+async fn resolve_context(
     app: &tauri::AppHandle,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<AppStarredContext, String> {
@@ -237,19 +236,19 @@ fn resolve_context(
 
     if let Some(state) = app.try_state::<crate::recording::RecordingState>() {
         cutoff = state.history_access.cutoff(now);
-        if let Ok(guard) = state.server.try_lock() {
-            if let Some(ref core) = *guard {
-                data_dir = Some(core.data_dir.clone());
-                db = Some(core.db.clone());
-                high_fps_controller = Some(core.high_fps_controller.clone());
-            }
+        let guard = state.server.lock().await;
+        if let Some(ref core) = *guard {
+            data_dir = Some(core.data_dir.clone());
+            db = Some(core.db.clone());
+            high_fps_controller = Some(core.high_fps_controller.clone());
         }
     }
     let data_dir = match data_dir {
         Some(dir) => dir,
         None => crate::recording::build_config(app)?.data_dir,
     };
-    let store = screenpipe_core::starred_intervals::StarredIntervalStore::open(&data_dir)
+    let store = screenpipe_core::starred_intervals::StarredIntervalStore::open_async(data_dir)
+        .await
         .map_err(|e| e.to_string())?;
     let search_only =
         crate::search_only::is_active() || screenpipe_core::background_work::is_suspended();
@@ -263,13 +262,13 @@ fn resolve_context(
 }
 
 async fn maybe_import_from_db(
-    store: &screenpipe_core::starred_intervals::StarredIntervalStore,
+    store: &std::sync::Arc<screenpipe_core::starred_intervals::StarredIntervalStore>,
     db: &Option<std::sync::Arc<screenpipe_db::DatabaseManager>>,
 ) {
     if let Some(db) = db {
         let _ = tokio::time::timeout(DB_ENRICH_TIMEOUT, async {
             if let Ok(rows) = db.all_starred_sessions_raw().await {
-                let _ = store.import_from_db(&rows);
+                let _ = store.import_from_db_async(rows).await;
             }
         })
         .await;
@@ -297,7 +296,7 @@ async fn enrich_has_audio(
 }
 
 pub(crate) async fn list_with_store(
-    store: &screenpipe_core::starred_intervals::StarredIntervalStore,
+    store: &std::sync::Arc<screenpipe_core::starred_intervals::StarredIntervalStore>,
     db: Option<std::sync::Arc<screenpipe_db::DatabaseManager>>,
     cutoff: Option<chrono::DateTime<chrono::Utc>>,
     query: ListStarredSessionsQuery,
@@ -354,7 +353,7 @@ pub(crate) async fn list_with_store(
 }
 
 pub(crate) async fn save_with_store(
-    store: &screenpipe_core::starred_intervals::StarredIntervalStore,
+    store: &std::sync::Arc<screenpipe_core::starred_intervals::StarredIntervalStore>,
     db: Option<std::sync::Arc<screenpipe_db::DatabaseManager>>,
     high_fps_controller: Option<
         std::sync::Arc<screenpipe_engine::high_fps_controller::HighFpsController>,
@@ -382,8 +381,8 @@ pub(crate) async fn save_with_store(
     }
 
     let outcome = store
-        .save(
-            &screenpipe_core::starred_intervals::SaveStarredRequest {
+        .save_async(
+            screenpipe_core::starred_intervals::SaveStarredRequest {
                 id: input.id.clone(),
                 start,
                 end,
@@ -394,6 +393,7 @@ pub(crate) async fn save_with_store(
             cutoff,
             high_fps_controller.is_some(),
         )
+        .await
         .map_err(|e| e.message().to_string())?;
 
     if outcome.changed {
@@ -460,7 +460,7 @@ fn broadcast_starred_state(
 async fn toggle_saved_session(app: &tauri::AppHandle) -> Result<(), String> {
     let _guard = TOGGLE_LOCK.lock().await;
     let now = chrono::Utc::now();
-    let ctx = resolve_context(app, now)?;
+    let ctx = resolve_context(app, now).await?;
     let current = list_with_store(
         &ctx.store,
         ctx.db.clone(),
@@ -502,7 +502,7 @@ pub(crate) async fn star_for_minutes(
 ) -> Result<(), String> {
     let _guard = TOGGLE_LOCK.lock().await;
     let now = chrono::Utc::now();
-    let ctx = resolve_context(app, now)?;
+    let ctx = resolve_context(app, now).await?;
     let input = if minutes == 0 {
         let current = list_with_store(
             &ctx.store,
@@ -677,7 +677,7 @@ pub async fn list_starred_sessions(
     query: Option<ListStarredSessionsQuery>,
 ) -> Result<Vec<StarredSessionItem>, String> {
     let now = chrono::Utc::now();
-    let ctx = resolve_context(&app_handle, now)?;
+    let ctx = resolve_context(&app_handle, now).await?;
     list_with_store(
         &ctx.store,
         ctx.db,
@@ -696,7 +696,7 @@ pub async fn save_starred_session(
 ) -> Result<StarredSessionItem, String> {
     let _guard = TOGGLE_LOCK.lock().await;
     let now = chrono::Utc::now();
-    let ctx = resolve_context(&app_handle, now)?;
+    let ctx = resolve_context(&app_handle, now).await?;
     let saved = save_with_store(
         &ctx.store,
         ctx.db,

@@ -3,8 +3,8 @@
 
 //! Durable, database-independent store for user-starred intervals.
 //!
-//! Commits star/unstar/edit actions immediately to `raw_capture_ledger` and a
-//! local atomic JSON file so raw uploads proceed right away even when local
+//! Commits star/unstar/edit actions immediately to a local atomic JSON file and
+//! `raw_capture_ledger` so raw uploads proceed right away even when local
 //! SQLite is absent or stalled.
 
 use crate::raw_capture_ledger;
@@ -31,6 +31,10 @@ pub fn stamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+fn default_raw_emitted() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredStarredSession {
     pub id: String,
@@ -40,6 +44,8 @@ pub struct StoredStarredSession {
     pub revision: i64,
     pub sequence: i64,
     pub updated_at: String,
+    #[serde(default = "default_raw_emitted", skip_serializing)]
+    raw_emitted: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -129,6 +135,7 @@ impl Default for StoreFile {
 
 pub struct StarredIntervalStore {
     path: PathBuf,
+    write_lock: Mutex<()>,
     inner: Mutex<StoreFile>,
     revision_counter: AtomicU64,
     db_imported: AtomicBool,
@@ -165,12 +172,19 @@ impl StarredIntervalStore {
         }
         let store = Arc::new(Self {
             path,
+            write_lock: Mutex::new(()),
             inner: Mutex::new(file),
             revision_counter: AtomicU64::new(0),
             db_imported: AtomicBool::new(false),
         });
         map.insert(key, Arc::downgrade(&store));
         Ok(store)
+    }
+
+    pub async fn open_async(data_dir: PathBuf) -> Result<Arc<Self>> {
+        tokio::task::spawn_blocking(move || Self::open(&data_dir))
+            .await
+            .map_err(anyhow::Error::from)?
     }
 
     pub fn revision_counter(&self) -> u64 {
@@ -245,12 +259,22 @@ impl StarredIntervalStore {
             .unwrap_or(0)
     }
 
+    fn needs_db_import(&self, rows: &[(String, String, String, bool, i64)]) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        rows.iter().any(|(id, _, _, _, revision)| {
+            guard
+                .sessions
+                .get(id)
+                .is_none_or(|existing| *revision > existing.revision)
+        })
+    }
+
     pub fn import_from_db(
         &self,
         rows: &[(String, String, String, bool, i64)],
     ) -> Result<bool, String> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next_file = guard.clone();
+        let _writer = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next_file = self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut changed = false;
         for (id, start, end, hd_requested, revision) in rows {
             let should_import = next_file
@@ -270,6 +294,7 @@ impl StarredIntervalStore {
                         revision: *revision,
                         sequence,
                         updated_at: start.clone(),
+                        raw_emitted: true,
                     },
                 );
                 changed = true;
@@ -278,11 +303,25 @@ impl StarredIntervalStore {
         if changed {
             let bytes = serde_json::to_vec(&next_file).map_err(|e| e.to_string())?;
             persist(&self.path, &bytes).map_err(|e| e.to_string())?;
-            *guard = next_file;
+            *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = next_file;
             self.revision_counter.fetch_add(1, Ordering::SeqCst);
         }
         self.db_imported.store(true, Ordering::Release);
         Ok(changed)
+    }
+
+    pub async fn import_from_db_async(
+        self: &Arc<Self>,
+        rows: Vec<(String, String, String, bool, i64)>,
+    ) -> Result<bool, String> {
+        if !self.needs_db_import(&rows) {
+            self.db_imported.store(true, Ordering::Release);
+            return Ok(false);
+        }
+        let store = Arc::clone(self);
+        tokio::task::spawn_blocking(move || store.import_from_db(&rows))
+            .await
+            .map_err(|e| e.to_string())?
     }
 
     pub fn save(
@@ -304,15 +343,32 @@ impl StarredIntervalStore {
         let end_s = stamp(req.end);
         let now_s = stamp(now);
 
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(prev) = guard.sessions.get(&req.id) {
+        let _writer = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let current = self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone();
+
+        if let Some(prev) = current.sessions.get(&req.id) {
             if prev.start == start_s
                 && prev.end == end_s
                 && prev.hd_requested == req.hd_requested
                 && (prev.revision == req.revision || prev.revision == req.revision + 1)
             {
+                if !prev.raw_emitted {
+                    append_raw_starred_interval(now, prev)
+                        .map_err(|e| SaveStarredError::Storage(e.to_string()))?;
+                    if let Some(entry) = self
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .sessions
+                        .get_mut(&req.id)
+                    {
+                        entry.raw_emitted = true;
+                    }
+                }
+                let mut returned = prev.clone();
+                returned.raw_emitted = true;
                 return Ok(SaveStarredOutcome {
-                    session: prev.clone(),
+                    session: returned,
                     changed: false,
                 });
             }
@@ -325,7 +381,7 @@ impl StarredIntervalStore {
 
         if start_s <= now_s
             && end_s > now_s
-            && guard
+            && current
                 .sessions
                 .values()
                 .any(|s| s.id != req.id && s.start <= now_s && s.end > now_s)
@@ -333,9 +389,10 @@ impl StarredIntervalStore {
             return Err(SaveStarredError::Conflict);
         }
 
-        let revision = guard.sessions.get(&req.id).map_or(1, |p| p.revision + 1);
-        let sequence = guard.next_sequence.max(1);
-        let next = StoredStarredSession {
+        let revision = current.sessions.get(&req.id).map_or(1, |p| p.revision + 1);
+        let sequence = current.next_sequence.max(1);
+        let ledger_enabled = raw_capture_ledger::is_enabled();
+        let mut next = StoredStarredSession {
             id: req.id.clone(),
             start: start_s,
             end: end_s,
@@ -343,24 +400,52 @@ impl StarredIntervalStore {
             revision,
             sequence,
             updated_at: now_s,
+            raw_emitted: !ledger_enabled,
         };
 
-        append_raw_starred_interval(now, &next)
-            .map_err(|e| SaveStarredError::Storage(e.to_string()))?;
-
-        let mut next_file = guard.clone();
+        // Persist the store file and advance `next_sequence` BEFORE emitting to
+        // `raw_capture_ledger`, without holding the in-memory reader mutex across `fsync`.
+        let mut next_file = current;
         next_file.next_sequence = sequence + 1;
         next_file.sessions.insert(next.id.clone(), next.clone());
         let bytes =
             serde_json::to_vec(&next_file).map_err(|e| SaveStarredError::Storage(e.to_string()))?;
         persist(&self.path, &bytes).map_err(|e| SaveStarredError::Storage(e.to_string()))?;
-        *guard = next_file;
+        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = next_file;
         self.revision_counter.fetch_add(1, Ordering::SeqCst);
+
+        if ledger_enabled {
+            append_raw_starred_interval(now, &next)
+                .map_err(|e| SaveStarredError::Storage(e.to_string()))?;
+            next.raw_emitted = true;
+            if let Some(entry) = self
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .sessions
+                .get_mut(&next.id)
+            {
+                entry.raw_emitted = true;
+            }
+        }
 
         Ok(SaveStarredOutcome {
             session: next,
             changed: true,
         })
+    }
+
+    pub async fn save_async(
+        self: &Arc<Self>,
+        req: SaveStarredRequest,
+        now: DateTime<Utc>,
+        cutoff: Option<DateTime<Utc>>,
+        hd_available: bool,
+    ) -> Result<SaveStarredOutcome, SaveStarredError> {
+        let store = Arc::clone(self);
+        tokio::task::spawn_blocking(move || store.save(&req, now, cutoff, hd_available))
+            .await
+            .map_err(|e| SaveStarredError::Storage(e.to_string()))?
     }
 }
 
@@ -429,14 +514,14 @@ mod tests {
             "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
         )?;
 
-        let store = StarredIntervalStore::open(data_dir.path())?;
+        let store = StarredIntervalStore::open_async(data_dir.path().to_path_buf()).await?;
         let now = DateTime::parse_from_rfc3339("2026-12-12T10:00:00Z")?.with_timezone(&Utc);
         let id = Uuid::new_v4().to_string();
 
         // 1. Star for 60 minutes — wakes raw_upload immediately, no SQLite present.
         let created = store
-            .save(
-                &SaveStarredRequest {
+            .save_async(
+                SaveStarredRequest {
                     id: id.clone(),
                     start: now,
                     end: now + chrono::Duration::minutes(60),
@@ -447,6 +532,7 @@ mod tests {
                 None,
                 false,
             )
+            .await
             .expect("star succeeds without SQLite");
         tokio::time::timeout(
             std::time::Duration::from_secs(1),
@@ -459,8 +545,8 @@ mod tests {
 
         // Idempotent retry does not emit a duplicate raw ledger package.
         let retry = store
-            .save(
-                &SaveStarredRequest {
+            .save_async(
+                SaveStarredRequest {
                     id: id.clone(),
                     start: now,
                     end: now + chrono::Duration::minutes(60),
@@ -471,6 +557,7 @@ mod tests {
                 None,
                 false,
             )
+            .await
             .expect("idempotent retry succeeds");
         assert!(!retry.changed);
         assert_eq!(raw_capture_ledger::pending()?.len(), 1);
@@ -478,8 +565,8 @@ mod tests {
         // 2. Unstar (end active session after 5 minutes) — emits revision 2 immediately.
         let ended_at = now + chrono::Duration::minutes(5);
         let ended = store
-            .save(
-                &SaveStarredRequest {
+            .save_async(
+                SaveStarredRequest {
                     id: id.clone(),
                     start: now,
                     end: ended_at,
@@ -490,6 +577,7 @@ mod tests {
                 None,
                 false,
             )
+            .await
             .expect("unstar succeeds without SQLite");
         assert!(ended.changed);
         assert_eq!(ended.session.revision, 2);
@@ -526,11 +614,75 @@ mod tests {
 
         // 3. Reopening from disk preserves revision and sequence.
         drop(store);
-        let reopened = StarredIntervalStore::open(data_dir.path())?;
+        let reopened = StarredIntervalStore::open_async(data_dir.path().to_path_buf()).await?;
         let fetched = reopened.get(&id, None).expect("persisted on disk");
         assert_eq!(fetched.revision, 2);
         assert_eq!(fetched.sequence, 2);
         assert_eq!(fetched.end, stamp(ended_at));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn persist_failure_does_not_emit_raw_ledger_or_advance_sequence() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = TEST_LOCK.lock().await;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                raw_capture_ledger::disable();
+            }
+        }
+        let _reset = Reset;
+        let spool_dir = tempfile::tempdir()?;
+        let data_dir = tempfile::tempdir()?;
+        raw_capture_ledger::configure(
+            spool_dir.path().to_path_buf(),
+            "workspace-ro".into(),
+            "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
+        )?;
+
+        let store = StarredIntervalStore::open_async(data_dir.path().to_path_buf()).await?;
+        fs::set_permissions(data_dir.path(), fs::Permissions::from_mode(0o555))?;
+        let now = DateTime::parse_from_rfc3339("2026-12-12T10:00:00Z")?.with_timezone(&Utc);
+        let id = Uuid::new_v4().to_string();
+
+        let failed = store
+            .save_async(
+                SaveStarredRequest {
+                    id: id.clone(),
+                    start: now,
+                    end: now + chrono::Duration::minutes(15),
+                    hd_requested: false,
+                    revision: 0,
+                },
+                now,
+                None,
+                false,
+            )
+            .await;
+        fs::set_permissions(data_dir.path(), fs::Permissions::from_mode(0o755))?;
+        assert!(matches!(failed, Err(SaveStarredError::Storage(_))));
+        assert!(raw_capture_ledger::pending()?.is_empty());
+
+        let recovered = store
+            .save_async(
+                SaveStarredRequest {
+                    id,
+                    start: now,
+                    end: now + chrono::Duration::minutes(15),
+                    hd_requested: false,
+                    revision: 0,
+                },
+                now,
+                None,
+                false,
+            )
+            .await
+            .expect("retry succeeds once directory is writable");
+        assert_eq!(recovered.session.sequence, 1);
+        assert_eq!(raw_capture_ledger::pending()?.len(), 1);
         Ok(())
     }
 }
