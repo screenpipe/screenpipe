@@ -73,6 +73,9 @@ impl CaptureSession {
         config: &RecordingConfig,
         close_orphaned_meetings_on_start: bool,
     ) -> Result<Self, String> {
+        if Self::wants_raw_only() {
+            return Self::start_without_database(_app, config).await;
+        }
         Self::start_inner(_app, Some(server), config, close_orphaned_meetings_on_start).await
     }
 
@@ -82,6 +85,10 @@ impl CaptureSession {
     ) -> Result<Self, String> {
         let _native_startup = crate::update_restart::RESTART_SAFETY.native_startup().await;
         Self::start_inner(app, None, config, false).await
+    }
+
+    pub(crate) fn wants_raw_only() -> bool {
+        crate::enterprise_policy::raw_only_capture_enabled()
     }
 
     pub(crate) fn runs_without_database(&self) -> bool {

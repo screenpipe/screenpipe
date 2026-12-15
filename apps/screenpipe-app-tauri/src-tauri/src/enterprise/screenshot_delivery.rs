@@ -876,6 +876,7 @@ async fn run_with_recovery<R: LicenseKeyRecovery>(
         if *shutdown.borrow() {
             break;
         }
+        let paused = crate::search_only::is_active() || local.legacy_sync_disabled().await;
         let previous_error = load(&cfg, "")
             .ok()
             .and_then(|state| state.error.map(|e| e.occurred_at));
@@ -883,8 +884,8 @@ async fn run_with_recovery<R: LicenseKeyRecovery>(
             biased;
             _=stopped(&mut shutdown)=>break,
             changed=updates.changed()=>{ if changed.is_err() { break; } cfg=updates.borrow().clone(); continue; },
-            result=turn_with_recovery(&mut cfg,local.as_ref(),&http,Some(&publish),&recovery), if !crate::search_only::is_active()=>Some(result),
-            _=tokio::time::sleep(LOG_REQUEST_INTERVAL), if crate::search_only::is_active()=>None,
+            result=turn_with_recovery(&mut cfg,local.as_ref(),&http,Some(&publish),&recovery), if !paused=>Some(result),
+            _=tokio::time::sleep(LOG_REQUEST_INTERVAL), if paused=>None,
         };
         if let Some(Err(cause)) = &result {
             match load(&cfg, "") {

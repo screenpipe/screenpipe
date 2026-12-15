@@ -655,9 +655,10 @@ async fn run_ticketed_upload(
         .map_err(|e| EnterpriseSyncError::Ingest(format!("serialize complete: {e}")))?;
 
     let pipeline = TicketedPipeline::new(pipeline_cfg);
-    pipeline
+    let receipt = pipeline
         .upload(body, &manifest.content_type, &ticket_json, &complete_json)
         .await?;
+    crate::enterprise_policy::observe_policy_outdated_headers(&receipt.completion_headers);
     Ok(())
 }
 
