@@ -1137,6 +1137,32 @@ fn redact_ancestors_json_in_place(ancestors_json: &mut String, scope: PiiRemoval
     }
 }
 
+/// The built-in `All` scope keeps UI-event metadata raw (and `text_content`
+/// of non-text events, e.g. the window title of a `window_focus`), but
+/// customer patterns (a project name in a window title) must still apply.
+fn redact_ui_event_metadata_custom(
+    event: &mut InsertUiEvent,
+    patterns: &screenpipe_core::pii_removal::CustomPiiPatterns,
+) {
+    if patterns.is_empty() {
+        return;
+    }
+    for text in [
+        &mut event.text_content,
+        &mut event.app_name,
+        &mut event.window_title,
+        &mut event.browser_url,
+        &mut event.element_name,
+        &mut event.element_description,
+        &mut event.element_automation_id,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        patterns.redact_in_place(text);
+    }
+}
+
 fn redact_ui_event_for_local_db(event: &mut InsertUiEvent, scope: PiiRemovalScope) {
     match scope {
         PiiRemovalScope::Disabled => {}
@@ -1155,6 +1181,10 @@ fn redact_ui_event_for_local_db(event: &mut InsertUiEvent, scope: PiiRemovalScop
             if let Some(ref mut ancestors) = event.element_ancestors {
                 redact_ancestors_json_in_place(ancestors, scope);
             }
+            redact_ui_event_metadata_custom(
+                event,
+                &screenpipe_core::pii_removal::custom_patterns(),
+            );
         }
         PiiRemovalScope::SecretsOnly => {
             for text in [
@@ -2071,6 +2101,39 @@ mod event_batch_tests {
             element_ancestors: None,
             frame_id: None,
         }
+    }
+
+    #[test]
+    fn custom_patterns_redact_ui_event_metadata_that_all_scope_keeps_raw() {
+        let patterns = screenpipe_core::pii_removal::CustomPiiPatterns::from_specs(&[
+            r"PROJECT=(?i)\bproject\s+falcon\b",
+            r"HOST=\b[a-z0-9-]+\.corp\.internal\b",
+        ])
+        .unwrap();
+        let mut event = evt();
+        // A window_focus event carries the title in text_content too.
+        event.event_type = UiEventType::WindowFocus;
+        event.text_content = Some("Project Falcon status - Google Chrome".into());
+        event.app_name = Some("Google Chrome".into());
+        event.window_title = Some("Project Falcon status - Google Chrome".into());
+        event.browser_url = Some("https://build-07.corp.internal/runs".into());
+        event.element_name = Some("Open Project Falcon".into());
+        redact_ui_event_metadata_custom(&mut event, &patterns);
+        assert_eq!(event.app_name.as_deref(), Some("Google Chrome"));
+        for text in [&event.window_title, &event.text_content] {
+            assert_eq!(text.as_deref(), Some("[PROJECT] status - Google Chrome"));
+        }
+        assert_eq!(event.browser_url.as_deref(), Some("https://[HOST]/runs"));
+        assert_eq!(event.element_name.as_deref(), Some("Open [PROJECT]"));
+
+        // Nothing installed: metadata stays exactly as captured.
+        let mut untouched = evt();
+        untouched.window_title = Some("Project Falcon".into());
+        redact_ui_event_metadata_custom(
+            &mut untouched,
+            &screenpipe_core::pii_removal::CustomPiiPatterns::default(),
+        );
+        assert_eq!(untouched.window_title.as_deref(), Some("Project Falcon"));
     }
 
     fn click_at(x: i32, y: i32) -> InsertUiEvent {

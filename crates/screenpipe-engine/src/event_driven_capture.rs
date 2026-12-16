@@ -4349,6 +4349,27 @@ async fn do_capture(
         if let Some(snapshot) = &mut tree_snapshot {
             snapshot.redact_secrets();
         }
+    } else if params.pii_removal_scope == PiiRemovalScope::All {
+        // The built-in `All` scope stores window metadata and the AX tree raw,
+        // but customer patterns (project names in titles, internal hosts in
+        // URLs) must still apply to them. No-op when none are installed.
+        let custom = screenpipe_core::pii_removal::custom_patterns();
+        if !custom.is_empty() {
+            for text in [
+                &mut app_name_owned,
+                &mut window_name_owned,
+                &mut browser_url_owned,
+                &mut document_path_owned,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                custom.redact_in_place(text);
+            }
+            if let Some(snapshot) = &mut tree_snapshot {
+                snapshot.redact_custom_patterns(&custom);
+            }
+        }
     }
 
     let ctx = OptionalDbCaptureContext {

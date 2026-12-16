@@ -606,6 +606,49 @@ impl TreeSnapshot {
         }
     }
 
+    /// Apply only customer patterns (`--pii-custom-pattern`) to the same
+    /// fields [`Self::redact_secrets`] covers. The built-in `All` scope stores
+    /// the tree raw, but customer patterns must reach every stored copy of
+    /// the text (tree JSON, `/elements`). No-op when `patterns` is empty.
+    pub fn redact_custom_patterns(
+        &mut self,
+        patterns: &screenpipe_core::pii_removal::CustomPiiPatterns,
+    ) {
+        if patterns.is_empty() {
+            return;
+        }
+        for text in [
+            &mut self.text_content,
+            &mut self.app_name,
+            &mut self.window_name,
+        ] {
+            patterns.redact_in_place(text);
+        }
+        for text in [&mut self.browser_url, &mut self.document_path]
+            .into_iter()
+            .flatten()
+        {
+            patterns.redact_in_place(text);
+        }
+        for node in self.nodes.iter_mut().chain(&mut self.semantic_nodes) {
+            patterns.redact_in_place(&mut node.text);
+            for text in [
+                &mut node.value,
+                &mut node.help_text,
+                &mut node.url,
+                &mut node.placeholder,
+                &mut node.role_description,
+                &mut node.automation_id,
+                &mut node.class_name,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                patterns.redact_in_place(text);
+            }
+        }
+    }
+
     /// Compute a content hash for dedup.
     pub fn compute_hash(text: &str) -> u64 {
         let mut hasher = DefaultHasher::new();
@@ -1171,6 +1214,60 @@ mod tests {
             max_depth_reached: 1,
             window_bounds: None,
         }
+    }
+
+    #[test]
+    fn custom_patterns_redact_every_stored_tree_field() {
+        let patterns = screenpipe_core::pii_removal::CustomPiiPatterns::from_specs(&[
+            r"EMPLOYEE_ID=EMP-\d{6}",
+            r"PROJECT=(?i)\bproject\s+falcon\b",
+        ])
+        .unwrap();
+        let mut snapshot = snapshot_with_url(Some("https://x.test/EMP-123456"));
+        snapshot.window_name = "Project Falcon EMP-654321 status".into();
+        snapshot.text_content = "badge EMP-123456 jane@example.com".into();
+        let node = AccessibilityTreeNode {
+            role: "AXStaticText".into(),
+            text: "badge EMP-123456 assigned".into(),
+            value: Some("EMP-654321".into()),
+            help_text: Some("Project Falcon roster".into()),
+            ..Default::default()
+        };
+        snapshot.nodes = vec![node.clone()];
+        snapshot.semantic_nodes = vec![node];
+        snapshot.redact_custom_patterns(&patterns);
+
+        assert_eq!(snapshot.window_name, "[PROJECT] [EMPLOYEE_ID] status");
+        // Only customer patterns run here; built-in PII is left to the scope.
+        assert_eq!(
+            snapshot.text_content,
+            "badge [EMPLOYEE_ID] jane@example.com"
+        );
+        assert_eq!(
+            snapshot.browser_url.as_deref(),
+            Some("https://x.test/[EMPLOYEE_ID]")
+        );
+        for node in snapshot.nodes.iter().chain(&snapshot.semantic_nodes) {
+            assert_eq!(node.text, "badge [EMPLOYEE_ID] assigned");
+            assert_eq!(node.value.as_deref(), Some("[EMPLOYEE_ID]"));
+            assert_eq!(node.help_text.as_deref(), Some("[PROJECT] roster"));
+        }
+        let json = serde_json::to_string(&snapshot.nodes).unwrap();
+        assert!(
+            !json.contains("EMP-123456") && !json.contains("Falcon"),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn no_custom_patterns_leave_tree_untouched() {
+        let mut snapshot = snapshot_with_url(None);
+        snapshot.nodes = vec![AccessibilityTreeNode {
+            text: "EMP-123456".into(),
+            ..Default::default()
+        }];
+        snapshot.redact_custom_patterns(&Default::default());
+        assert_eq!(snapshot.nodes[0].text, "EMP-123456");
     }
 
     struct FakeWalker(Option<String>);

@@ -616,6 +616,22 @@ pub struct RecordArgs {
     #[arg(long, default_value_t = false)]
     pub pii_redaction_pseudonyms: bool,
 
+    /// Extra regex to redact at capture time, as NAME=REGEX. Every match
+    /// becomes `[NAME]` (uppercased) in OCR text, accessibility text, UI
+    /// events and audio transcripts, in both --pii-removal-scope modes.
+    /// Repeat the flag for several patterns. Rust regex syntax (no
+    /// look-around / back-references). Ignored when --use-pii-removal=false.
+    /// Text from separate on-screen elements can be stored joined without a
+    /// space, so avoid `\b` at the edges of a term.
+    /// Example: --pii-custom-pattern 'EMPLOYEE_ID=EMP-\d{6}'
+    #[arg(long = "pii-custom-pattern", value_name = "NAME=REGEX")]
+    pub pii_custom_patterns: Vec<String>,
+
+    /// File of extra redaction patterns: one NAME=REGEX per line, `#`
+    /// starts a comment line. Combined with --pii-custom-pattern.
+    #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath)]
+    pub pii_custom_patterns_file: Option<PathBuf>,
+
     /// Filter music-dominant audio before transcription (reduces Spotify/YouTube music noise)
     #[arg(long, default_value_t = false)]
     pub filter_music: bool,
@@ -1167,6 +1183,31 @@ fn parse_schedule_rule(s: &str) -> Result<screenpipe_config::ScheduleRule, Strin
 }
 
 impl RecordArgs {
+    /// Compile `--pii-custom-pattern` and `--pii-custom-patterns-file` into
+    /// one validated set. Any invalid pattern is an error so a typo stops
+    /// startup instead of silently leaving that data unredacted.
+    pub fn custom_pii_patterns(
+        &self,
+    ) -> anyhow::Result<screenpipe_core::pii_removal::CustomPiiPatterns> {
+        use screenpipe_core::pii_removal::{
+            parse_custom_pattern_spec, parse_custom_patterns_file, CustomPiiPatterns,
+        };
+        let mut specs = Vec::new();
+        if let Some(path) = &self.pii_custom_patterns_file {
+            let contents = std::fs::read_to_string(path).map_err(|e| {
+                anyhow::anyhow!("reading --pii-custom-patterns-file {}: {e}", path.display())
+            })?;
+            specs.extend(
+                parse_custom_patterns_file(&contents)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?,
+            );
+        }
+        for spec in &self.pii_custom_patterns {
+            specs.push(parse_custom_pattern_spec(spec)?);
+        }
+        Ok(CustomPiiPatterns::compile(specs.as_slice())?)
+    }
+
     fn combined_ignored_urls(&self) -> Vec<UrlRule> {
         self.ignored_urls
             .iter()
@@ -3856,6 +3897,59 @@ mod tests {
             assert!(!config.async_pii_redaction);
             assert!(!config.async_image_pii_redaction);
         }
+    }
+
+    #[test]
+    fn custom_pii_patterns_combine_file_and_repeated_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("patterns.txt");
+        std::fs::write(
+            &file,
+            "# internal data\nhost=[a-z0-9-]+\\.corp\\.internal\n\n",
+        )
+        .unwrap();
+        let file_arg = file.to_str().unwrap();
+        let args = record_args([
+            "screenpipe",
+            "record",
+            "--pii-custom-pattern",
+            r"EMPLOYEE_ID=EMP-\d{6}",
+            "--pii-custom-pattern",
+            r"TICKET=tk=[0-9]+,v[0-9]",
+            "--pii-custom-patterns-file",
+            file_arg,
+        ]);
+        let patterns = args.custom_pii_patterns().unwrap();
+        assert_eq!(
+            patterns.names().collect::<Vec<_>>(),
+            ["HOST", "EMPLOYEE_ID", "TICKET"]
+        );
+        assert_eq!(
+            patterns.redact("EMP-123456 on db-1.corp.internal tk=42,v2"),
+            "[EMPLOYEE_ID] on [HOST] [TICKET]"
+        );
+    }
+
+    #[test]
+    fn custom_pii_patterns_default_to_none() {
+        let args = record_args(["screenpipe", "record"]);
+        assert!(args.custom_pii_patterns().unwrap().is_empty());
+    }
+
+    #[test]
+    fn invalid_custom_pii_pattern_is_a_startup_error() {
+        for bad in ["MISSING_EQUALS", "EMP=(", "EMP=.*", "9EMP=x"] {
+            let args = record_args(["screenpipe", "record", "--pii-custom-pattern", bad]);
+            assert!(args.custom_pii_patterns().is_err(), "{bad}");
+        }
+        let args = record_args([
+            "screenpipe",
+            "record",
+            "--pii-custom-patterns-file",
+            "/definitely/not/a/real/patterns.txt",
+        ]);
+        let err = args.custom_pii_patterns().unwrap_err().to_string();
+        assert!(err.contains("--pii-custom-patterns-file"), "{err}");
     }
 
     #[test]

@@ -8,6 +8,13 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
+mod custom;
+pub use custom::{
+    custom_patterns, parse_custom_pattern_spec, parse_custom_patterns_file,
+    redact_custom_patterns_in_place, set_custom_patterns, CustomPatternError, CustomPiiPatterns,
+    MAX_CUSTOM_PATTERNS, MAX_CUSTOM_PATTERN_LEN, MAX_CUSTOM_PATTERN_NAME_LEN,
+};
+
 /// Scope of the recorder's synchronous text redaction.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, clap::ValueEnum)]
 pub enum PiiRemovalScope {
@@ -40,9 +47,23 @@ impl PiiRemovalScope {
     }
 
     fn redact_text(self, text: &str) -> Cow<'_, str> {
-        if text.is_empty() {
+        self.redact_text_with(text, &custom::installed())
+    }
+
+    /// Customer patterns run first so their own `[NAME]` tag wins over a
+    /// built-in label for the same text (e.g. an employee e-mail format).
+    fn redact_text_with<'a>(self, text: &'a str, custom: &CustomPiiPatterns) -> Cow<'a, str> {
+        if text.is_empty() || self == Self::Disabled {
             return Cow::Borrowed(text);
         }
+        match custom.redact(text) {
+            Cow::Borrowed(text) => self.redact_builtin(text),
+            // Rare path (customer data was present): one extra copy is fine.
+            Cow::Owned(redacted) => Cow::Owned(self.redact_builtin(&redacted).into_owned()),
+        }
+    }
+
+    fn redact_builtin(self, text: &str) -> Cow<'_, str> {
         match self {
             Self::Disabled => Cow::Borrowed(text),
             Self::All => redact_all_pii(text),
@@ -256,6 +277,11 @@ lazy_static! {
 
 }
 
+/// Whether `name` is a tag the built-in patterns write (`EMAIL`, `PASSWORD`, ...).
+pub(crate) fn is_builtin_label(name: &str) -> bool {
+    name == "PASSWORD" || PII_PATTERNS.iter().any(|(_, label)| *label == name)
+}
+
 pub fn remove_pii(text: &str) -> String {
     PiiRemovalScope::All.redact(text)
 }
@@ -325,10 +351,10 @@ pub fn redact_private_key_fragments<'a>(fragments: impl Iterator<Item = &'a mut 
     });
 }
 
-fn redact_fragments<'a>(
+fn redact_fragments<'a, L: AsRef<str>>(
     fragments: impl Iterator<Item = &'a mut String>,
     separator: char,
-    detect: impl FnOnce(&str) -> Vec<(Range<usize>, &'static str)>,
+    detect: impl FnOnce(&str) -> Vec<(Range<usize>, L)>,
 ) {
     let mut joined = String::new();
     let fragments: Vec<_> = fragments
@@ -350,7 +376,7 @@ fn redact_fragments<'a>(
             let start = range.start.max(offset) - offset;
             let end = range.end.min(end) - offset;
             if range.start >= offset {
-                fragment.replace_range(start..end, &format!("[{label}]"));
+                fragment.replace_range(start..end, &format!("[{}]", label.as_ref()));
             } else {
                 fragment.replace_range(start..end, "");
             }
@@ -427,6 +453,15 @@ pub fn remove_pii_from_text_json(
 }
 
 pub fn redact_ocr_entries(entries: &mut [HashMap<String, String>], scope: PiiRemovalScope) {
+    if scope != PiiRemovalScope::Disabled {
+        // OCR emits one box per word, so a multi-word customer pattern
+        // ("Project Falcon") only matches across the joined boxes.
+        let custom = custom::installed();
+        if !custom.is_empty() {
+            let texts = entries.iter_mut().filter_map(|entry| entry.get_mut("text"));
+            redact_fragments(texts, ' ', |joined| custom.spans(joined));
+        }
+    }
     let texts = entries.iter_mut().filter_map(|entry| entry.get_mut("text"));
     if scope == PiiRemovalScope::SecretsOnly {
         // OCR engines emit one box per word. Match the words together so the

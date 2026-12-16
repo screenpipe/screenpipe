@@ -575,12 +575,41 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
     // macOS "Local Network" permission prompt unless the user wants it.
     screenpipe_connect::mdns::set_enabled(record_args.enable_mdns);
 
+    // Validate customer redaction patterns before logging/telemetry start;
+    // an invalid pattern aborts startup with the reason on stderr.
+    let custom_pii_patterns = record_args.custom_pii_patterns()?;
+
     // Store the guard in a variable that lives for the entire main function
     let _log_guard = Some(setup_logging(
         &local_data_dir,
         record_args.debug,
         !config.analytics_enabled,
     )?);
+
+    // Customer regex patterns for capture-time redaction, installed before
+    // any capture task starts. Compiled above, before logging, so an invalid
+    // pattern (which may name a client) is never sent to telemetry.
+    if !custom_pii_patterns.is_empty() {
+        if config.pii_removal_scope == screenpipe_core::pii_removal::PiiRemovalScope::Disabled {
+            warn!(
+                "{} custom PII pattern(s) ignored: --use-pii-removal=false",
+                custom_pii_patterns.len()
+            );
+        } else {
+            // Only the count at info: info/warn become Sentry breadcrumbs, and
+            // a pattern name can itself be customer data (`ACME=...`).
+            info!(
+                "{} custom PII pattern(s) active ({:?} scope)",
+                custom_pii_patterns.len(),
+                config.pii_removal_scope
+            );
+            debug!(
+                "custom PII pattern names: {}",
+                custom_pii_patterns.names().collect::<Vec<_>>().join(", ")
+            );
+        }
+    }
+    screenpipe_core::pii_removal::set_custom_patterns(custom_pii_patterns);
 
     if let Err(e) = screenpipe_engine::power::set_keep_awake_async(config.keep_computer_awake).await
     {
