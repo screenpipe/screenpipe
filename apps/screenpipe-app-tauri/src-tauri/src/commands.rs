@@ -166,9 +166,11 @@ mod tests {
 
     #[test]
     fn shortcut_overlay_respects_app_visibility_policy() {
-        assert!(suppress_shortcut_overlay_for_policy(true, false));
-        assert!(!suppress_shortcut_overlay_for_policy(false, false));
-        assert!(!suppress_shortcut_overlay_for_policy(true, true));
+        assert!(suppress_shortcut_overlay_for_policy(true, false, false));
+        assert!(!suppress_shortcut_overlay_for_policy(false, false, false));
+        assert!(suppress_shortcut_overlay_for_policy(false, true, false));
+        assert!(!suppress_shortcut_overlay_for_policy(true, true, true));
+        assert!(!suppress_shortcut_overlay_for_policy(true, false, true));
     }
 
     #[test]
@@ -3796,13 +3798,18 @@ pub async fn show_shortcut_reminder(
     show_shortcut_reminder_impl(app_handle, true, true).await
 }
 
-fn suppress_shortcut_overlay_for_policy(app_ui_hidden: bool, simplified_ui: bool) -> bool {
-    app_ui_hidden && !simplified_ui
+fn suppress_shortcut_overlay_for_policy(
+    app_ui_hidden: bool,
+    dormant: bool,
+    simplified_ui: bool,
+) -> bool {
+    (app_ui_hidden || dormant) && !simplified_ui
 }
 
 pub(crate) fn shortcut_overlay_suppressed_by_policy() -> bool {
     suppress_shortcut_overlay_for_policy(
         crate::enterprise_policy::is_app_ui_hidden(),
+        crate::headless::is_dormant(),
         crate::enterprise_policy::is_simplified_ui(),
     )
 }
@@ -3926,7 +3933,7 @@ pub(crate) async fn show_shortcut_reminder_impl(
                 }
             }
             let native_payload = serde_json::Value::Object(map).to_string();
-            // A managed policy can arrive while the native overlay waits for the engine.
+            // Policy or another Quit can hide the UI while we wait for the engine.
             if shortcut_overlay_suppressed_by_policy() {
                 return Ok(());
             }
