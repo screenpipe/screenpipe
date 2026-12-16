@@ -26,6 +26,7 @@ on:
       - "crates/screenpipe-vault/**"
       - ".github/workflows/sdk.yml"
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "packages/sdk/**"
       - "Cargo.toml"
@@ -58,6 +59,7 @@ env:
 
 jobs:
   cargo-test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: cargo test ${{ matrix.settings.target }}
     strategy:
       fail-fast: false
@@ -90,6 +92,7 @@ jobs:
         run: cargo test --locked -p screenpipe-recorder --test sqlite_coordinator --target ${{ matrix.settings.target }}
 
   build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: build ${{ matrix.settings.target }}
     strategy:
       fail-fast: false
@@ -142,6 +145,7 @@ jobs:
           retention-days: 7
 
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: integration ${{ matrix.host }}
     needs: build
     strategy:
@@ -201,6 +205,7 @@ jobs:
   # screenpipe/screenpipe-sdk-swift publish repo. node is needed because the
   # transport tests spawn the bundled Node bridge as a subprocess.
   swift:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: swift build + test
     runs-on: macos-latest
     timeout-minutes: 20
