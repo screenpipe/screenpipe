@@ -99,10 +99,7 @@ mod tests {
         assert_eq!(merged.meeting_end.as_deref(), Some("2026-12-02T11:00:00Z"));
         assert_eq!(merged.title.as_deref(), Some("Standup"));
         assert_eq!(merged.attendees.as_deref(), Some("Alice, Bob, Carol"));
-        assert_eq!(
-            merged.note.as_deref(),
-            Some("Part 1 notes\n\nPart 2 notes")
-        );
+        assert_eq!(merged.note.as_deref(), Some("Part 1 notes\n\nPart 2 notes"));
 
         let remaining: Vec<(i64,)> = sqlx::query_as("SELECT id FROM meetings ORDER BY id ASC")
             .fetch_all(&db.pool)
@@ -133,7 +130,10 @@ mod tests {
         assert_eq!(merged.title.as_deref(), Some("Solo Survivor"));
         assert_eq!(merged.note.as_deref(), Some("Important notes"));
 
-        let fetched = db.get_meeting_by_id(id).await.expect("row must still exist");
+        let fetched = db
+            .get_meeting_by_id(id)
+            .await
+            .expect("row must still exist");
         assert_eq!(fetched.id, id);
     }
 
