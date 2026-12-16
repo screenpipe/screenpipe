@@ -964,7 +964,9 @@ pub(crate) fn dispatch_notification_action(json: String) {
         if url == crate::recording::RECORDING_CONTROLS_URL {
             let app_for_show = app.clone();
             let _ = app.run_on_main_thread(move || {
-                let target = ShowRewindWindow::Home { page: Some("home".into()) };
+                let target = ShowRewindWindow::Home {
+                    page: Some("home&recordingControls=1".into()),
+                };
                 if let Err(error) = target.show(&app_for_show) {
                     warn!("failed to open recording controls: {error}");
                 }

@@ -160,7 +160,7 @@ export async function routeNotificationDeeplink(
   const sleepMs = deps.sleepMs ?? sleep;
 
   if (url === RECORDING_CONTROLS_URL) {
-    const shown = await showWindowActivated({ Home: { page: "home" } });
+    const shown = await showWindowActivated({ Home: { page: "home&recordingControls=1" } });
     if (shown?.status === "error") throw new Error("Could not open recording controls");
     return;
   }

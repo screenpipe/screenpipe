@@ -92,7 +92,7 @@ describe("recording pause reminders", () => {
       emitEvent,
     });
 
-    expect(showWindowActivated).toHaveBeenCalledWith({ Home: { page: "home" } });
+    expect(showWindowActivated).toHaveBeenCalledWith({ Home: { page: "home&recordingControls=1" } });
     expect(emitEvent).not.toHaveBeenCalled();
   });
 });

@@ -1,0 +1,226 @@
+// screenpipe — AI that knows everything you've seen, said, or heard
+// https://screenpipe.com
+
+use super::{
+    claim_pause_reminder, recording_access_allowed, RecordingState, SettingsStore,
+    RECORDING_CONTROLS_URL,
+};
+use crate::localization::{ui_format, ui_text};
+use crate::notifications::{client, gate, store::NotificationPriority};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tauri::{AppHandle, Manager};
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+use tauri_plugin_notification::NotificationExt;
+
+const KIND: &str = "recording_pause_reminder";
+const HOUR: Duration = Duration::from_secs(3600);
+const DAY_SECONDS: i64 = 86400;
+
+#[derive(Debug, PartialEq)]
+enum Surface {
+    Home,
+    Tray,
+    Shortcut,
+}
+
+fn surface(
+    hidden: bool,
+    simplified: bool,
+    dormant: bool,
+    tray: bool,
+    shortcut: bool,
+) -> Option<Surface> {
+    // Simplified deployments deliberately set both hidden and dormant.
+    if simplified {
+        if tray {
+            Some(Surface::Tray)
+        } else if shortcut {
+            Some(Surface::Shortcut)
+        } else {
+            None
+        }
+    } else if hidden || dormant {
+        None
+    } else {
+        Some(Surface::Home)
+    }
+}
+
+fn enabled(settings: &SettingsStore) -> bool {
+    let capture = &settings.recording;
+    let audio = !capture.disable_audio && capture.audio_capture_mode != "disabled";
+    (!capture.disable_vision || audio)
+        && (!capture.schedule_enabled
+            || screenpipe_engine::schedule_monitor::current_record_mode(&capture.schedule_rules)
+                .is_some())
+        && settings
+            .extra
+            .get("notificationPrefs")
+            .and_then(|prefs| prefs.get("recordingPauseReminders"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+}
+
+fn available(last: Option<i64>, now: i64) -> bool {
+    last.is_none_or(|last| now.saturating_sub(last) >= DAY_SECONDS)
+}
+
+fn destination(app: &AppHandle, settings: &SettingsStore) -> Option<Surface> {
+    let simplified = crate::enterprise_policy::is_simplified_ui();
+    let tray = simplified
+        && !crate::tray::tray_suppressed_by_policy()
+        && !crate::enterprise_policy::is_tray_item_hidden("tray_recording_controls")
+        && app.tray_by_id("screenpipe_main").is_some();
+    let shortcut = simplified
+        && !tray
+        && !settings
+            .disabled_shortcuts
+            .iter()
+            .any(|key| matches!(key.as_str(), "start_recording" | "startRecordingShortcut"))
+        && crate::shortcuts::parse_shortcut(&settings.start_recording_shortcut)
+            .is_ok_and(|key| app.global_shortcut().is_registered(key));
+    surface(
+        crate::enterprise_policy::is_app_ui_hidden(),
+        simplified,
+        crate::headless::is_dormant(),
+        tray,
+        shortcut,
+    )
+}
+
+fn message(surface: &Surface, shortcut: &str) -> String {
+    match surface {
+        Surface::Home => {
+            ui_text("Ready to record again? Choose Resume all recording in the recording menu.")
+        }
+        Surface::Tray => {
+            #[cfg(target_os = "macos")]
+            return ui_text("Open screenpipe in the menu bar and select the paused recording control to resume.");
+            #[cfg(not(target_os = "macos"))]
+            ui_text("Right-click screenpipe in the system tray and select the paused recording control to resume.")
+        }
+        Surface::Shortcut => ui_format(
+            "Press {shortcut} to resume recording.",
+            &[("shortcut", shortcut.to_owned())],
+        ),
+    }
+}
+
+pub(super) fn schedule(app: AppHandle, id: uuid::Uuid) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(HOUR).await;
+        let state = app.state::<RecordingState>();
+        if !claim_pause_reminder(&state.pause_reminder, id)
+            || crate::search_only::is_active()
+            || crate::search_only::capture_paused()
+            || crate::process_exit::QUIT_REQUESTED.load(Ordering::SeqCst)
+            || screenpipe_engine::sleep_monitor::screen_is_locked()
+            || crate::storage_migration::is_running(&app)
+            || gate::suppressed_now(&app, Some(KIND), None)
+        {
+            return;
+        }
+        let Ok(Some(settings)) = SettingsStore::get(&app) else {
+            return;
+        };
+        if !enabled(&settings) || !recording_access_allowed(&app, &settings) {
+            return;
+        }
+        let Some(target) = destination(&app, &settings) else {
+            return;
+        };
+        let Ok(dir) = app.path().app_local_data_dir() else {
+            return;
+        };
+        let path = dir.join("last-recording-pause-reminder");
+        let last = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|value| value.parse().ok());
+        let now = chrono::Utc::now().timestamp();
+        if !available(last, now) || state.capture_intended() {
+            return;
+        }
+        let title = ui_text("Recording is still paused");
+        let body = message(&target, &settings.start_recording_shortcut);
+        let result = match target {
+            Surface::Home => {
+                client::send_typed_with_actions_and_priority_confirmed(
+                    title,
+                    body,
+                    KIND,
+                    None,
+                    vec![serde_json::json!({
+                        "id": "open-recording-controls",
+                        "type": "deeplink",
+                        "label": ui_text("Recording controls"),
+                        "url": RECORDING_CONTROLS_URL,
+                        "primary": true,
+                    })],
+                    NotificationPriority::High,
+                )
+                .await
+            }
+            // A simplified install has no Home or notification webview.
+            Surface::Tray | Surface::Shortcut => app
+                .notification()
+                .builder()
+                .title(title)
+                .body(body)
+                .show()
+                .map_err(|error| error.to_string()),
+        };
+        if let Err(error) = result {
+            tracing::warn!("Could not deliver recording pause reminder: {error}");
+        } else if let Err(error) =
+            screenpipe_core::memories::external_sync::write_atomic_full(&path, &now.to_string())
+        {
+            tracing::warn!("Could not save recording reminder cooldown: {error}");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simplified_can_be_dormant_and_only_offers_reachable_controls() {
+        assert_eq!(surface(true, true, true, true, true), Some(Surface::Tray));
+        assert_eq!(
+            surface(true, true, true, false, true),
+            Some(Surface::Shortcut)
+        );
+        assert_eq!(surface(true, true, true, false, false), None);
+        assert_eq!(surface(true, false, true, true, true), None);
+        assert_eq!(surface(true, false, false, true, true), None);
+        assert_eq!(surface(false, false, true, true, true), None);
+        assert_eq!(
+            surface(false, false, false, false, false),
+            Some(Surface::Home)
+        );
+    }
+
+    #[test]
+    fn respects_existing_settings_and_disabled_capture() {
+        let mut settings = SettingsStore::default();
+        assert!(enabled(&settings));
+        settings.extra.insert(
+            "notificationPrefs".into(),
+            serde_json::json!({"recordingPauseReminders":false}),
+        );
+        assert!(!enabled(&settings));
+        settings.extra.clear();
+        settings.recording.disable_vision = true;
+        settings.recording.disable_audio = true;
+        assert!(!enabled(&settings));
+    }
+
+    #[test]
+    fn daily_limit_covers_multiple_pauses_and_clock_rollback() {
+        assert!(available(None, 0));
+        assert!(!available(Some(100), 99));
+        assert!(!available(Some(100), 86499));
+        assert!(available(Some(100), 86500));
+    }
+}

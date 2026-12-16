@@ -647,7 +647,7 @@ async fn stop_capture_inner(
         session.stop_checked_with_reason(reason).await?;
         info!("Capture session stopped");
         if let Some(id) = reminder {
-            schedule_pause_reminder(app, id);
+            pause_reminder::schedule(app, id);
         }
     } else {
         debug!("No capture session running");
@@ -657,49 +657,7 @@ async fn stop_capture_inner(
 
 pub(crate) const RECORDING_CONTROLS_URL: &str = "screenpipe://recording-controls";
 
-fn schedule_pause_reminder(app: tauri::AppHandle, id: uuid::Uuid) {
-    use crate::localization::ui_text;
-    use crate::notifications::{client, store::NotificationPriority};
-    use tauri::Manager;
-
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
-
-        let state = app.state::<RecordingState>();
-        if crate::headless::is_dormant()
-            || crate::enterprise_policy::is_app_ui_hidden()
-            || crate::search_only::is_active()
-            || crate::search_only::capture_paused()
-            || crate::process_exit::QUIT_REQUESTED.load(Ordering::SeqCst)
-        {
-            return;
-        }
-        let Ok(Some(settings)) = SettingsStore::get(&app) else {
-            return;
-        };
-        if !recording_access_allowed(&app, &settings)
-            || (settings.recording.disable_vision && settings.recording.disable_audio)
-            || !claim_pause_reminder(&state.pause_reminder, id)
-        {
-            return;
-        }
-
-        client::send_typed_with_actions_and_priority(
-            ui_text("Recording is still paused"),
-            ui_text("You paused screenpipe an hour ago. To resume, open the recording menu and choose Resume all recording."),
-            "recording_pause_reminder",
-            None,
-            vec![serde_json::json!({
-                "id": "open-recording-controls",
-                "type": "deeplink",
-                "label": ui_text("Open screenpipe"),
-                "url": RECORDING_CONTROLS_URL,
-                "primary": true,
-            })],
-            NotificationPriority::High,
-        );
-    });
-}
+mod pause_reminder;
 
 fn update_pause_reminder(
     pending: &mut Option<uuid::Uuid>,
