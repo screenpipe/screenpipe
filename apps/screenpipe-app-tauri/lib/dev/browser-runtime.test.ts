@@ -17,6 +17,18 @@ describe("browser development runtime", () => {
     expect(onEvent).not.toHaveBeenCalled();
   });
 
+  it("keeps capture paused when a reminder opens Home until an explicit start", () => {
+    const onEvent = vi.fn();
+    const invoke = createBrowserIpcMock({ mode: "mock", apiPort: 3030, onEvent });
+    invoke("stop_capture", {});
+    expect(invoke("list_starred_sessions", { query: { limit: 100 } })).toEqual([]);
+    invoke("show_window_activated", { window: { Home: { page: "home&recordingControls=1" } } });
+    expect(onEvent).toHaveBeenLastCalledWith("navigate", { url: "/home?section=home&recordingControls=1" });
+    expect(invoke("is_capture_paused", {})).toBe(true);
+    invoke("start_capture", {});
+    expect(invoke("is_capture_paused", {})).toBe(false);
+  });
+
   it("supplies startup authentication only for the fictional mock environment", () => {
     const mock = createBrowserIpcMock({ mode: "mock", apiPort: 3030 });
     const live = createBrowserIpcMock({ mode: "live", apiPort: 3030 });

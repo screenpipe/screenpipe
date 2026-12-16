@@ -89,15 +89,15 @@ fn destination(app: &AppHandle, settings: &SettingsStore) -> Option<Surface> {
     )
 }
 
-fn message(surface: &Surface, shortcut: &str) -> String {
+fn message(surface: &Surface, shortcut: &str, macos: bool) -> String {
     match surface {
         Surface::Home => {
             ui_text("Ready to record again? Choose Resume all recording in the recording menu.")
         }
+        Surface::Tray if macos => {
+            ui_text("Open screenpipe in the menu bar and select the paused recording control to resume.")
+        }
         Surface::Tray => {
-            #[cfg(target_os = "macos")]
-            return ui_text("Open screenpipe in the menu bar and select the paused recording control to resume.");
-            #[cfg(not(target_os = "macos"))]
             ui_text("Right-click screenpipe in the system tray and select the paused recording control to resume.")
         }
         Surface::Shortcut => ui_format(
@@ -107,11 +107,15 @@ fn message(surface: &Surface, shortcut: &str) -> String {
     }
 }
 
+async fn wait_and_claim(pending: &std::sync::Mutex<Option<uuid::Uuid>>, id: uuid::Uuid) -> bool {
+    tokio::time::sleep(HOUR).await;
+    claim_pause_reminder(pending, id)
+}
+
 pub(super) fn schedule(app: AppHandle, id: uuid::Uuid) {
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(HOUR).await;
         let state = app.state::<RecordingState>();
-        if !claim_pause_reminder(&state.pause_reminder, id)
+        if !wait_and_claim(&state.pause_reminder, id).await
             || crate::search_only::is_active()
             || crate::search_only::capture_paused()
             || crate::process_exit::QUIT_REQUESTED.load(Ordering::SeqCst)
@@ -142,7 +146,11 @@ pub(super) fn schedule(app: AppHandle, id: uuid::Uuid) {
             return;
         }
         let title = ui_text("Recording is still paused");
-        let body = message(&target, &settings.start_recording_shortcut);
+        let body = message(
+            &target,
+            &settings.start_recording_shortcut,
+            cfg!(target_os = "macos"),
+        );
         let result = match target {
             Surface::Home => {
                 client::send_typed_with_actions_and_priority_confirmed(
@@ -184,6 +192,37 @@ pub(super) fn schedule(app: AppHandle, id: uuid::Uuid) {
 mod tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn one_hour_delay_rechecks_the_original_pause() {
+        let id = uuid::Uuid::new_v4();
+        let pending = std::sync::Mutex::new(Some(id));
+        let start = tokio::time::Instant::now();
+        assert!(wait_and_claim(&pending, id).await);
+        assert_eq!(start.elapsed(), Duration::from_secs(3600));
+        assert!(!wait_and_claim(&pending, id).await);
+        let next = uuid::Uuid::new_v4();
+        *pending.lock().unwrap() = Some(next);
+        let (delivered, _) = tokio::join!(wait_and_claim(&pending, next), async {
+            tokio::time::sleep(Duration::from_secs(3599)).await;
+            *pending.lock().unwrap() = None;
+        });
+        assert!(!delivered);
+    }
+
+    #[test]
+    fn simplified_guidance_matches_the_available_control() {
+        for (tray, macos, expected) in [
+            (true, false, "system tray"),
+            (true, true, "menu bar"),
+            (false, false, "Ctrl+Shift+R"),
+        ] {
+            let target = surface(true, true, true, tray, true).unwrap();
+            let text = message(&target, "Ctrl+Shift+R", macos);
+            assert!(text.contains(expected));
+            println!("Simplified {target:?} | {text}");
+        }
+    }
+
     #[test]
     fn simplified_can_be_dormant_and_only_offers_reachable_controls() {
         assert_eq!(surface(true, true, true, true, true), Some(Surface::Tray));
@@ -214,6 +253,26 @@ mod tests {
         settings.recording.disable_vision = true;
         settings.recording.disable_audio = true;
         assert!(!enabled(&settings));
+    }
+
+    #[test]
+    fn master_off_snooze_and_overnight_quiet_hours_silence_this_kind() {
+        let mut guard = gate::NotificationGuard::default();
+        let silent = |guard: &gate::NotificationGuard, minute| {
+            gate::suppressed(guard, Some(KIND), None, 100, minute)
+        };
+        assert!(silent(&guard, 720));
+        guard.master_on = true;
+        guard.snooze_until_ms = Some(101);
+        assert!(silent(&guard, 720));
+        guard.snooze_until_ms = Some(100);
+        guard.quiet = Some(gate::QuietHours {
+            start_min: 1320,
+            end_min: 480,
+        });
+        assert!(silent(&guard, 1320));
+        assert!(silent(&guard, 479));
+        assert!(!silent(&guard, 480));
     }
 
     #[test]

@@ -387,6 +387,7 @@ function CategoryRow({
         <div className="flex shrink-0 items-center gap-3">
           <Switch
             data-testid={`notification-pref-${category.id}`}
+            aria-label={category.label}
             checked={checked}
             disabled={disabled}
             onCheckedChange={(v) => onToggle(v)}

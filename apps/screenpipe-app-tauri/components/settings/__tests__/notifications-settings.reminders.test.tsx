@@ -63,7 +63,7 @@ it("defaults to remembering and can explicitly select always HD", () => {
 it("lets people mute pause reminders independently and keeps the choice on reopen", () => {
   mocks.settings = { notificationPrefs: { displayChanges: false } };
   const view = render(<NotificationsSettings />);
-  const toggle = () => screen.getByTestId("notification-pref-recordingPauseReminders");
+  const toggle = () => screen.getByLabelText("Recording pause reminders");
   expect(toggle()).toBeChecked();
   fireEvent.click(toggle());
   mocks.settings = mocks.updateSettings.mock.calls[0][0];
