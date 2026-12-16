@@ -8,13 +8,13 @@ use aws_lc_rs::{
     aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM},
     rand,
 };
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::{Client, StatusCode, Url};
 use rsa::{pkcs8::DecodePublicKey, rand_core::OsRng, traits::PublicKeyParts, Oaep, RsaPublicKey};
 use screenpipe_core::{raw_capture_ledger as ledger, raw_capture_metrics as metrics};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::io::{Read, Seek, Write};
 use std::{collections::BTreeMap, path::Path};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -58,7 +58,7 @@ impl Scope {
     pub(crate) fn configure(&self, root: &Path) -> Result<()> {
         let destination = Sha256::digest(self.endpoint("raw-uploads").as_str().as_bytes());
         ledger::configure(
-            root.join(format!("{destination:x}")),
+            root.join("gcp-v2").join(format!("{destination:x}")),
             self.workspace.clone(),
             self.device.clone(),
         )
@@ -71,29 +71,26 @@ impl Scope {
         license_key: impl Fn() -> Option<String>,
     ) {
         let retry_delay = std::time::Duration::from_secs(2);
-        let (key, license) = loop {
+        loop {
             if let Some(license) = license_key() {
                 match attestation
                     .verified_key(http, &license, &self.workspace)
                     .await
                 {
-                    Ok(key) => break (key, license),
+                    Ok(key) => match self.send_ready(http, &license, &key).await {
+                        Ok(()) => {
+                            ledger::wait_for_append().await;
+                            continue;
+                        }
+                        Err(error) => tracing::warn!(%error, "raw upload retained for retry"),
+                    },
                     Err(error) => {
                         metrics::add(&metrics::ATTESTATION_FAILURES, 1);
-                        tracing::warn!(%error, "raw upload startup verification failed");
+                        tracing::warn!(%error, "raw upload verification failed");
                     }
                 }
             }
             tokio::time::sleep(retry_delay).await;
-        };
-        loop {
-            match self.send_ready(http, &license, key).await {
-                Ok(()) => ledger::wait_for_append().await,
-                Err(error) => {
-                    tracing::warn!(%error, "raw upload retained for retry");
-                    tokio::time::sleep(retry_delay).await;
-                }
-            }
         }
     }
 
@@ -116,21 +113,14 @@ impl Scope {
                 "format": "screenpipe.raw-capture-batch", "version": 1, "batch_id": batch_id,
             }))?;
             plaintext.push(b'\n');
-            for item in &pending {
+            let pieces = std::iter::once(Ok(plaintext)).chain(pending.iter().map(|item| {
                 ensure!(
                     item.matches_scope(&self.workspace, &self.device, source),
                     "raw upload package scope mismatch"
                 );
-                plaintext.extend(ledger::read(item)?);
-            }
-            let body = encrypt(
-                key,
-                &self.workspace,
-                &self.device,
-                source,
-                batch_id,
-                plaintext,
-            )?;
+                ledger::read(item)
+            }));
+            let body = encrypt(key, &self.workspace, &self.device, source, batch_id, pieces)?;
             Ok((batch_id, body))
         })();
         let (batch_id, body) =
@@ -139,9 +129,9 @@ impl Scope {
             &metrics::UPLOAD_PREPARE_MS,
             prepare_started.elapsed().as_millis() as u64,
         );
-        let wire_bytes = body.len() as u64;
+        let wire_bytes = body.metadata()?.len();
         let transfer_started = std::time::Instant::now();
-        self.upload_snapshot(http, license, batch_id, body.into())
+        self.upload_snapshot(http, license, batch_id, body)
             .await
             .inspect_err(|_| metrics::add(&metrics::UPLOAD_TRANSFER_FAILURES, 1))?;
         metrics::add(
@@ -172,6 +162,7 @@ impl Scope {
             .header("X-License-Key", license)
             .header("X-Stable-Device-Id", &self.device)
             .header("X-Workspace-Id", &self.workspace)
+            .header("X-Raw-Generation", "2")
             .header("X-Batch-Id", batch.to_string())
     }
 
@@ -180,11 +171,11 @@ impl Scope {
         http: &Client,
         license: &str,
         batch: Uuid,
-        body: bytes::Bytes,
+        body: std::fs::File,
     ) -> Result<()> {
         let url = self.endpoint("raw-uploads");
         let control = |data: Value| self.request(http, url.clone(), license, batch).json(&data);
-        let upload: Multipart = control(json!({"action": "start", "size": body.len()}))
+        let upload: Multipart = control(json!({"action": "start", "size": body.metadata()?.len()}))
             .send()
             .await?
             .error_for_status()?
@@ -207,16 +198,18 @@ impl Scope {
         license: &str,
         batch: Uuid,
         upload: &Multipart,
-        body: bytes::Bytes,
+        mut body: std::fs::File,
     ) -> Result<()> {
         ensure!(upload.part_size > 0, "invalid raw upload part size");
         let url = self.endpoint("raw-uploads");
         let control = |data: Value| self.request(http, url.clone(), license, batch).json(&data);
         let mut parts = Vec::new();
-        let parts_count = body.len().div_ceil(upload.part_size);
-        for (index, offset) in (0..body.len()).step_by(upload.part_size).enumerate() {
+        let size = usize::try_from(body.metadata()?.len())?;
+        let parts_count = size.div_ceil(upload.part_size);
+        for (index, offset) in (0..size).step_by(upload.part_size).enumerate() {
             let part_number = index + 1;
-            let bytes = body.slice(offset..body.len().min(offset.saturating_add(upload.part_size)));
+            let mut bytes = vec![0; upload.part_size.min(size - offset)];
+            body.read_exact(&mut bytes)?;
             match upload.transport {
                 Transport::Direct => {
                     let ticket: PartTicket =
@@ -274,7 +267,7 @@ impl Scope {
                 }
             }
         }
-        let mut complete = json!({"action": "complete", "size": body.len(),
+        let mut complete = json!({"action": "complete", "size": body.metadata()?.len(),
             "upload_id": upload.upload_id, "destination_id": upload.destination_id});
         match upload.transport {
             Transport::Direct => complete["parts"] = serde_json::to_value(parts)?,
@@ -321,15 +314,26 @@ struct CompletedPart {
 // independently of the local crypto provider's reported ciphertext size.
 const KMS_WRAPPED_KEY_BYTES: usize = 384;
 
+// SPG2 | SHA256(KMS version name) | source UUID | RSA-3072 wrapped key.
+// Each full frame carries 1 MiB of plaintext and a 16-byte GCM tag.
+// The last frame sets a distinct nonce flag, so truncation cannot turn a
+// valid prefix into a shorter batch. Frame width is independent of upload parts.
+const FRAME: usize = 1 << 20;
+fn frame_nonce(index: u64, last: bool) -> Nonce {
+    let mut nonce = [0; 12];
+    nonce[0] = u8::from(last);
+    nonce[4..].copy_from_slice(&index.to_be_bytes());
+    Nonce::assume_unique_for_key(nonce)
+}
+
 fn encrypt(
     key: &VerifiedUploadKey,
     workspace: &str,
     device: &str,
     source: Uuid,
     batch: Uuid,
-    plaintext: Vec<u8>,
-) -> Result<Vec<u8>> {
-    let mut ciphertext = Zeroizing::new(plaintext);
+    pieces: impl Iterator<Item = Result<Vec<u8>>>,
+) -> Result<std::fs::File> {
     // Keep DER parsing and RSA key wrapping independent of the native AWS-LC
     // build. Decryption still runs only in KMS via the approved enclave.
     let public = RsaPublicKey::from_public_key_der(&key.public_key_der)?;
@@ -344,32 +348,46 @@ fn encrypt(
         .as_slice()
         .try_into()
         .context("raw upload RSA-OAEP wrapped key must be 384 bytes")?;
-    let mut nonce = [0u8; 12];
-    rand::fill(&mut nonce)?;
-    // Match the enclave's canonical JSON (sorted keys, no whitespace).
-    let metadata = BTreeMap::from([
-        ("content_type", "application/jsonl".to_string()),
-        ("batch_id", batch.to_string()),
-        ("source_id", source.to_string()),
-        ("stable_device_id", device.to_string()),
-        ("workspace_id", workspace.to_string()),
-    ]);
+    let mut header = b"SPG2".to_vec();
+    header.extend(Sha256::digest(key.key_id.as_bytes()));
+    header.extend(source.as_bytes());
+    header.extend(wrapped);
+    let aad = [
+        header.as_slice(),
+        format!("\n{workspace}\n{device}\n{batch}").as_bytes(),
+    ]
+    .concat();
     let cipher = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, content_key.as_ref())?);
-    cipher.seal_in_place_append_tag(
-        Nonce::assume_unique_for_key(nonce),
-        Aad::from(serde_json::to_vec(&metadata)?),
-        &mut *ciphertext,
-    )?;
-    Ok(serde_json::to_vec(&json!({
-        "version": 1,
-        "key_id": key.key_arn,
-        "key_wrap_algorithm": "RSAES_OAEP_SHA_256",
-        "content_algorithm": "AES_256_GCM",
-        "wrapped_data_key_b64": STANDARD.encode(wrapped),
-        "nonce_b64": STANDARD.encode(nonce),
-        "ciphertext_b64": STANDARD.encode(ciphertext.as_slice()),
-        "authenticated_metadata": metadata,
-    }))?)
+    let mut out = tempfile::tempfile()?;
+    out.write_all(&header)?;
+    let mut frame = Zeroizing::new(Vec::with_capacity(FRAME + 16));
+    let mut index = 0u64;
+    let mut seal = |buf: &mut Vec<u8>, last| -> Result<()> {
+        cipher.seal_in_place_append_tag(
+            frame_nonce(index, last),
+            Aad::from(aad.as_slice()),
+            buf,
+        )?;
+        out.write_all(buf)?;
+        buf.clear();
+        index += 1;
+        Ok(())
+    };
+    for piece in pieces {
+        let piece = Zeroizing::new(piece?);
+        let mut rest = piece.as_slice();
+        while !rest.is_empty() {
+            if frame.len() == FRAME {
+                seal(&mut frame, false)?;
+            }
+            let (part, tail) = rest.split_at(rest.len().min(FRAME - frame.len()));
+            frame.extend_from_slice(part);
+            rest = tail;
+        }
+    }
+    seal(&mut frame, true)?;
+    out.rewind()?;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -382,6 +400,64 @@ pub(crate) mod tests {
     };
 
     pub(crate) static LEDGER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    #[ignore = "requires the enclave checkout and Python cryptography"]
+    fn raw_upload_gcp_python_interop() -> Result<()> {
+        use rsa::pkcs8::EncodePrivateKey;
+        use std::process::{Command, Stdio};
+        let private = RsaPrivateKey::new(&mut OsRng, 3072)?;
+        let key = VerifiedUploadKey {
+            key_id: "synthetic/1".into(),
+            public_key_der: private
+                .to_public_key()
+                .to_public_key_der()?
+                .as_bytes()
+                .into(),
+        };
+        let source = Uuid::new_v4();
+        let batch = Uuid::new_v4();
+        let data = vec![42; FRAME * 2 + 1];
+        let wire = encrypt(
+            &key,
+            "workspace",
+            "device",
+            source,
+            batch,
+            [Ok(data)].into_iter(),
+        )?;
+        // Only synthetic test material is passed to Python.
+        let mut child = Command::new("python3")
+            .current_dir(std::env::var("RAW_GCP_ENCLAVE_DIR")?)
+            .args([
+                "-c",
+                r#"
+import hashlib, sys
+from cryptography.hazmat.primitives import serialization, hashes
+from cryptography.hazmat.primitives.asymmetric import padding
+from gcp_processor import plaintext
+key = serialization.load_der_private_key(bytes.fromhex(sys.argv[1]), password=None)
+def unwrap(data, name):
+    assert name == "synthetic/1"
+    return key.decrypt(data, padding.OAEP(padding.MGF1(hashes.SHA256()),hashes.SHA256(),None))
+f=sys.stdin.buffer
+size=f.seek(0,2)
+f.seek(0)
+scope=dict(workspace_id='workspace',stable_device_id='device',batch_id=sys.argv[2],
+           object_sha256=hashlib.file_digest(f,'sha256').hexdigest())
+f.seek(0)
+source,stream=plaintext(f,size,scope,'synthetic/1',unwrap)
+assert source==sys.argv[3] and b''.join(stream)==bytes([42])*(2**21+1)
+"#,
+            ])
+            .arg(hex::encode(private.to_pkcs8_der()?.as_bytes()))
+            .arg(batch.to_string())
+            .arg(source.to_string())
+            .stdin(Stdio::from(wire))
+            .spawn()?;
+        ensure!(child.wait()?.success(), "Python interoperability failed");
+        Ok(())
+    }
 
     #[tokio::test]
     async fn raw_upload_retries_a_fresh_snapshot_and_flushes_only_on_204() {
@@ -414,7 +490,7 @@ pub(crate) mod tests {
                 &http,
                 "test-license",
                 &VerifiedUploadKey {
-                    key_arn: "test-key".into(),
+                    key_id: "projects/test/locations/us/keyRings/raw/cryptoKeys/upload/cryptoKeyVersions/1".into(),
                     public_key_der: short_der.as_bytes().into(),
                 },
             )
@@ -427,7 +503,8 @@ pub(crate) mod tests {
         let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
         let public_der = private.to_public_key().to_public_key_der().unwrap();
         let key = VerifiedUploadKey {
-            key_arn: "test-key".into(),
+            key_id: "projects/test/locations/us/keyRings/raw/cryptoKeys/upload/cryptoKeyVersions/1"
+                .into(),
             public_key_der: public_der.as_bytes().into(),
         };
 
@@ -526,26 +603,8 @@ pub(crate) mod tests {
                     .unwrap()
             );
             assert!(!String::from_utf8_lossy(&joined).contains("confidential-recognition"));
-            let body: Value = serde_json::from_slice(&joined).unwrap();
-            let decode = |field: &str| STANDARD.decode(body[field].as_str().unwrap()).unwrap();
-            let wrapped = decode("wrapped_data_key_b64");
-            assert_eq!(wrapped.len(), KMS_WRAPPED_KEY_BYTES);
-            let content_key = private
-                .decrypt_blinded(&mut OsRng, Oaep::new::<Sha256>(), &wrapped)
-                .unwrap();
-            let cipher = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &content_key).unwrap());
-            let nonce = Nonce::try_assume_unique_for_key(&decode("nonce_b64")).unwrap();
-            let aad = format!(
-                r#"{{"batch_id":"{}","content_type":"application/jsonl","source_id":"{}","stable_device_id":"{}","workspace_id":"{}"}}"#,
-                id, source, scope.device, scope.workspace
-            );
-            let mut ciphertext = decode("ciphertext_b64");
-            let plaintext = std::str::from_utf8(
-                cipher
-                    .open_in_place(nonce, Aad::from(aad.as_bytes()), &mut ciphertext)
-                    .unwrap(),
-            )
-            .unwrap();
+            assert_eq!(request.headers["x-raw-generation"], "2");
+            let plaintext = decrypt_batch_object(&private, &scope, source, id, &joined);
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(plaintext.lines().next().unwrap())
                     .unwrap()["batch_id"],
@@ -566,27 +625,34 @@ pub(crate) mod tests {
         batch_id: Uuid,
         stored_bytes: &[u8],
     ) -> String {
-        let body: Value = serde_json::from_slice(stored_bytes).unwrap();
-        let decode = |field: &str| STANDARD.decode(body[field].as_str().unwrap()).unwrap();
-        let wrapped = decode("wrapped_data_key_b64");
-        assert_eq!(wrapped.len(), KMS_WRAPPED_KEY_BYTES);
+        let (header, stream) = stored_bytes.split_at(52 + KMS_WRAPPED_KEY_BYTES);
+        assert_eq!(&header[..4], b"SPG2");
+        assert_eq!(&header[36..52], source.as_bytes());
         let content_key = private
-            .decrypt_blinded(&mut OsRng, Oaep::new::<Sha256>(), &wrapped)
+            .decrypt_blinded(&mut OsRng, Oaep::new::<Sha256>(), &header[52..])
             .unwrap();
         let cipher = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &content_key).unwrap());
-        let nonce = Nonce::try_assume_unique_for_key(&decode("nonce_b64")).unwrap();
-        let aad = format!(
-            r#"{{"batch_id":"{}","content_type":"application/jsonl","source_id":"{}","stable_device_id":"{}","workspace_id":"{}"}}"#,
-            batch_id, source, scope.device, scope.workspace
-        );
-        let mut ciphertext = decode("ciphertext_b64");
-        String::from_utf8(
-            cipher
-                .open_in_place(nonce, Aad::from(aad.as_bytes()), &mut ciphertext)
-                .unwrap()
-                .to_vec(),
-        )
-        .unwrap()
+        let aad = [
+            header,
+            format!("\n{}\n{}\n{}", scope.workspace, scope.device, batch_id).as_bytes(),
+        ]
+        .concat();
+        let mut plaintext = Vec::new();
+        let chunks = stream.chunks(FRAME + 16);
+        let count = chunks.len();
+        for (i, chunk) in chunks.enumerate() {
+            let mut bytes = chunk.to_vec();
+            plaintext.extend_from_slice(
+                cipher
+                    .open_in_place(
+                        frame_nonce(i as u64, i + 1 == count),
+                        Aad::from(aad.as_slice()),
+                        &mut bytes,
+                    )
+                    .unwrap(),
+            );
+        }
+        String::from_utf8(plaintext).unwrap()
     }
 
     fn assert_sql_rows_match_ui_event_entries(
@@ -902,7 +968,8 @@ pub(crate) mod tests {
         let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
         let public_der = private.to_public_key().to_public_key_der().unwrap();
         let key = VerifiedUploadKey {
-            key_arn: "arn:aws:kms:us-west-2:000000000000:key/shadow-test".into(),
+            key_id: "projects/test/locations/us/keyRings/raw/cryptoKeys/upload/cryptoKeyVersions/1"
+                .into(),
             public_key_der: public_der.as_bytes().into(),
         };
 
@@ -1273,7 +1340,8 @@ $form.Add_Shown({{
         let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
         let public_der = private.to_public_key().to_public_key_der().unwrap();
         let key = VerifiedUploadKey {
-            key_arn: "arn:aws:kms:us-west-2:000000000000:key/shadow-win".into(),
+            key_id: "projects/test/locations/us/keyRings/raw/cryptoKeys/upload/cryptoKeyVersions/1"
+                .into(),
             public_key_der: public_der.as_bytes().into(),
         };
         let stored_object: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1362,7 +1430,8 @@ $form.Add_Shown({{
         let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
         let public_der = private.to_public_key().to_public_key_der().unwrap();
         let key = VerifiedUploadKey {
-            key_arn: "arn:aws:kms:us-west-2:000000000000:key/starred-raw-test".into(),
+            key_id: "projects/test/locations/us/keyRings/raw/cryptoKeys/upload/cryptoKeyVersions/1"
+                .into(),
             public_key_der: public_der.as_bytes().into(),
         };
 
@@ -1622,7 +1691,9 @@ $form.Add_Shown({{
             let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
             let public_der = private.to_public_key().to_public_key_der().unwrap();
             let key = VerifiedUploadKey {
-                key_arn: "arn:aws:kms:us-west-2:000000000000:key/unified-transcript".into(),
+                key_id:
+                    "projects/test/locations/us/keyRings/raw/cryptoKeys/upload/cryptoKeyVersions/1"
+                        .into(),
                 public_key_der: public_der.as_bytes().into(),
             };
             let stored_object: std::sync::Arc<std::sync::Mutex<Vec<u8>>> =
