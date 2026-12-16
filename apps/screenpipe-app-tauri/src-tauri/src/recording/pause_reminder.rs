@@ -32,16 +32,17 @@ fn surface(
     shortcut: bool,
 ) -> Option<Surface> {
     // Simplified deployments deliberately set both hidden and dormant.
-    if simplified {
+    if hidden && !simplified {
+        return None;
+    }
+    if simplified || dormant {
         if tray {
             Some(Surface::Tray)
-        } else if shortcut {
+        } else if simplified && shortcut {
             Some(Surface::Shortcut)
         } else {
             None
         }
-    } else if hidden || dormant {
-        None
     } else {
         Some(Surface::Home)
     }
@@ -68,7 +69,8 @@ fn available(last: Option<i64>, now: i64) -> bool {
 
 fn destination(app: &AppHandle, settings: &SettingsStore) -> Option<Surface> {
     let simplified = crate::enterprise_policy::is_simplified_ui();
-    let tray = simplified
+    let dormant = crate::headless::is_dormant();
+    let tray = (simplified || dormant)
         && !crate::tray::tray_suppressed_by_policy()
         && !crate::enterprise_policy::is_tray_item_hidden("tray_recording_controls")
         && app.tray_by_id("screenpipe_main").is_some();
@@ -83,7 +85,7 @@ fn destination(app: &AppHandle, settings: &SettingsStore) -> Option<Surface> {
     surface(
         crate::enterprise_policy::is_app_ui_hidden(),
         simplified,
-        crate::headless::is_dormant(),
+        dormant,
         tray,
         shortcut,
     )
@@ -95,10 +97,10 @@ fn message(surface: &Surface, shortcut: &str, macos: bool) -> String {
             ui_text("Ready to record again? Choose Resume all recording in the recording menu.")
         }
         Surface::Tray if macos => {
-            ui_text("Open screenpipe in the menu bar and select the paused recording control to resume.")
+            ui_text("Open screenpipe in the menu bar and click Paused to resume.")
         }
         Surface::Tray => {
-            ui_text("Right-click screenpipe in the system tray and select the paused recording control to resume.")
+            ui_text("Right-click screenpipe in the system tray and click Paused to resume.")
         }
         Surface::Shortcut => ui_format(
             "Press {shortcut} to resume recording.",
@@ -145,39 +147,7 @@ pub(super) fn schedule(app: AppHandle, id: uuid::Uuid) {
         if !available(last, now) || state.capture_intended() {
             return;
         }
-        let title = ui_text("Recording is still paused");
-        let body = message(
-            &target,
-            &settings.start_recording_shortcut,
-            cfg!(target_os = "macos"),
-        );
-        let result = match target {
-            Surface::Home => {
-                client::send_typed_with_actions_and_priority_confirmed(
-                    title,
-                    body,
-                    KIND,
-                    None,
-                    vec![serde_json::json!({
-                        "id": "open-recording-controls",
-                        "type": "deeplink",
-                        "label": ui_text("Recording controls"),
-                        "url": RECORDING_CONTROLS_URL,
-                        "primary": true,
-                    })],
-                    NotificationPriority::High,
-                )
-                .await
-            }
-            // A simplified install has no Home or notification webview.
-            Surface::Tray | Surface::Shortcut => app
-                .notification()
-                .builder()
-                .title(title)
-                .body(body)
-                .show()
-                .map_err(|error| error.to_string()),
-        };
+        let result = deliver(&app, target, &settings.start_recording_shortcut).await;
         if let Err(error) = result {
             tracing::warn!("Could not deliver recording pause reminder: {error}");
         } else if let Err(error) =
@@ -186,6 +156,38 @@ pub(super) fn schedule(app: AppHandle, id: uuid::Uuid) {
             tracing::warn!("Could not save recording reminder cooldown: {error}");
         }
     });
+}
+
+async fn deliver(app: &AppHandle, target: Surface, shortcut: &str) -> Result<(), String> {
+    let title = ui_text("Recording is still paused");
+    let body = message(&target, shortcut, cfg!(target_os = "macos"));
+    match target {
+        Surface::Home => {
+            client::send_typed_with_actions_and_priority_confirmed(
+                title,
+                body,
+                KIND,
+                None,
+                vec![serde_json::json!({
+                    "id": "open-recording-controls",
+                    "type": "deeplink",
+                    "label": ui_text("Recording controls"),
+                    "url": RECORDING_CONTROLS_URL,
+                    "primary": true,
+                })],
+                NotificationPriority::High,
+            )
+            .await
+        }
+        // Tray-only and simplified modes have no Home or notification webview.
+        Surface::Tray | Surface::Shortcut => app
+            .notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show()
+            .map_err(|error| error.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -233,7 +235,11 @@ mod tests {
         assert_eq!(surface(true, true, true, false, false), None);
         assert_eq!(surface(true, false, true, true, true), None);
         assert_eq!(surface(true, false, false, true, true), None);
-        assert_eq!(surface(false, false, true, true, true), None);
+        assert_eq!(
+            surface(false, false, true, true, false),
+            Some(Surface::Tray)
+        );
+        assert_eq!(surface(false, false, true, false, true), None);
         assert_eq!(
             surface(false, false, false, false, false),
             Some(Surface::Home)
