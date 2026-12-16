@@ -9,10 +9,10 @@ confidence, and criticality.
 - Tracked crates: screenpipe-engine, screenpipe-db, screenpipe-sqlite-coordinator, screenpipe-audio, screenpipe-screen, screenpipe-a11y, screenpipe-fs
 - Mapped suites: 37
 - Mapped Rust files: 420
-- Active test blocks: 4123
+- Active test blocks: 4124
 - Ignored/manual test blocks: 206
-- Declared test blocks: 4329
-- Weighted coverage points: 3394.2
+- Declared test blocks: 4330
+- Weighted coverage points: 3394.9
 
 Confidence weights: strong=1.0, partial=0.7, conditional=0.4, smoke=0.3.
 Criticality weights: high=1.0, medium=0.7, low=0.4.
@@ -23,7 +23,7 @@ are explicitly enabled in a runtime lane.
 
 | Platform | Suites | Active tests | Ignored tests | Weighted points | Layers | Flows | Critical score |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| windows | 33 | 3955 | 183 | 3319.1 | 21 | 11 | 100% |
+| windows | 33 | 3956 | 183 | 3319.8 | 21 | 11 | 100% |
 | macos | 32 | 3999 | 167 | 3313.9 | 22 | 11 | 100% |
 | linux | 29 | 3529 | 158 | 2933.9 | 20 | 11 | 100% |
 
@@ -36,7 +36,7 @@ are explicitly enabled in a runtime lane.
 | screenpipe-sqlite-coordinator | 1 | 0 | 3 | 27 | 0 | 27.0 | 2 |
 | screenpipe-audio | 8 | 29 | 55 | 729 | 56 | 637.3 | 5 |
 | screenpipe-screen | 6 | 9 | 28 | 368 | 15 | 318.5 | 4 |
-| screenpipe-a11y | 4 | 2 | 35 | 413 | 43 | 299.7 | 3 |
+| screenpipe-a11y | 4 | 2 | 35 | 414 | 43 | 300.4 | 3 |
 | screenpipe-fs | 1 | 0 | 1 | 3 | 0 | 3.0 | 3 |
 
 ## Line Coverage
@@ -62,7 +62,7 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 
 | Layer | windows | macos | linux |
 | --- | --- | --- | --- |
-| accessibility | 4 suites / 391 active / 35 ignored / 355.1 pts | 4 suites / 448 active / 19 ignored / 356.3 pts | 4 suites / 347 active / 7 ignored / 318.4 pts |
+| accessibility | 4 suites / 392 active / 35 ignored / 355.8 pts | 4 suites / 448 active / 19 ignored / 356.3 pts | 4 suites / 347 active / 7 ignored / 318.4 pts |
 | audio | 10 suites / 875 active / 60 ignored / 783.3 pts | 9 suites / 869 active / 60 ignored / 779.1 pts | 8 suites / 790 active / 59 ignored / 723.8 pts |
 | audio-device | 2 suites / 251 active / 10 ignored / 227.3 pts | 2 suites / 251 active / 10 ignored / 227.3 pts | 1 suites / 172 active / 9 ignored / 172.0 pts |
 | configuration | 2 suites / 155 active / 3 ignored / 140.7 pts | 2 suites / 155 active / 3 ignored / 140.7 pts | 2 suites / 155 active / 3 ignored / 140.7 pts |
@@ -75,14 +75,14 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | os-integration | 1 suites / 6 active / 0 ignored / 1.7 pts | 1 suites / 6 active / 0 ignored / 1.7 pts | - |
 | performance | 13 suites / 1813 active / 95 ignored / 1605.9 pts | 14 suites / 1942 active / 108 ignored / 1657.5 pts | 13 suites / 1813 active / 95 ignored / 1605.9 pts |
 | pipes | 1 suites / 565 active / 4 ignored / 395.5 pts | 1 suites / 565 active / 4 ignored / 395.5 pts | 1 suites / 565 active / 4 ignored / 395.5 pts |
-| privacy | 5 suites / 1089 active / 46 ignored / 887.7 pts | 5 suites / 1146 active / 30 ignored / 888.9 pts | 5 suites / 1045 active / 18 ignored / 851.0 pts |
+| privacy | 5 suites / 1090 active / 46 ignored / 888.4 pts | 5 suites / 1146 active / 30 ignored / 888.9 pts | 5 suites / 1045 active / 18 ignored / 851.0 pts |
 | real-app | - | 1 suites / 129 active / 13 ignored / 51.6 pts | - |
 | speaker | 2 suites / 430 active / 18 ignored / 430.0 pts | 2 suites / 430 active / 18 ignored / 430.0 pts | 2 suites / 430 active / 18 ignored / 430.0 pts |
 | storage | 4 suites / 724 active / 47 ignored / 604.6 pts | 4 suites / 724 active / 47 ignored / 604.6 pts | 4 suites / 724 active / 47 ignored / 604.6 pts |
 | sync | 1 suites / 565 active / 4 ignored / 395.5 pts | 1 suites / 565 active / 4 ignored / 395.5 pts | 1 suites / 565 active / 4 ignored / 395.5 pts |
 | timeline | 4 suites / 1340 active / 57 ignored / 1110.2 pts | 4 suites / 1340 active / 57 ignored / 1110.2 pts | 4 suites / 1340 active / 57 ignored / 1110.2 pts |
 | transcription | 7 suites / 930 active / 53 ignored / 726.4 pts | 6 suites / 924 active / 53 ignored / 722.2 pts | 6 suites / 924 active / 53 ignored / 722.2 pts |
-| ui-events | 4 suites / 849 active / 35 ignored / 643.6 pts | 3 suites / 777 active / 6 ignored / 593.2 pts | 3 suites / 777 active / 6 ignored / 593.2 pts |
+| ui-events | 4 suites / 850 active / 35 ignored / 644.3 pts | 3 suites / 777 active / 6 ignored / 593.2 pts | 3 suites / 777 active / 6 ignored / 593.2 pts |
 | vision-capture | 6 suites / 676 active / 40 ignored / 532.3 pts | 6 suites / 669 active / 40 ignored / 530.1 pts | 5 suites / 660 active / 39 ignored / 521.1 pts |
 
 ## Critical Flow Matrix
@@ -122,7 +122,7 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | a11y-core-tree-cross-platform | screenpipe-a11y | windows, macos, linux | accessibility, ui-events, privacy, performance | accessibility-ui-events, privacy-and-redaction, performance-liveness | high | strong | unit | 14 | 184 | 0 | Cross-platform accessibility config, tree normalization, cache, privacy title matching, events, budget, and activity feed units. |
 | a11y-linux-tree | screenpipe-a11y | linux | accessibility, privacy | accessibility-ui-events, privacy-and-redaction | medium | partial | unit | 4 | 28 | 1 | Linux-specific accessibility/incognito normalization tests. |
 | a11y-macos-tree | screenpipe-a11y | macos | accessibility, privacy, real-app, performance | accessibility-ui-events, privacy-and-redaction, performance-liveness | high | conditional | mixed | 11 | 129 | 13 | macOS AX unit coverage, a scored 100-case click-attribution policy eval, and real TextEdit/Finder/Obsidian probes. Click attribution and Obsidian live tests are ignored by default when they require a logged-in desktop, app install, or AX permission. |
-| a11y-windows-tree | screenpipe-a11y | windows | accessibility, privacy, ui-events | accessibility-ui-events, privacy-and-redaction | high | partial | unit | 8 | 72 | 29 | Windows UIA/accessibility parsing and privacy matching; some UIA tests are ignored where they require a live desktop. |
+| a11y-windows-tree | screenpipe-a11y | windows | accessibility, privacy, ui-events | accessibility-ui-events, privacy-and-redaction | high | partial | unit | 8 | 73 | 29 | Windows UIA/accessibility parsing and privacy matching; some UIA tests are ignored where they require a live desktop. |
 | audio-device-stream-health | screenpipe-audio | windows, macos, linux | audio-device, audio, performance | audio-device-health, audio-record-transcribe, performance-liveness | high | strong | mixed | 15 | 172 | 9 | Device monitor, device manager, stream buffering, source lag, audio metrics, Bluetooth gap/hallucination regressions, and cross-platform process-tap watchdog counters (process_tap.rs split into src/core/process_tap/ modules). |
 | audio-meetings-speakers-dedup | screenpipe-audio | windows, macos, linux | audio, meeting, speaker, transcription | audio-record-transcribe, meeting-live-notes, performance-liveness | high | strong | mixed | 28 | 287 | 14 | Meeting streaming config/controller logic, speaker embedding state, cross-device dedupe simulations, and overlap cleanup coverage. |
 | audio-min-speech-ratio-gate | screenpipe-audio | windows, macos, linux | audio, transcription | audio-record-transcribe | high | partial | integration | 1 | 1 | 0 | Synthetic VAD input verifies that a minimum speech ratio of one rejects even a fully spoken chunk and emits no segments. Does not exercise physical devices or live model inference. |
@@ -193,7 +193,7 @@ bun run coverage:core -- --llvm-cov-summary ../../docs/coverage/core-llvm-cov-su
 | a11y-macos-tree | screenpipe-a11y | src/tree/macos.rs | source | 54 | 1 | 55 |
 | a11y-core-tree-cross-platform | screenpipe-a11y | src/tree/mod.rs | source | 39 | 0 | 39 |
 | a11y-windows-tree | screenpipe-a11y | src/tree/windows_lines.rs | source | 2 | 0 | 2 |
-| a11y-windows-tree | screenpipe-a11y | src/tree/windows_uia_deadline.rs | source | 2 | 0 | 2 |
+| a11y-windows-tree | screenpipe-a11y | src/tree/windows_uia_deadline.rs | source | 3 | 0 | 3 |
 | a11y-windows-tree | screenpipe-a11y | src/tree/windows.rs | source | 14 | 5 | 19 |
 | a11y-core-tree-cross-platform | screenpipe-a11y | src/url_filter.rs | source | 19 | 0 | 19 |
 | a11y-macos-tree | screenpipe-a11y | tests/e2e_obsidian.rs | integration | 0 | 3 | 3 |
