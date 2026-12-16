@@ -21,6 +21,7 @@ on:
       - '.github/workflows/ci.yml'
       - '.github/scripts/**'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '**.rs'
       - 'crates/screenpipe-core/assets/**'
@@ -44,6 +45,7 @@ env:
 
 jobs:
   test-hidden-bun-launches:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -58,6 +60,7 @@ jobs:
             crates apps/screenpipe-app-tauri/src-tauri/src
 
   test-sqlite-recovery-windows:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # This package needs only bundled SQLite. Exercise NTFS links and WAL
     # recovery independently of the full engine's media dependency build.
     runs-on: windows-2022
@@ -73,6 +76,7 @@ jobs:
         run: cargo test --locked -p screenpipe-sqlite-recovery -- --nocapture
 
   test-ubuntu:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     # A hung test otherwise burns the 6-hour GitHub default and blocks the
     # merge queue; a cold cached run finishes well under this.
@@ -138,6 +142,7 @@ jobs:
         run: cargo test --workspace --exclude screenpipe-rfdetr-mlx
 
   test-windows:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # windows-2019 reached end-of-life on the GitHub-hosted runner fleet
     # (deprecation message in CI logs since mid-2025). Stay on a supported
     # image so we keep getting security patches and can pin a stable build
@@ -417,6 +422,7 @@ jobs:
       # pipes_test removed — pipe manager system deleted in #2212
 
   test-macos:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # Pin the supported Sequoia image. The hosted Sonoma image was retired,
     # and the Xcode 26.5 image previously failed to link the Rust tests.
     runs-on: macos-15

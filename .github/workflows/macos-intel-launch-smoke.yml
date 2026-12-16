@@ -72,6 +72,7 @@ on:
       - ".github/scripts/macos/**"
       - ".github/workflows/macos-intel-launch-smoke.yml"
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: *paths
 
 concurrency:
@@ -90,6 +91,7 @@ env:
 
 jobs:
   launch-smoke:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Launch screenpipe-app on Intel macOS
     # GitHub retired macos-13 (the old Intel image) in Dec 2025 — a job
     # pinned to it just hangs "queued" for 24h with no runner and gets

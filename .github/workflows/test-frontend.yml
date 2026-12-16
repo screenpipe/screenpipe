@@ -26,6 +26,7 @@ on:
       - 'apps/screenpipe-app-tauri/src-tauri/src/**/*.rs'
       - '.github/workflows/test-frontend.yml'
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'crates/screenpipe-core/assets/extensions/skill-learning*'
       - 'crates/screenpipe-core/assets/pi-context-compaction*'
@@ -59,6 +60,7 @@ env:
 
 jobs:
   test-frontend:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Vitest + bun:test + typecheck
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -103,6 +105,7 @@ jobs:
         run: bunx --bun @biomejs/biome check
 
   enterprise-workflows-entry:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Enterprise Workflows entry
     # Pinned to ubuntu-24.04: ubuntu-latest now resolves to Ubuntu 26, where
     # Playwright has no chromium build ("does not support chromium on
