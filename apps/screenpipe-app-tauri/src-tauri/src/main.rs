@@ -1046,6 +1046,7 @@ async fn main() {
         last_spawn_epoch: Arc::new(AtomicU64::new(0)),
         wants_recording: Arc::new(AtomicBool::new(false)),
         pause_reminder: Default::default(),
+        reminder_attempt: Default::default(),
         deferred_account_start: Default::default(),
         #[cfg(feature = "enterprise-support")]
         authorization_recovery: Default::default(),
@@ -1058,6 +1059,7 @@ async fn main() {
     let suggestions_state = suggestions::SuggestionsState::new();
     #[allow(clippy::single_match)]
     let app = tauri::Builder::default()
+        .register_uri_scheme_protocol("pause-reminder", recording::pause_reminder::panel::document)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_http::init())
@@ -2430,6 +2432,7 @@ async fn main() {
                 ) {
                     Ok(analytics_manager) => {
                         app.manage(analytics_manager);
+                        recording::pause_reminder::start_sampling(app.handle().clone());
                     }
                     Err(e) => {
                         error!("Failed to start analytics: {}", e);

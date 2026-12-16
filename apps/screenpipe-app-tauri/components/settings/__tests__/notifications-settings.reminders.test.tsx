@@ -74,3 +74,30 @@ it("lets people mute pause reminders independently and keeps the choice on reope
   render(<NotificationsSettings />);
   expect(toggle()).not.toBeChecked();
 });
+
+it("persists pause timing and explicit delivery without changing other preferences", () => {
+  mocks.settings = { notificationPrefs: { meetingReminders: false } };
+  const view = render(<NotificationsSettings />);
+  const timing = () => screen.getByLabelText("Pause reminder timing");
+  const delivery = () => screen.getByLabelText("Pause reminder delivery");
+  expect(timing()).toHaveValue("60");
+  expect(delivery()).toHaveValue("automatic");
+  for (const [field, values] of [
+    [timing, ["30", "60", "120", "240"]],
+    [delivery, ["tray", "system", "floating", "automatic"]],
+  ] as const) {
+    for (const value of values) {
+      fireEvent.change(field(), { target: { value } });
+      mocks.settings = mocks.updateSettings.mock.calls.at(-1)![0];
+      view.rerender(<NotificationsSettings />);
+      expect(field()).toHaveValue(value);
+      expect(mocks.settings.notificationPrefs).toMatchObject({ meetingReminders: false });
+    }
+  }
+  expect(mocks.settings.notificationPrefs).toMatchObject({ recordingPauseMinutes: 240 });
+  fireEvent.click(screen.getByLabelText("Recording pause reminders"));
+  mocks.settings = mocks.updateSettings.mock.calls.at(-1)![0];
+  view.rerender(<NotificationsSettings />);
+  expect(delivery()).toBeDisabled();
+  expect(timing()).toBeDisabled();
+});

@@ -369,6 +369,7 @@ pub struct RecordingState {
     // Tracks one indefinite pause. Capture-intent changes and reminder checks
     // use this same lock so an older timer cannot claim a later pause.
     pub(crate) pause_reminder: std::sync::Mutex<Option<uuid::Uuid>>,
+    pub(crate) reminder_attempt: std::sync::Mutex<Option<pause_reminder::Attempt>>,
     pub(crate) deferred_account_start: crate::startup_auth::DeferredAccountStart,
     #[cfg(feature = "enterprise-support")]
     pub(crate) authorization_recovery: authorized_start::Recovery,
@@ -421,6 +422,9 @@ impl RecordingState {
             on && !crate::search_only::capture_paused() && !crate::search_only::is_active(),
             Ordering::SeqCst,
         );
+        if !on && (!remind || was_recording) {
+            self.reminder_attempt.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
         update_pause_reminder(&mut pending, was_recording, remind)
     }
 
@@ -657,7 +661,7 @@ async fn stop_capture_inner(
 
 pub(crate) const RECORDING_CONTROLS_URL: &str = "screenpipe://recording-controls";
 
-mod pause_reminder;
+pub(crate) mod pause_reminder;
 
 fn update_pause_reminder(
     pending: &mut Option<uuid::Uuid>,
@@ -677,8 +681,7 @@ fn update_pause_reminder(
     }
 }
 
-fn claim_pause_reminder(pending: &std::sync::Mutex<Option<uuid::Uuid>>, id: uuid::Uuid) -> bool {
-    let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+fn claim_pause_reminder(pending: &mut Option<uuid::Uuid>, id: uuid::Uuid) -> bool {
     if *pending != Some(id) {
         return false;
     }
@@ -689,7 +692,6 @@ fn claim_pause_reminder(pending: &std::sync::Mutex<Option<uuid::Uuid>>, id: uuid
 #[cfg(test)]
 mod pause_reminder_tests {
     use super::{claim_pause_reminder, update_pause_reminder};
-    use std::sync::Mutex;
 
     #[test]
     fn only_a_new_manual_pause_arms_a_reminder() {
@@ -699,9 +701,8 @@ mod pause_reminder_tests {
 
         let id = update_pause_reminder(&mut pending, true, true).unwrap();
         assert!(update_pause_reminder(&mut pending, false, true).is_none());
-        let pending = Mutex::new(pending);
-        assert!(claim_pause_reminder(&pending, id));
-        assert!(!claim_pause_reminder(&pending, id));
+        assert!(claim_pause_reminder(&mut pending, id));
+        assert!(!claim_pause_reminder(&mut pending, id));
     }
 
     #[test]
@@ -711,9 +712,8 @@ mod pause_reminder_tests {
         update_pause_reminder(&mut pending, false, false);
         assert_eq!(pending, None);
         let current = update_pause_reminder(&mut pending, true, true).unwrap();
-        let pending = Mutex::new(pending);
-        assert!(!claim_pause_reminder(&pending, old));
-        assert!(claim_pause_reminder(&pending, current));
+        assert!(!claim_pause_reminder(&mut pending, old));
+        assert!(claim_pause_reminder(&mut pending, current));
     }
 }
 
@@ -1014,6 +1014,7 @@ async fn start_capture_inner(
         install_capture_session(&mut capture_guard, session);
         crate::health::set_boot_phase("ready", None);
         info!("Raw-only capture session started without database");
+        pause_reminder::resumed(&app, &state);
         return Ok(());
     }
 
@@ -1065,6 +1066,7 @@ async fn start_capture_inner(
     install_capture_session(&mut capture_guard, session);
 
     info!("Capture session started");
+    pause_reminder::resumed(&app, &state);
     Ok(())
 }
 

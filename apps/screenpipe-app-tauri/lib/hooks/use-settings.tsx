@@ -489,6 +489,8 @@ export type Settings = SettingsStore & {
 		 *  pattern). A hard master-off still silences them. */
 		allowDuringPause?: string[];
 		recordingPauseReminders?: boolean;
+		recordingPauseMinutes?: 30 | 60 | 120 | 240;
+		recordingPauseDelivery?: "automatic" | "floating" | "system" | "tray";
 		captureStalls: boolean;
 		appUpdates: boolean;
 		pipeNotifications: boolean;

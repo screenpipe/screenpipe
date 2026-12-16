@@ -397,6 +397,8 @@ fn build_notification_panel() {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=notification_panel");
+    println!("cargo:rustc-link-lib=framework=UserNotifications");
+    println!("cargo:rustc-link-lib=framework=Intents");
     // SwiftUI needs AppKit (already linked) and SwiftUI framework
     println!("cargo:rustc-link-arg=-Wl,-weak_framework,SwiftUI");
 }
@@ -418,6 +420,7 @@ void notif_set_action_callback(action_callback_t cb) { (void)cb; }
 int notif_show(const char* json) { (void)json; return -2; }
 int notif_hide(void) { return -2; }
 void notif_set_ui_locale(const char* json) { (void)json; }
+int notif_capability(void) { return 0; }
 int notif_is_available(void) { return 0; }
 void notif_free_string(char* ptr) { if (ptr) free(ptr); }
 int inbox_toggle(const char* json) { (void)json; return -2; }
