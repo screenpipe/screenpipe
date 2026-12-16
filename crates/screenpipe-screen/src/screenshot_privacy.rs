@@ -299,6 +299,7 @@ fn report_filtered_capture<T>(monitor_id: u32, result: anyhow::Result<T>) -> any
     result
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 pub(super) fn window_allowed(
     filters: &WindowFilters,
     detector: Option<&dyn screenpipe_a11y::incognito::IncognitoDetector>,
@@ -306,8 +307,19 @@ pub(super) fn window_allowed(
     title: &str,
     pid: i32,
 ) -> bool {
+    window_allowed_with_surface(filters, detector, app, title, pid, None)
+}
+
+fn window_allowed_with_surface(
+    filters: &WindowFilters,
+    detector: Option<&dyn screenpipe_a11y::incognito::IncognitoDetector>,
+    app: &str,
+    title: &str,
+    pid: i32,
+    id: Option<u32>,
+) -> bool {
     !app.is_empty()
-        && filters.is_valid(app, title)
+        && filters.is_valid_with_surface(app, title, id.map(|id| (pid, id)))
         && !filters.is_title_suggesting_blocked_url(title)
         && !detector.is_some_and(|d| d.is_incognito(app, pid, title))
 }

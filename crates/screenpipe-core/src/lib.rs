@@ -35,6 +35,8 @@ pub mod display_topology;
 // screenpipe-config can use it too (config can't depend on core — package
 // cycle via screenpipe-secrets). Re-exported here as the canonical path.
 pub use screenpipe_cpu_features as cpu_features;
+#[cfg(target_os = "macos")]
+pub mod chrome_profile;
 pub mod ffmpeg;
 pub mod health_diagnostics;
 pub mod memories;

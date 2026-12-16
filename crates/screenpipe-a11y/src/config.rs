@@ -352,8 +352,8 @@ impl UiCaptureConfig {
             return false;
         }
 
-        // Pass empty title: scoped patterns naturally do not match here.
-        !window_pattern::matches_any(&self.resolved_ignored(), &app_lower, "")
+        // Profile and title rules need the complete target.
+        !window_pattern::ignores_app(&self.resolved_ignored(), &app_lower)
     }
 
     /// Check if a window should be captured by title alone. Like
@@ -531,6 +531,18 @@ mod tests {
         assert!(config.should_capture_target("Chrome", Some("Docs")));
         assert!(config.should_capture_target("Terminal", Some("ScreenPipe logs")));
         assert!(!config.should_capture_target("Slack", Some("DM")));
+    }
+
+    #[test]
+    fn chrome_profile_filters_input_after_app_preflight() {
+        let mut config = UiCaptureConfig::new();
+        config.ignored_windows = vec!["Google Chrome::profile=Personal".to_string()];
+        assert!(config.should_capture_app("Google Chrome"));
+        assert!(!config.should_capture_target("Google Chrome", None));
+        assert!(
+            !config.should_capture_target("Google Chrome", Some("Mail - Google Chrome - Personal"))
+        );
+        assert!(config.should_capture_target("Google Chrome", Some("Mail - Google Chrome - Work")));
     }
 
     #[test]

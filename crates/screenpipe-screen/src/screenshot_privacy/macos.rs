@@ -14,6 +14,14 @@ use std::sync::{
 use std::time::Instant;
 use tokio::sync::{watch, Notify, Semaphore};
 
+fn surface_allowed(
+    filters: &WindowFilters,
+    detector: Option<&dyn screenpipe_a11y::incognito::IncognitoDetector>,
+    s: &Surface,
+) -> bool {
+    super::window_allowed_with_surface(filters, detector, &s.app, &s.title, s.pid, Some(s.id))
+}
+
 // A synchronous native call may never return. Keep its permit in the worker
 // after the outer timeout so it cannot accumulate replacement blocking workers.
 static CAPTURE_SLOT: Lazy<Arc<CaptureSlot>> = Lazy::new(|| Arc::new(CaptureSlot::new()));
@@ -105,13 +113,7 @@ fn observe_streaming_masks(
         .filter(|surface| {
             policy.excluded_ids.contains(&surface.id)
                 || (is_dock(surface) && dock_masks.is_none())
-                || !window_allowed(
-                    &policy.filters,
-                    detector.as_deref(),
-                    &surface.app,
-                    &surface.title,
-                    surface.pid,
-                )
+                || !surface_allowed(&policy.filters, detector.as_deref(), surface)
         })
         .collect();
     surfaces.extend(dock_masks.into_iter().flatten());
@@ -722,8 +724,7 @@ fn validate_scene_excluding(
                 .into());
             }
             if *allowed
-                != (!excluded_ids.contains(&after.id)
-                    && window_allowed(filters, detector, &after.app, &after.title, after.pid))
+                != (!excluded_ids.contains(&after.id) && surface_allowed(filters, detector, after))
             {
                 return Err(SceneChanged("window privacy policy changed during capture").into());
             }
@@ -943,7 +944,7 @@ fn dock_masks_inner(
             if !matches.is_empty()
                 && matches
                     .iter()
-                    .all(|w| window_allowed(filters, detector, &w.app, &w.title, w.pid))
+                    .all(|w| surface_allowed(filters, detector, w))
             {
                 continue;
             }
@@ -1335,7 +1336,7 @@ async fn prepare(
             native(s).is_some()
                 && !policy.excluded_ids.contains(&s.id)
                 && !(Some(s.pid) == dock_pid && s.layer == 20 && dock_before.is_none())
-                && window_allowed(filters, detector.as_deref(), &s.app, &s.title, s.pid)
+                && surface_allowed(filters, detector.as_deref(), s)
         })
         .collect();
     let mut pids: Vec<_> = before

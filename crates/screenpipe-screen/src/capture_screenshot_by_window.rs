@@ -325,6 +325,15 @@ impl WindowFilters {
     /// `AppName::WindowTitle` scope (parsed in `screenpipe-core::window_pattern`);
     /// legacy unscoped strings keep the historical "app OR title contains" behavior.
     pub fn is_valid(&self, app_name: &str, title: &str) -> bool {
+        self.is_valid_with_surface(app_name, title, None)
+    }
+
+    pub(crate) fn is_valid_with_surface(
+        &self,
+        app_name: &str,
+        title: &str,
+        surface: Option<(i32, u32)>,
+    ) -> bool {
         let app_name_lower = app_name.to_lowercase();
         let title_lower = title.to_lowercase();
 
@@ -334,7 +343,19 @@ impl WindowFilters {
         }
 
         // Check ignore list first — always reject ignored windows
-        if window_pattern::matches_any(&self.ignore_patterns, &app_name_lower, &title_lower) {
+        let ignored = match surface {
+            // CoreGraphics exposes page-controlled titles. Only use the label
+            // from the AX window with the same process and window ID.
+            #[cfg(target_os = "macos")]
+            Some((pid, id)) => window_pattern::matches_with_profile(
+                &self.ignore_patterns,
+                &app_name_lower,
+                &title_lower,
+                || screenpipe_core::chrome_profile::label(pid, id),
+            ),
+            _ => window_pattern::matches_any(&self.ignore_patterns, &app_name_lower, &title_lower),
+        };
+        if ignored {
             return false;
         }
 
@@ -406,6 +427,8 @@ impl WindowFilters {
 /// Intermediate structure for window data extracted from platform-specific Window types
 #[cfg_attr(target_os = "macos", derive(Clone))]
 struct WindowData {
+    #[cfg(target_os = "macos")]
+    window_id: u32,
     app_name: String,
     title: String,
     is_focused: bool,
@@ -799,6 +822,7 @@ fn extract_window_data_sck(window: SckWindow) -> Option<WindowData> {
 
     match window.capture_image() {
         Ok(buffer) => Some(WindowData {
+            window_id: window.id().unwrap_or_default(),
             app_name,
             title,
             is_focused,
@@ -864,6 +888,7 @@ fn extract_window_data_xcap(window: XcapWindow) -> Option<WindowData> {
 
     match window.capture_image() {
         Ok(buffer) => Some(WindowData {
+            window_id: window.id().unwrap_or_default(),
             app_name,
             title,
             is_focused,
@@ -1110,7 +1135,11 @@ fn excluded_sck_window_ids_from_cg_windows(
         .iter()
         .filter(|window| window.window_id != 0 && !window.owner_name.is_empty())
         .filter(|window| {
-            if !window_filters.is_valid(&window.owner_name, &window.window_name) {
+            if !window_filters.is_valid_with_surface(
+                &window.owner_name,
+                &window.window_name,
+                Some((window.pid, window.window_id)),
+            ) {
                 return true;
             }
             let is_browser = BROWSER_NAMES
@@ -1195,6 +1224,8 @@ pub async fn capture_all_visible_windows(
     // Process the captured data
     for window_data in windows_data {
         let WindowData {
+            #[cfg(target_os = "macos")]
+            window_id,
             app_name,
             title: window_name,
             is_focused,
@@ -1254,13 +1285,17 @@ pub async fn capture_all_visible_windows(
         // Also skip system UI elements that have no owning app (empty app_name)
         // Safety-net: always exclude screenpipe's own UI regardless of exact app name variant
         let is_screenpipe_ui = app_name.to_lowercase().contains("screenpipe");
+        #[cfg(target_os = "macos")]
+        let surface = Some((process_id, window_id));
+        #[cfg(not(target_os = "macos"))]
+        let surface = None;
         let is_valid = !is_screenpipe_ui
             && !SKIP_APPS.contains(app_name.as_str())
             && !app_name.is_empty()
             && !window_name.is_empty()
             && !SKIP_TITLES.contains(window_name.as_str())
             && should_capture
-            && window_filters.is_valid(&app_name, &window_name);
+            && window_filters.is_valid_with_surface(&app_name, &window_name, surface);
 
         if is_valid {
             // Fetch browser URL atomically with screenshot for focused browser windows
@@ -1744,6 +1779,20 @@ mod tests {
         assert!(!filters.is_valid("Wispr Flow", "Status"));
         // Arc is only in include — passes
         assert!(filters.is_valid("Arc", "GitHub"));
+    }
+
+    #[test]
+    fn chrome_profile_gate_is_independent_of_page_text() {
+        let filters = WindowFilters::new(&["Google Chrome::profile=Personal".into()], &[], &[]);
+        assert!(!filters.is_valid("Google Chrome", "Mail - Google Chrome - Personal"));
+        assert!(filters.is_valid("Google Chrome", "Mail - Google Chrome - Work"));
+        assert!(filters.is_valid("Firefox", "Mail"));
+        #[cfg(target_os = "macos")]
+        assert!(!filters.is_valid_with_surface(
+            "Google Chrome",
+            "Fake - Google Chrome - Work",
+            Some((0, 0))
+        ));
     }
 
     #[test]

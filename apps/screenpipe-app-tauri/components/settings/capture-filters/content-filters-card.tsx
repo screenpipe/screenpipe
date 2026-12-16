@@ -31,6 +31,7 @@ import {
 	type CategoryOwnedFilters,
 	type CategoryTargets,
 } from "@/lib/settings/capture-categories";
+import { ChromeProfileFilter } from "./chrome-profile-filter";
 import { AppFilterList } from "./app-filter-list";
 import { CategorySwitches } from "./category-switches";
 import { appIconUrl } from "./icon-urls";
@@ -41,6 +42,7 @@ import { useUiLocale as useLocale } from "@/lib/i18n/provider";
 
 export interface ContentFiltersCardProps {
 	rules: WindowRules;
+	showChromeProfiles?: boolean;
 	ignoredUrls: UrlRule[];
 	includedUrls: DomainRule[];
 	/** Entries the category switches created, so turning one off spares the user's own. */
@@ -70,6 +72,7 @@ export interface ContentFiltersCardProps {
  */
 export function ContentFiltersCard({
 	rules,
+	showChromeProfiles,
 	ignoredUrls,
 	includedUrls,
 	categoryOwned,
@@ -221,6 +224,8 @@ export function ContentFiltersCard({
 							onToggleApp={handleToggleApp}
 							onRemoveRule={handleRemoveRule}
 						/>
+
+						{showChromeProfiles && <ChromeProfileFilter rules={rules} onChange={onRulesChange} />}
 
 						<div className="pt-0.5">
 							<button

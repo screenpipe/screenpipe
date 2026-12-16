@@ -1711,6 +1711,7 @@ export function PrivacySection() {
           </p>
         )}
         <ContentFiltersCard
+          showChromeProfiles={isMacOS}
           rules={windowRules}
           ignoredUrls={settings.ignoredUrls || []}
           includedUrls={settings.includedUrls || []}

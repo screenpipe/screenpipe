@@ -14,6 +14,7 @@
 //! storage shape (still `Vec<String>` everywhere on disk and on the wire):
 //!
 //! ```text
+//! "Google Chrome::profile=Personal" → exclude the named Chrome profile
 //! "Slack"             → legacy: matches app contains "slack" OR title contains "slack"
 //! "Slack::#general"   → scoped: app contains "slack" AND title contains "#general"
 //! "::confidential"    → any app, title contains "confidential"
@@ -99,9 +100,52 @@ impl WindowPattern {
     }
 }
 
-/// `true` if any pattern in the list matches (app, title). Inputs lowercase.
+/// Chrome adds the profile after the browser name in its accessible title.
+/// Never search the page title for a profile name. Missing labels, including
+/// single-profile mode, must not grant permission to capture a Chrome window.
+pub fn chrome_profile(title_lc: &str) -> Option<&str> {
+    let (_, profile) = title_lc.rsplit_once(" - google chrome - ")?;
+    let profile = profile.trim();
+    (!profile.is_empty() && !profile.contains(" - ")).then_some(profile)
+}
+
+impl WindowPattern {
+    pub fn ignored_chrome_profile(&self) -> Option<&str> {
+        if self.app.as_deref() != Some("google chrome") {
+            return None;
+        }
+        self.title
+            .strip_prefix("profile=")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+}
+
+/// Preliminary app-only check. Defer profile policy until we have a window.
+pub fn ignores_app(patterns: &[WindowPattern], app_lc: &str) -> bool {
+    patterns.iter().any(|p| p.matches(app_lc, ""))
+}
+
+/// Ignore rules with a native profile lookup for screenshot surfaces. Unknown profiles are excluded when a rule is active.
+pub fn matches_with_profile<T: AsRef<str>>(
+    patterns: &[WindowPattern],
+    app_lc: &str,
+    title_lc: &str,
+    profile: impl FnOnce() -> Option<T>,
+) -> bool {
+    if !matches!(app_lc, "google chrome" | "chrome" | "chrome.exe") {
+        return patterns.iter().any(|p| p.matches(app_lc, title_lc));
+    }
+    let profile = std::cell::LazyCell::new(profile);
+    patterns.iter().any(|p| match p.ignored_chrome_profile() {
+        Some(ignored) => profile.as_ref().is_none_or(|name| name.as_ref() == ignored),
+        None => p.matches(app_lc, title_lc),
+    })
+}
+
+/// Ignore rules for accessibility windows. Inputs lowercase.
 pub fn matches_any(patterns: &[WindowPattern], app_lc: &str, title_lc: &str) -> bool {
-    patterns.iter().any(|p| p.matches(app_lc, title_lc))
+    matches_with_profile(patterns, app_lc, title_lc, || chrome_profile(title_lc))
 }
 
 /// Decide whether (app, title) passes an include list.
@@ -167,6 +211,60 @@ pub fn passes_includes(patterns: &[WindowPattern], app_lc: &str, title_lc: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chrome_profiles_are_exact_and_scoped() {
+        let rules = WindowPattern::parse_list(&[
+            "Google Chrome::profile=Personal".into(),
+            "Slack::private".into(),
+        ]);
+        assert!(!ignores_app(&rules, "google chrome"));
+        assert!(matches_any(
+            &rules,
+            "google chrome",
+            "mail - google chrome - personal"
+        ));
+        assert!(!matches_any(
+            &rules,
+            "google chrome",
+            "personal - google chrome - personal work"
+        ));
+        assert!(!matches_any(
+            &rules,
+            "safari",
+            "mail - google chrome - personal"
+        ));
+        assert!(matches_any(&rules, "slack", "private"));
+        for title in [
+            "",
+            "mail",
+            "mail - google chrome",
+            "mail - google chrome - work - google chrome",
+        ] {
+            assert!(matches_any(&rules, "google chrome", title));
+        }
+    }
+
+    #[test]
+    fn native_profile_beats_page_title_and_preserves_ordinary_rules() {
+        let rules = WindowPattern::parse_list(&[
+            "Google Chrome::profile=Home".into(),
+            "Google Chrome::profile=Personal".into(),
+            "Google Chrome::blocked".into(),
+        ]);
+        let blocked =
+            |title, profile| matches_with_profile(&rules, "google chrome", title, || profile);
+        assert!(blocked("mail - google chrome - work", Some("personal")));
+        assert!(!blocked("mail", Some("work")));
+        assert!(blocked("mail", None));
+        assert!(blocked("blocked", Some("work")));
+        assert!(!matches_with_profile(
+            &[],
+            "google chrome",
+            "mail",
+            || -> Option<&str> { panic!() }
+        ));
+    }
 
     fn legacy(s: &str) -> WindowPattern {
         WindowPattern::parse(s).expect("non-empty")

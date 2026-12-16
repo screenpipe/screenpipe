@@ -838,7 +838,7 @@ impl MacosTreeWalker {
         // since the window title isn't known yet — see `window_pattern`.
         let ignored_patterns = self.config.resolved_ignored();
         let included_patterns = self.config.resolved_included();
-        if window_pattern::matches_any(ignored_patterns.as_ref(), &app_lower, "") {
+        if window_pattern::ignores_app(ignored_patterns.as_ref(), &app_lower) {
             return Ok(TreeWalkResult::Skipped(SkipReason::UserIgnored));
         }
 
@@ -2130,7 +2130,11 @@ fn walk_element(elem: &ax::UiElement, depth: usize, state: &mut WalkState) {
             let app_lc = state.focused_app_lower.as_str();
             let matches = |val: &str| {
                 let lower = val.to_lowercase();
-                window_pattern::matches_any(&state.ignored_patterns, app_lc, &lower)
+                // The parent AXWindow already passed the profile gate. Web
+                // area titles and URLs are not Chrome profile metadata.
+                state.ignored_patterns.iter().any(|pattern| {
+                    pattern.ignored_chrome_profile().is_none() && pattern.matches(app_lc, &lower)
+                })
             };
             // title comes from the batch; url is not batched (read individually).
             if attrs.title.as_deref().is_some_and(&matches)
