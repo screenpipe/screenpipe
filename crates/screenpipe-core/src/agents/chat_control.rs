@@ -8,6 +8,7 @@
 //! agent-to-host protocol live here. The desktop app implements only the
 //! [`ScreenpipeChatHost`] adapter because it owns the live Pi process pool.
 
+use super::cloud::{CloudAgentExecutor, CloudAgentProvider};
 use async_trait::async_trait;
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
@@ -1023,25 +1024,54 @@ fn recover_codex_summary(result: &mut ChatSearchResult, transcript: &CodexTransc
 }
 
 async fn search_codex(query: &str, limit: usize) -> Result<SourceSearch, String> {
-    if !query.is_empty() {
-        let query = query.to_string();
-        return tokio::task::spawn_blocking(move || {
-            search_local_transcripts(
-                codex_session_files(),
-                &query,
-                limit,
-                |_| true,
-                parse_codex_chat,
-            )
-        })
-        .await
-        .map_err(|error| format!("codex transcript search failed: {error}"))?;
-    }
-    search_codex_recents(limit).await
+    let recents_error = if query.is_empty() {
+        let binary = CloudAgentExecutor::provider_binary(CloudAgentProvider::Codex);
+        match search_codex_recents(binary, limit).await {
+            Ok(found) => return Ok(found),
+            Err(error) => Some(error),
+        }
+    } else {
+        None
+    };
+    let query = query.to_owned();
+    tokio::task::spawn_blocking(move || {
+        search_codex_files(codex_session_files(), &query, limit, recents_error)
+    })
+    .await
+    .map_err(|error| format!("codex transcript search failed: {error}"))?
 }
 
-async fn search_codex_recents(limit: usize) -> Result<SourceSearch, String> {
-    let mut child = Command::new("codex")
+fn search_codex_files(
+    mut files: Vec<PathBuf>,
+    query: &str,
+    limit: usize,
+    recents_error: Option<String>,
+) -> Result<SourceSearch, String> {
+    // A resumed thread can be in an older date directory. Order by last
+    // activity before the transcript reader stops at the requested limit.
+    if recents_error.is_some() {
+        files.sort_by_cached_key(|path| std::cmp::Reverse(modified_ms(path)));
+    }
+    let mut found = search_local_transcripts(files, query, limit, |_| true, parse_codex_chat)?;
+    if let Some(error) = recents_error {
+        if found.results.is_empty() {
+            return Err(error);
+        }
+        tracing::warn!(%error, "Codex recents unavailable, returning local transcripts");
+        for chat in &mut found.results {
+            chat.state = "local".to_string();
+            chat.can_send = false;
+        }
+    }
+    Ok(found)
+}
+
+async fn search_codex_recents(
+    binary: Option<PathBuf>,
+    limit: usize,
+) -> Result<SourceSearch, String> {
+    let binary = binary.ok_or("Codex executable not found in PATH or installed locations")?;
+    let mut child = Command::new(binary)
         .args(["app-server", "--stdio"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1932,6 +1962,38 @@ mod tests {
         assert!(!parsed.can_send);
         assert!(!body.contains("boilerplate"));
         assert!(query_matches(&parsed, "retry budget", &body));
+    }
+
+    #[tokio::test]
+    async fn codex_recents_without_a_server_show_the_latest_local_chat() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut files = Vec::new();
+        for (id, seconds) in [("old", 1), ("resumed", 2)] {
+            let path = temp.path().join(format!("{id}.jsonl"));
+            let mut file = File::create(&path).unwrap();
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"session_meta","payload":{"id":id}})
+            )
+            .unwrap();
+            writeln!(file, "{}", json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":id}]}})).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+            files.push(path);
+        }
+        let missing = temp.path().join("missing-codex");
+        let error = search_codex_recents(Some(missing), 1).await.unwrap_err();
+        assert!(error.contains("could not start Codex app server"));
+        let found = search_codex_files(files, "", 1, Some(error.clone())).unwrap();
+        assert_eq!(found.results.len(), 1);
+        assert_eq!(found.results[0].title, "resumed");
+        assert!(!found.results[0].can_send);
+        assert_eq!(
+            search_codex_files(vec![], "", 1, Some(error.clone())).unwrap_err(),
+            error
+        );
+        assert!(search_codex_recents(None, 1).await.is_err());
     }
 
     #[test]
