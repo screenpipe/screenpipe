@@ -542,7 +542,10 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
             return Ok(TreeWalkResult::NotFound);
         }
         let captured = match capture_result {
-            Ok(captured) => captured,
+            Ok(captured) => {
+                requests.mark_walk_succeeded();
+                captured
+            }
             Err(error) => {
                 #[cfg(test)]
                 eprintln!(
