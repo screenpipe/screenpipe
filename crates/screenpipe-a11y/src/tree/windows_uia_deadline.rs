@@ -267,8 +267,13 @@ mod tests {
         providers.finish("excel.exe", finished_at);
 
         // Suppressed during the 30s initial cooldown; unrelated app unaffected.
-        assert!(providers.is_slow("excel.exe", finished_at + INITIAL_COOLDOWN - Duration::from_millis(1)));
-        assert!(!providers.begin(make_call(finished_at + INITIAL_COOLDOWN - Duration::from_millis(1))));
+        assert!(providers.is_slow(
+            "excel.exe",
+            finished_at + INITIAL_COOLDOWN - Duration::from_millis(1)
+        ));
+        assert!(!providers.begin(make_call(
+            finished_at + INITIAL_COOLDOWN - Duration::from_millis(1)
+        )));
         assert!(!providers.is_slow("notepad.exe", finished_at));
         assert!(!Providers::default().is_slow("excel.exe", finished_at));
 
