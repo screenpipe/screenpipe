@@ -267,6 +267,23 @@ pub fn wake_from_tray(app: &AppHandle) -> bool {
     #[cfg(target_os = "macos")]
     crate::window::reset_to_regular_and_refresh_tray(app);
 
+    // Entering dormancy hides the reminder without changing the saved preference.
+    // Reuse startup's snooze and visibility checks off the tray event thread.
+    let reminder_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if crate::store::OnboardingStore::get(&reminder_app)
+            .ok()
+            .flatten()
+            .is_some_and(|store| store.is_completed)
+        {
+            if let Err(error) =
+                crate::commands::maybe_show_shortcut_reminder_on_startup(reminder_app).await
+            {
+                warn!("headless: failed to restore shortcut reminder: {error}");
+            }
+        }
+    });
+
     let app_for_shortcuts = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(error) = crate::shortcuts::initialize_global_shortcuts(&app_for_shortcuts).await
