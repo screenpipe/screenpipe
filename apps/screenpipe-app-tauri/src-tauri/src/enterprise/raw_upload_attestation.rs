@@ -70,7 +70,16 @@ impl RawUploadAttestation {
         rand::fill(&mut challenge)?;
         let challenge = STANDARD.encode(challenge);
         let evidence: Evidence = client
-            .post(ENDPOINT)
+            .post({
+                #[cfg(test)]
+                if std::env::var_os("RAW_GCP_SYNTHETIC_DIR").is_some() {
+                    "https://127.0.0.1:18443/api/enterprise/raw-uploads/attestation"
+                } else {
+                    ENDPOINT
+                }
+                #[cfg(not(test))]
+                ENDPOINT
+            })
             .header("X-License-Key", license)
             .header("X-Workspace-Id", workspace)
             .json(&serde_json::json!({"challenge":challenge}))

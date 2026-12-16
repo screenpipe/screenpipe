@@ -401,6 +401,48 @@ pub(crate) mod tests {
 
     pub(crate) static LEDGER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    #[tokio::test]
+    #[ignore = "requires the isolated GCP synthetic fixture over IAP and pinned trust root"]
+    async fn raw_upload_confidential_space_live() -> Result<()> {
+        let dir = std::path::PathBuf::from(std::env::var("RAW_GCP_SYNTHETIC_DIR")?);
+        let scope = Scope::new(
+            "https://127.0.0.1:18443/api/enterprise/policy",
+            "10000000-0000-4000-8000-000000000001".into(),
+            "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
+        )?;
+        let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(
+                dir.join("tls.crt"),
+            )?)?)
+            .build()?;
+        let license = std::fs::read_to_string(dir.join("fixture/license"))?;
+        let key = RawUploadAttestation::default()
+            .verified_key(&http, license.trim(), &scope.workspace)
+            .await?;
+        let _guard = LEDGER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = tempfile::tempdir()?;
+        scope.configure(root.path())?;
+        let source = ledger::source_id().context("missing source")?;
+        ledger::append(
+            chrono::Utc::now(),
+            json!({"padding":"x".repeat(4 * FRAME)}),
+            vec![
+                json!({"kind":"screenpipe.ax","schema_version":1,"encoding":"utf8","media_type":"application/json","payload":r#"{"name":"Synthetic alice@example.com"}"#}),
+                json!({"kind":"screenpipe.transcript","schema_version":1,"encoding":"utf8","media_type":"text/plain","payload":"Synthetic transcript alice@example.com"}),
+                json!({"kind":"screenpipe.screenshot","schema_version":1,"encoding":"base64","media_type":"image/png","payload":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC"}),
+            ],
+        )?;
+        ensure!(!ledger::pending()?.is_empty(), "no synthetic package");
+        let outcome = scope.send_ready(&http, license.trim(), &key).await;
+        let flushed = ledger::pending()?.is_empty();
+        ledger::disable();
+        outcome?;
+        ensure!(flushed, "batch was not acknowledged");
+        println!("attested multipart synthetic source {source}");
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires the enclave checkout and Python cryptography"]
     fn raw_upload_gcp_python_interop() -> Result<()> {
