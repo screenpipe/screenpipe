@@ -801,6 +801,7 @@
         "tests/meeting_context_test.rs",
         "tests/meeting_end_generation_test.rs",
         "tests/meeting_end_reason_test.rs",
+        "tests/merge_meetings_missing_id_test.rs",
         "tests/meeting_transcript_dedup_test.rs",
         "tests/meeting_playback_regression_test.rs",
         "tests/output_audio_liveness_test.rs",

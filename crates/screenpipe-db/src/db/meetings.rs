@@ -1617,7 +1617,6 @@ impl DatabaseManager {
             return Err(SqlxError::RowNotFound);
         }
         let mut tx = self.begin_immediate_with_retry().await?;
-        let survivor_id = *ids.iter().min().unwrap();
 
         // Fetch every row being merged so we can combine fields, not just
         // span endpoints. Ordered by meeting_start so concatenated notes
@@ -1638,6 +1637,11 @@ impl DatabaseManager {
         if rows.is_empty() {
             return Err(SqlxError::RowNotFound);
         }
+        // Pick the survivor from the rows that actually exist in the DB.
+        // Using `ids.iter().min()` directly would update 0 rows if the lowest
+        // requested id was already deleted, then delete every existing row in
+        // the set and commit the data loss.
+        let survivor_id = rows.iter().map(|r| r.id).min().unwrap();
 
         // Span: min/max across all rows. Missing ends collapse to their start.
         let merged_start: String = rows
@@ -1718,10 +1722,10 @@ impl DatabaseManager {
         .execute(&mut **tx.conn())
         .await?;
 
-        // Delete the non-survivor rows.
-        let losers: Vec<i64> = ids
+        // Delete the non-survivor rows that actually existed in the fetched set.
+        let losers: Vec<i64> = rows
             .iter()
-            .copied()
+            .map(|r| r.id)
             .filter(|&id| id != survivor_id)
             .collect();
         if !losers.is_empty() {
