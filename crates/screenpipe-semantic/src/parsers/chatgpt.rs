@@ -961,10 +961,7 @@ mod tests {
             .push(None, input("AXWindow", Some("ChatGPT")))
             .unwrap();
         builder
-            .push(
-                Some(root),
-                input("AXStaticText", Some("Release checklist")),
-            )
+            .push(Some(root), input("AXStaticText", Some("Release checklist")))
             .unwrap();
         builder
             .push(Some(root), input("AXButton", Some("Pin chat")))
