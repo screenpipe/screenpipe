@@ -366,6 +366,9 @@ pub struct RecordingState {
     /// recording" that keeps the server up. `last_spawn_epoch` can't carry this
     /// — it's reset to 0 on a failed spawn too, and never sees the tray toggle.
     pub wants_recording: Arc<AtomicBool>,
+    // Tracks one indefinite pause. Capture-intent changes and reminder checks
+    // use this same lock so an older timer cannot claim a later pause.
+    pub(crate) pause_reminder: std::sync::Mutex<Option<uuid::Uuid>>,
     pub(crate) deferred_account_start: crate::startup_auth::DeferredAccountStart,
     #[cfg(feature = "enterprise-support")]
     pub(crate) authorization_recovery: authorized_start::Recovery,
@@ -404,15 +407,21 @@ impl RecordingState {
     /// `stop_screenpipe` clear it. (Capture has two on-paths and two off-paths;
     /// missing any one is how a tray-stopped capture got resurrected.)
     pub fn set_capture_intent(&self, on: bool) {
+        self.update_capture_intent(on, false);
+    }
+
+    fn update_capture_intent(&self, on: bool, remind: bool) -> Option<uuid::Uuid> {
         // An explicit start owns the lifecycle now; an explicit stop must not
         // be undone by a later background account refresh.
         self.deferred_account_start.cancel();
         #[cfg(feature = "enterprise-support")]
         self.authorization_recovery.cancel();
-        self.wants_recording.store(
+        let mut pending = self.pause_reminder.lock().unwrap_or_else(|e| e.into_inner());
+        let was_recording = self.wants_recording.swap(
             on && !crate::search_only::capture_paused() && !crate::search_only::is_active(),
             Ordering::SeqCst,
         );
+        update_pause_reminder(&mut pending, was_recording, remind)
     }
 
     /// Whether capture is currently intended to be running.
@@ -598,20 +607,31 @@ pub async fn get_monitors() -> Result<Vec<MonitorDevice>, String> {
 #[specta::specta]
 pub async fn stop_capture(
     state: State<'_, RecordingState>,
-    _app: tauri::AppHandle,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
-    stop_capture_with_reason(state, _app, "manual_pause").await
+    stop_capture_inner(state, app, "manual_pause", true).await
 }
 
 pub(crate) async fn stop_capture_with_reason(
-    state: State<'_, RecordingState>, _app: tauri::AppHandle, reason: &'static str,
+    state: State<'_, RecordingState>,
+    app: tauri::AppHandle,
+    reason: &'static str,
+) -> Result<(), String> {
+    stop_capture_inner(state, app, reason, false).await
+}
+
+async fn stop_capture_inner(
+    state: State<'_, RecordingState>,
+    app: tauri::AppHandle,
+    reason: &'static str,
+    remind: bool,
 ) -> Result<(), String> {
     info!("Stopping capture session (server stays alive)");
 
     // The tray/shortcut "stop recording" lands here (server stays up, capture
     // off). Clear the intent so a later engine crash doesn't get auto-respawned
     // — which would resurrect capture the user deliberately stopped.
-    state.set_capture_intent(false);
+    let reminder = state.update_capture_intent(false, remind);
     #[cfg(feature = "enterprise-support")]
     crate::enterprise::recording_events::record_reason(
         crate::enterprise::recording_events::State::Stopping,
@@ -626,10 +646,117 @@ pub(crate) async fn stop_capture_with_reason(
     if let Some(session) = capture_guard.take() {
         session.stop_checked_with_reason(reason).await?;
         info!("Capture session stopped");
+        if let Some(id) = reminder {
+            schedule_pause_reminder(app, id);
+        }
     } else {
         debug!("No capture session running");
     }
     Ok(())
+}
+
+pub(crate) const RECORDING_CONTROLS_URL: &str = "screenpipe://recording-controls";
+
+fn schedule_pause_reminder(app: tauri::AppHandle, id: uuid::Uuid) {
+    use crate::localization::ui_text;
+    use crate::notifications::{client, store::NotificationPriority};
+    use tauri::Manager;
+
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+
+        let state = app.state::<RecordingState>();
+        if crate::headless::is_dormant()
+            || crate::enterprise_policy::is_app_ui_hidden()
+            || crate::search_only::is_active()
+            || crate::search_only::capture_paused()
+            || crate::process_exit::QUIT_REQUESTED.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        let Ok(Some(settings)) = SettingsStore::get(&app) else {
+            return;
+        };
+        if !recording_access_allowed(&app, &settings)
+            || (settings.recording.disable_vision && settings.recording.disable_audio)
+            || !claim_pause_reminder(&state.pause_reminder, id)
+        {
+            return;
+        }
+
+        client::send_typed_with_actions_and_priority(
+            ui_text("Recording is still paused"),
+            ui_text("You paused screenpipe an hour ago. To resume, open the recording menu and choose Resume all recording."),
+            "recording_pause_reminder",
+            None,
+            vec![serde_json::json!({
+                "id": "open-recording-controls",
+                "type": "deeplink",
+                "label": ui_text("Open screenpipe"),
+                "url": RECORDING_CONTROLS_URL,
+                "primary": true,
+            })],
+            NotificationPriority::High,
+        );
+    });
+}
+
+fn update_pause_reminder(
+    pending: &mut Option<uuid::Uuid>,
+    was_recording: bool,
+    remind: bool,
+) -> Option<uuid::Uuid> {
+    if remind && was_recording {
+        let id = uuid::Uuid::new_v4();
+        *pending = Some(id);
+        Some(id)
+    } else {
+        // A duplicate manual stop should not cancel or extend the reminder.
+        if !remind {
+            *pending = None;
+        }
+        None
+    }
+}
+
+fn claim_pause_reminder(pending: &std::sync::Mutex<Option<uuid::Uuid>>, id: uuid::Uuid) -> bool {
+    let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
+    if *pending != Some(id) {
+        return false;
+    }
+    *pending = None;
+    true
+}
+
+#[cfg(test)]
+mod pause_reminder_tests {
+    use super::{claim_pause_reminder, update_pause_reminder};
+    use std::sync::Mutex;
+
+    #[test]
+    fn only_a_new_manual_pause_arms_a_reminder() {
+        let mut pending = None;
+        assert!(update_pause_reminder(&mut pending, true, false).is_none());
+        assert!(update_pause_reminder(&mut pending, false, true).is_none());
+
+        let id = update_pause_reminder(&mut pending, true, true).unwrap();
+        assert!(update_pause_reminder(&mut pending, false, true).is_none());
+        let pending = Mutex::new(pending);
+        assert!(claim_pause_reminder(&pending, id));
+        assert!(!claim_pause_reminder(&pending, id));
+    }
+
+    #[test]
+    fn resume_invalidates_old_reminders_even_after_another_pause() {
+        let mut pending = None;
+        let old = update_pause_reminder(&mut pending, true, true).unwrap();
+        update_pause_reminder(&mut pending, false, false);
+        assert_eq!(pending, None);
+        let current = update_pause_reminder(&mut pending, true, true).unwrap();
+        let pending = Mutex::new(pending);
+        assert!(!claim_pause_reminder(&pending, old));
+        assert!(claim_pause_reminder(&pending, current));
+    }
 }
 
 /// Stop the indexed capture writers, not the authorized source recorder.

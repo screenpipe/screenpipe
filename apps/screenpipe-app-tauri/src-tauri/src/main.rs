@@ -1045,6 +1045,7 @@ async fn main() {
         is_starting_capture: Arc::new(AtomicBool::new(false)),
         last_spawn_epoch: Arc::new(AtomicU64::new(0)),
         wants_recording: Arc::new(AtomicBool::new(false)),
+        pause_reminder: Default::default(),
         deferred_account_start: Default::default(),
         #[cfg(feature = "enterprise-support")]
         authorization_recovery: Default::default(),
