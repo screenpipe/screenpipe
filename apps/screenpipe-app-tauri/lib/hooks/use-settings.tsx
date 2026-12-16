@@ -488,6 +488,9 @@ export type Settings = SettingsStore & {
 		/** Pipe names that still notify while snoozed / in quiet hours (Slack-VIP
 		 *  pattern). A hard master-off still silences them. */
 		allowDuringPause?: string[];
+		recordingPauseReminders?: boolean;
+		recordingPauseMinutes?: 30 | 60 | 120 | 240;
+		recordingPauseDelivery?: "automatic" | "floating" | "system" | "tray";
 		captureStalls: boolean;
 		appUpdates: boolean;
 		pipeNotifications: boolean;

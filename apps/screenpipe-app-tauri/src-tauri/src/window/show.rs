@@ -474,6 +474,9 @@ impl ShowRewindWindow {
         search_origin: Option<&str>,
     ) -> tauri::Result<WebviewWindow> {
         let window = self.show_with_search_origin_inner(app, search_origin)?;
+        if matches!(self, ShowRewindWindow::Home { page: Some(page) } if page == "home&recordingControls=1") {
+            crate::recording::pause_reminder::controls_opened(app.clone());
+        }
         #[cfg(target_os = "macos")]
         super::watch_visible(&window, self.clone());
         Ok(window)

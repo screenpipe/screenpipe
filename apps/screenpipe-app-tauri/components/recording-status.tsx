@@ -36,6 +36,8 @@ export interface RecordingDevice {
 }
 
 interface RecordingStatusProps {
+  openRequested?: boolean;
+  onOpenRequestHandled?: () => void;
   attention?: RecordingAttention;
   storageWarning?: RecordingStorageWarning | null;
   storageChecking?: boolean;
@@ -95,10 +97,18 @@ export function RecordingStatus({
   onOpenRecordingSettings,
   onOpenScreenPermission,
   onRefreshDevices,
+  openRequested,
+  onOpenRequestHandled,
 }: RecordingStatusProps) {
 
   const ui = useGT();
   const [open, setOpen] = React.useState(false);
+  React.useEffect(() => {
+    if (openRequested) {
+      setOpen(true);
+      onOpenRequestHandled?.();
+    }
+  }, [openRequested, onOpenRequestHandled]);
   const [pauseLoading, setPauseLoading] = React.useState(false);
   const [refreshLoading, setRefreshLoading] = React.useState(false);
 

@@ -2028,3 +2028,36 @@ public func inboxHide() {
 public func notif_set_ui_locale(_ json: UnsafePointer<CChar>?) {
     UILocalization.shared.update(json)
 }
+
+import UserNotifications
+import Intents
+
+// Called only on a blocking worker. Read existing grants without prompting.
+// Low byte: unknown, denied, undecided, allowed, quiet. High byte: Focus.
+@_cdecl("notif_capability")
+public func notifCapability() -> Int32 {
+    guard Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app" else { return 0 }
+    var focus: Int32 = 0
+    if #available(macOS 12, *), INFocusStatusCenter.default.authorizationStatus == .authorized,
+       let active = INFocusStatusCenter.default.focusStatus.isFocused {
+        focus = active ? 512 : 256
+    }
+    final class Result: @unchecked Sendable {
+        let ready = DispatchSemaphore(value: 0)
+        var code: Int32 = 0
+    }
+    let result = Result()
+    UNUserNotificationCenter.current().getNotificationSettings { settings in
+        switch settings.authorizationStatus {
+        case .denied: result.code = 1
+        case .notDetermined: result.code = 2
+        case .authorized:
+            result.code = settings.alertSetting == .enabled && settings.alertStyle != .none ? 3 : 4
+        case .provisional: result.code = 4
+        default: break
+        }
+        result.ready.signal()
+    }
+    guard result.ready.wait(timeout: .now() + 2) == .success else { return focus }
+    return focus | result.code
+}

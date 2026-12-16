@@ -217,6 +217,10 @@ impl AnalyticsManager {
         }
     }
 
+    pub(crate) fn enabled_for_events(&self) -> bool {
+        self.enabled.load(Ordering::SeqCst)
+    }
+
     pub(crate) fn set_enabled(&self, enabled: bool) {
         let debug =
             cfg!(debug_assertions) || std::env::var("TAURI_ENV_DEBUG").is_ok_and(|v| v == "true");

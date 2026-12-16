@@ -261,6 +261,49 @@ export function NotificationsSettings() {
                   writePrefs({ [category.id]: v });
                 }}
               >
+                {category.id === "recordingPauseReminders" && (
+                  <div className="mt-2 space-y-2 text-xs text-muted-foreground">
+                    <div className="flex flex-wrap gap-2">
+                      <label className="flex items-center gap-2">
+                        {ui("After")}
+                        <select
+                          aria-label={ui("Pause reminder timing")}
+                          className="border border-border bg-background px-2 py-1 text-foreground disabled:opacity-50"
+                          disabled={!categoryEnabled(prefs, category)}
+                          value={Number(prefs.recordingPauseMinutes ?? 60)}
+                          onChange={(event) => writePrefs({ recordingPauseMinutes: Number(event.target.value) })}
+                        >
+                          <option value={30}>{ui("30 minutes")}</option>
+                          <option value={60}>{ui("1 hour")}</option>
+                          <option value={120}>{ui("2 hours")}</option>
+                          <option value={240}>{ui("4 hours")}</option>
+                        </select>
+                      </label>
+                      <label className="flex items-center gap-2">
+                        {ui("Delivery")}
+                        <select
+                          aria-label={ui("Pause reminder delivery")}
+                          className="border border-border bg-background px-2 py-1 text-foreground disabled:opacity-50"
+                          disabled={!categoryEnabled(prefs, category)}
+                          value={String(prefs.recordingPauseDelivery ?? "automatic")}
+                          onChange={(event) => writePrefs({ recordingPauseDelivery: event.target.value })}
+                        >
+                          <option value="automatic">{ui("Automatic")}</option>
+                          <option value="floating">{ui("Screenpipe floating reminder")}</option>
+                          <option value="system">{ui("System notification")}</option>
+                          <option value="tray">{ui("Tray indicator only")}</option>
+                        </select>
+                      </label>
+                    </div>
+                    <p>{prefs.recordingPauseDelivery === "floating"
+                      ? ui("Show a floating reminder even when system notifications are off.")
+                      : prefs.recordingPauseDelivery === "tray"
+                        ? ui("No pop-up. Check the tray or menu bar for recording status.")
+                        : prefs.recordingPauseDelivery === "system"
+                          ? ui("Your system controls whether a banner appears.")
+                          : ui("Screenpipe stays quiet when it detects that notifications are off.")}</p>
+                  </div>
+                )}
                 {category.id === "meetingReminders" && (
                   <label className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
                     {ui("Remind me")}
@@ -387,6 +430,7 @@ function CategoryRow({
         <div className="flex shrink-0 items-center gap-3">
           <Switch
             data-testid={`notification-pref-${category.id}`}
+            aria-label={category.label}
             checked={checked}
             disabled={disabled}
             onCheckedChange={(v) => onToggle(v)}

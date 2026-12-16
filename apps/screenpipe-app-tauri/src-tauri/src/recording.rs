@@ -366,6 +366,10 @@ pub struct RecordingState {
     /// recording" that keeps the server up. `last_spawn_epoch` can't carry this
     /// — it's reset to 0 on a failed spawn too, and never sees the tray toggle.
     pub wants_recording: Arc<AtomicBool>,
+    // Tracks one indefinite pause. Capture-intent changes and reminder checks
+    // use this same lock so an older timer cannot claim a later pause.
+    pub(crate) pause_reminder: std::sync::Mutex<Option<uuid::Uuid>>,
+    pub(crate) reminder_attempt: std::sync::Mutex<Option<pause_reminder::Attempt>>,
     pub(crate) deferred_account_start: crate::startup_auth::DeferredAccountStart,
     #[cfg(feature = "enterprise-support")]
     pub(crate) authorization_recovery: authorized_start::Recovery,
@@ -404,15 +408,24 @@ impl RecordingState {
     /// `stop_screenpipe` clear it. (Capture has two on-paths and two off-paths;
     /// missing any one is how a tray-stopped capture got resurrected.)
     pub fn set_capture_intent(&self, on: bool) {
+        self.update_capture_intent(on, false);
+    }
+
+    fn update_capture_intent(&self, on: bool, remind: bool) -> Option<uuid::Uuid> {
         // An explicit start owns the lifecycle now; an explicit stop must not
         // be undone by a later background account refresh.
         self.deferred_account_start.cancel();
         #[cfg(feature = "enterprise-support")]
         self.authorization_recovery.cancel();
-        self.wants_recording.store(
+        let mut pending = self.pause_reminder.lock().unwrap_or_else(|e| e.into_inner());
+        let was_recording = self.wants_recording.swap(
             on && !crate::search_only::capture_paused() && !crate::search_only::is_active(),
             Ordering::SeqCst,
         );
+        if !on && (!remind || was_recording) {
+            self.reminder_attempt.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+        update_pause_reminder(&mut pending, was_recording, remind)
     }
 
     /// Whether capture is currently intended to be running.
@@ -598,20 +611,31 @@ pub async fn get_monitors() -> Result<Vec<MonitorDevice>, String> {
 #[specta::specta]
 pub async fn stop_capture(
     state: State<'_, RecordingState>,
-    _app: tauri::AppHandle,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
-    stop_capture_with_reason(state, _app, "manual_pause").await
+    stop_capture_inner(state, app, "manual_pause", true).await
 }
 
 pub(crate) async fn stop_capture_with_reason(
-    state: State<'_, RecordingState>, _app: tauri::AppHandle, reason: &'static str,
+    state: State<'_, RecordingState>,
+    app: tauri::AppHandle,
+    reason: &'static str,
+) -> Result<(), String> {
+    stop_capture_inner(state, app, reason, false).await
+}
+
+async fn stop_capture_inner(
+    state: State<'_, RecordingState>,
+    app: tauri::AppHandle,
+    reason: &'static str,
+    remind: bool,
 ) -> Result<(), String> {
     info!("Stopping capture session (server stays alive)");
 
     // The tray/shortcut "stop recording" lands here (server stays up, capture
     // off). Clear the intent so a later engine crash doesn't get auto-respawned
     // — which would resurrect capture the user deliberately stopped.
-    state.set_capture_intent(false);
+    let reminder = state.update_capture_intent(false, remind);
     #[cfg(feature = "enterprise-support")]
     crate::enterprise::recording_events::record_reason(
         crate::enterprise::recording_events::State::Stopping,
@@ -626,10 +650,71 @@ pub(crate) async fn stop_capture_with_reason(
     if let Some(session) = capture_guard.take() {
         session.stop_checked_with_reason(reason).await?;
         info!("Capture session stopped");
+        if let Some(id) = reminder {
+            pause_reminder::schedule(app, id);
+        }
     } else {
         debug!("No capture session running");
     }
     Ok(())
+}
+
+pub(crate) const RECORDING_CONTROLS_URL: &str = "screenpipe://recording-controls";
+
+pub(crate) mod pause_reminder;
+
+fn update_pause_reminder(
+    pending: &mut Option<uuid::Uuid>,
+    was_recording: bool,
+    remind: bool,
+) -> Option<uuid::Uuid> {
+    if remind && was_recording {
+        let id = uuid::Uuid::new_v4();
+        *pending = Some(id);
+        Some(id)
+    } else {
+        // A duplicate manual stop should not cancel or extend the reminder.
+        if !remind {
+            *pending = None;
+        }
+        None
+    }
+}
+
+fn claim_pause_reminder(pending: &mut Option<uuid::Uuid>, id: uuid::Uuid) -> bool {
+    if *pending != Some(id) {
+        return false;
+    }
+    *pending = None;
+    true
+}
+
+#[cfg(test)]
+mod pause_reminder_tests {
+    use super::{claim_pause_reminder, update_pause_reminder};
+
+    #[test]
+    fn only_a_new_manual_pause_arms_a_reminder() {
+        let mut pending = None;
+        assert!(update_pause_reminder(&mut pending, true, false).is_none());
+        assert!(update_pause_reminder(&mut pending, false, true).is_none());
+
+        let id = update_pause_reminder(&mut pending, true, true).unwrap();
+        assert!(update_pause_reminder(&mut pending, false, true).is_none());
+        assert!(claim_pause_reminder(&mut pending, id));
+        assert!(!claim_pause_reminder(&mut pending, id));
+    }
+
+    #[test]
+    fn resume_invalidates_old_reminders_even_after_another_pause() {
+        let mut pending = None;
+        let old = update_pause_reminder(&mut pending, true, true).unwrap();
+        update_pause_reminder(&mut pending, false, false);
+        assert_eq!(pending, None);
+        let current = update_pause_reminder(&mut pending, true, true).unwrap();
+        assert!(!claim_pause_reminder(&mut pending, old));
+        assert!(claim_pause_reminder(&mut pending, current));
+    }
 }
 
 /// Stop the indexed capture writers, not the authorized source recorder.
@@ -929,6 +1014,7 @@ async fn start_capture_inner(
         install_capture_session(&mut capture_guard, session);
         crate::health::set_boot_phase("ready", None);
         info!("Raw-only capture session started without database");
+        pause_reminder::resumed(&app, &state);
         return Ok(());
     }
 
@@ -980,6 +1066,7 @@ async fn start_capture_inner(
     install_capture_session(&mut capture_guard, session);
 
     info!("Capture session started");
+    pause_reminder::resumed(&app, &state);
     Ok(())
 }
 
