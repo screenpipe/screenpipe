@@ -3803,6 +3803,7 @@ export function ConnectionsSection({
 }: ConnectionsSectionProps = {}) {
   const ui = useGT();
   const [search, setSearch] = useState("");
+  const [connectedOnly, setConnectedOnly] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState(ALL_CONNECTION_CATEGORIES);
 
   const [selected, setSelected] = useState<string | null>(null);
@@ -3838,6 +3839,7 @@ export function ConnectionsSection({
         ? { connectionId: focusConnectionId, scopeVariant: focusScopeVariant }
         : null,
     );
+    setConnectedOnly(false);
     setCategoryFilter(
       focusCategory
         ? normalizeConnectionCategory(focusCategory)
@@ -4160,7 +4162,7 @@ export function ConnectionsSection({
     }));
   }, [os, claudeInstalled, cursorInstalled, codexInstalled, grokInstalled, grokBotConnected, chatgptConnected, browserUrlConnected, browserUrlDetected, integrations, appleCalendarConnected, googleCalendarConnected, googleDocsConnected, customMcpConnected, customMcpServerCount, krispConnected, plaudConnected, mcpProviderConnected, excalidrawConnected, importedSkillsCount, detectedConnectionIds, composioConnected]);
 
-  const isDefaultView = !search.trim() && categoryFilter === ALL_CONNECTION_CATEGORIES;
+  const isDefaultView = !connectedOnly && !search.trim() && categoryFilter === ALL_CONNECTION_CATEGORIES;
 
   const suggested = useMemo(() => {
     if (!isDefaultView) return [];
@@ -4176,7 +4178,7 @@ export function ConnectionsSection({
 
   // Flat search results (used when search is active or category is programmatically focused)
   const filtered = useMemo(() => {
-    let tiles = allTiles;
+    let tiles = connectedOnly ? allTiles.filter(tile => tile.connected && !SETTINGS_CONNECTION_IDS.has(tile.id)) : allTiles;
     if (categoryFilter !== ALL_CONNECTION_CATEGORIES) {
       tiles = tiles.filter((tile) => normalizeConnectionCategory(tile.category) === categoryFilter);
     }
@@ -4185,7 +4187,7 @@ export function ConnectionsSection({
       tiles = tiles.filter((tile) => connectionMatchesSearch(tile, q));
     }
     return [...tiles].sort(compareConnectionTiles);
-  }, [allTiles, categoryFilter, search]);
+  }, [allTiles, categoryFilter, search, connectedOnly]);
 
   // Category order for grouped view. Keep in sync with the labels in
   // CONNECTION_CATEGORY_BY_ID (lib/constants/connections.ts). Unknown
@@ -4506,17 +4508,31 @@ export function ConnectionsSection({
     <div className="space-y-5">
       {!panelOnly && <>
       {/* Header: title + inline search */}
-      <div className="flex items-center gap-3">
-        <p className="flex-1 text-sm text-muted-foreground">Connect your apps</p>
-        <div className="relative w-52 shrink-0">
+      <div className="space-y-3">
+        <h1 className="text-2xl font-semibold tracking-tight">{ui("Connections")}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-40 flex-1">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
           <Input
             {...searchInputBehaviorProps}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={ui("Find an app")}
-            className="pl-8 h-8 text-xs"
+            className="pl-8 h-9 text-sm"
           />
+        </div>
+        <select aria-label={ui("App category")} value={categoryFilter}
+          onChange={event => setCategoryFilter(event.target.value)}
+          className="h-9 max-w-44 rounded-md border bg-background px-2 text-xs">
+          <option value={ALL_CONNECTION_CATEGORIES}>{ui("All categories")}</option>
+          {CATEGORY_ORDER.filter(category => category === categoryFilter ||
+            allTiles.some(tile => normalizeConnectionCategory(tile.category) === category)
+          ).map(category => <option value={category} key={category}>{category}</option>)}
+        </select>
+        <button type="button" aria-pressed={connectedOnly} onClick={() => setConnectedOnly(value => !value)}
+          className="h-9 rounded-md border px-3 text-xs hover:bg-muted aria-pressed:bg-foreground aria-pressed:text-background">
+          {ui("Connected only")}
+        </button>
         </div>
       </div>
 
@@ -4633,7 +4649,7 @@ export function ConnectionsSection({
           </details>
 
         </>
-      ) : !integrationsLoaded ? (
+      ) : !integrationsLoaded && filtered.length === 0 ? (
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <Loader2 className="h-3 w-3 animate-spin" />
           Loading connections
@@ -4651,7 +4667,14 @@ export function ConnectionsSection({
           ))}
         </div>
       ) : (
-        <p className="py-8 text-center text-sm text-muted-foreground">No matching apps</p>
+        <div className="space-y-2 py-8 text-center text-sm">
+          <p className="text-muted-foreground">{ui("No matching apps")}</p>
+          <button type="button" className="underline underline-offset-4" onClick={() => {
+            setConnectedOnly(false);
+            setCategoryFilter(ALL_CONNECTION_CATEGORIES);
+            setSearch("");
+          }}>{ui("Clear filters")}</button>
+        </div>
       )}
 
       </>}
