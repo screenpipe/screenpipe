@@ -18,7 +18,7 @@ on:
       suite:
         description: Desktop suites to run
         type: choice
-        options: [all, timeline, windows, windows-and-timeline]
+        options: [all, timeline, windows, windows-and-timeline, onboarding]
         default: all
 
 permissions:
@@ -244,6 +244,7 @@ jobs:
 
     # The unbundled app needs the runtime DLL next to the executable.
     - name: Stage ONNX Runtime DLLs next to test binary
+      id: stage_onnx
       shell: pwsh
       run: |
         $src = "${{ github.workspace }}/ort-system-lib/lib"
@@ -290,6 +291,7 @@ jobs:
       run: bun run test:e2e:onboarding-first-run
 
     - name: Run E2E Tests
+      if: inputs.suite != 'onboarding'
       shell: pwsh
       working-directory: ./apps/screenpipe-app-tauri
       env:
@@ -299,6 +301,7 @@ jobs:
         bun run test:e2e
 
     - name: Run Windows Core Recording E2E
+      if: "!cancelled() && steps.stage_onnx.outcome == 'success'"
       shell: pwsh
       working-directory: ./apps/screenpipe-app-tauri
       env:
@@ -852,7 +855,7 @@ jobs:
   macos-e2e-test:
     name: macOS E2E Tests (advisory)
     if: >-
-      (github.event_name == 'workflow_dispatch' && (inputs.suite || 'all') == 'all') ||
+      (github.event_name == 'workflow_dispatch' && ((inputs.suite || 'all') == 'all' || inputs.suite == 'onboarding')) ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')
     # Keep this pinned off macos-latest until GitHub's latest image has a
     # complete clang runtime again. macos-14 is too old for permission-flow's
@@ -960,6 +963,7 @@ jobs:
       run: bun run test:e2e:onboarding-first-run
 
     - name: Run E2E Tests
+      if: inputs.suite != 'onboarding'
       # ADVISORY (non-blocking): the full serial suite (maxInstances:1) with
       # specFileRetries:3 on the slow macos-15 image exceeds the job budget and
       # was killed at the 90-min job timeout every run -> "cancelled" reddened
