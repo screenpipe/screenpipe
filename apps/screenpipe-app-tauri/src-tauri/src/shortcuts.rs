@@ -4,6 +4,20 @@
 
 //! Global keyboard shortcut registration and management.
 
+mod policy;
+
+pub(crate) fn policy_mask() -> u8 {
+    policy::mask(crate::enterprise_policy::is_tray_item_hidden)
+}
+
+pub(crate) fn blocked_by_policy(key: &str) -> bool {
+    policy::blocked(
+        policy_mask(),
+        key,
+        crate::enterprise_policy::is_app_ui_hidden() && crate::enterprise_policy::is_tray_hidden(),
+    )
+}
+
 use std::collections::HashMap;
 
 use serde::Serialize;
@@ -149,7 +163,8 @@ impl ShortcutConfig {
             "star_session" => "starSessionShortcut",
             _ => shortcut_type,
         };
-        self.disabled.contains(&shortcut_type.to_string())
+        blocked_by_policy(frontend_key)
+            || self.disabled.contains(&shortcut_type.to_string())
             || self.disabled.contains(&frontend_key.to_string())
     }
 }

@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { Pencil, X } from "lucide-react";
 import { commands } from "@/lib/utils/tauri";
 import hotkeys from "hotkeys-js";
+import { useManagedPolicy } from "@/lib/hooks/use-managed-policy";
 import { useGT } from "gt-react";
 
 
@@ -35,6 +36,8 @@ const ShortcutRow = ({
 }: ShortcutRowProps) => {
 
   const ui = useGT();
+  const { isSectionHidden } = useManagedPolicy();
+  const blocked = isSectionHidden("hotkey:" + shortcut);
   const reminderShortcutKeys = new Set([
     "showScreenpipeShortcut",
     "showChatShortcut",
@@ -287,7 +290,12 @@ const ShortcutRow = ({
     ? ["Unassigned"]
     : parseKeyboardShortcut(value || "").split("+");
 
+  useEffect(() => {
+    if (blocked) setIsRecording(false);
+  }, [blocked]);
+
   const getShortcutState = (): ShortcutState => {
+    if (blocked) return ShortcutState.DISABLED;
     if (isValueEmpty(value)) return ShortcutState.UNASSIGNED;
     return settings.disabledShortcuts.includes(shortcut as Shortcut)
       ? ShortcutState.DISABLED
@@ -299,9 +307,11 @@ const ShortcutRow = ({
       <div className="space-y-1">
         <h4 className="font-medium">{title}</h4>
         <p className="text-sm text-muted-foreground">{description}</p>
+        {blocked && <p className="text-sm text-muted-foreground">{ui("Disabled by your organization")}</p>}
       </div>
       <div className="flex items-center gap-4">
         <button
+          disabled={blocked}
           data-shortcut-recording={isRecording ? "true" : undefined}
           onClick={() => {
             if (getShortcutState() === ShortcutState.DISABLED) return;
@@ -350,7 +360,7 @@ const ShortcutRow = ({
 
         <Switch
           checked={getShortcutState() === ShortcutState.ENABLED}
-          disabled={getShortcutState() === ShortcutState.UNASSIGNED}
+          disabled={blocked || getShortcutState() === ShortcutState.UNASSIGNED}
           onCheckedChange={async (checked) => {
             if (isRecording) setIsRecording(false);
             if (checked && value) {

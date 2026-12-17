@@ -1927,6 +1927,10 @@ pub fn update_show_screenpipe_shortcut(
 ) -> Result<(), String> {
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
+    if crate::shortcuts::blocked_by_policy("showScreenpipeShortcut") {
+        return Ok(());
+    }
+
     // Unregister all existing shortcuts
     if let Err(e) = app_handle.global_shortcut().unregister_all() {
         info!("failed to unregister shortcuts: {}", e);
@@ -3625,9 +3629,8 @@ fn shortcut_reminder_label(
     setting_key: &str,
     disabled_shortcuts: &[String],
 ) -> String {
-    if disabled_shortcuts
-        .iter()
-        .any(|disabled| disabled == setting_key)
+    if crate::shortcuts::blocked_by_policy(setting_key)
+        || disabled_shortcuts.iter().any(|disabled| disabled == setting_key)
     {
         String::new()
     } else if value.trim().is_empty() {

@@ -98,6 +98,7 @@ fn prefetch_tray_menu_data(app: &AppHandle) -> TrayMenuData {
         .disabled_shortcuts
         .iter()
         .any(|shortcut| shortcut == "showScreenpipeShortcut")
+        || crate::shortcuts::blocked_by_policy("showScreenpipeShortcut")
     {
         show_shortcut.clear();
     }
@@ -105,6 +106,7 @@ fn prefetch_tray_menu_data(app: &AppHandle) -> TrayMenuData {
         .disabled_shortcuts
         .iter()
         .any(|shortcut| shortcut == "searchShortcut")
+        || crate::shortcuts::blocked_by_policy("searchShortcut")
     {
         search_shortcut.clear();
     }
@@ -112,6 +114,7 @@ fn prefetch_tray_menu_data(app: &AppHandle) -> TrayMenuData {
         .disabled_shortcuts
         .iter()
         .any(|shortcut| shortcut == "showChatShortcut")
+        || crate::shortcuts::blocked_by_policy("showChatShortcut")
     {
         chat_shortcut.clear();
     }
