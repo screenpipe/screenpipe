@@ -58,6 +58,8 @@ struct TrayMenuData {
     disable_timeline: bool,
     /// Both audio and vision are disabled in settings — nothing can record.
     all_capture_disabled: bool,
+    /// Regular Quit keeps background search running; expose "Quit completely".
+    keep_search_after_quit: bool,
 }
 
 /// Gather all data needed by `create_dynamic_menu` on the current (non-main)
@@ -159,6 +161,7 @@ fn prefetch_tray_menu_data(app: &AppHandle) -> TrayMenuData {
         app_ui_hidden,
         disable_timeline,
         all_capture_disabled,
+        keep_search_after_quit: settings.keep_search_available_after_quit,
     }
 }
 
@@ -929,6 +932,7 @@ fn snapshot_menu_state(data: &TrayMenuData, effective_status: RecordingStatus) -
         subscription_plan: data.subscription_plan.clone(),
         hd: hd_menu_state(&hd),
         all_capture_disabled: data.all_capture_disabled,
+        keep_search_after_quit: data.keep_search_after_quit,
     }
 }
 
@@ -1089,6 +1093,8 @@ struct MenuState {
     hd: HdMenuState,
     /// Both audio and vision disabled in settings.
     all_capture_disabled: bool,
+    /// Regular Quit keeps background search running.
+    keep_search_after_quit: bool,
 }
 
 /// True when enterprise policy forbids the tray icon from existing at all.
@@ -1528,6 +1534,11 @@ fn create_dynamic_menu(
         }
         menu_builder =
             menu_builder.item(&MenuItemBuilder::with_id("quit", ui_text("Quit screenpipe")).build(app)?);
+        if data.keep_search_after_quit {
+            menu_builder = menu_builder.item(
+                &MenuItemBuilder::with_id("quit_completely", ui_text("Quit completely")).build(app)?,
+            );
+        }
 
         return menu_builder.build().map_err(Into::into);
     }
@@ -1808,6 +1819,13 @@ fn create_dynamic_menu(
             .accelerator("CmdOrCtrl+Q")
             .build(app)?,
     );
+    if data.keep_search_after_quit {
+        menu_builder = menu_builder.item(
+            &MenuItemBuilder::with_id("quit_completely", ui_text("Quit completely"))
+                .accelerator("CmdOrCtrl+Alt+Q")
+                .build(app)?,
+        );
+    }
 
     menu_builder.build().map_err(Into::into)
 }
@@ -1868,6 +1886,13 @@ fn create_workflows_menu(app: &AppHandle, data: &TrayMenuData) -> Result<tauri::
                 .accelerator("CmdOrCtrl+Q")
                 .build(app)?,
         );
+    if data.keep_search_after_quit {
+        menu = menu.item(
+            &MenuItemBuilder::with_id("quit_completely", ui_text("Quit completely"))
+                .accelerator("CmdOrCtrl+Alt+Q")
+                .build(app)?,
+        );
+    }
     menu.build().map_err(Into::into)
 }
 
@@ -1977,6 +2002,7 @@ fn tray_telemetry_item(menu_id: &str) -> Option<(&'static str, &'static str)> {
         "update_now" => Some(("update_now", "app")),
         "book_call" => Some(("book_call", "commercial")),
         "quit" => Some(("quit", "app")),
+        "quit_completely" => Some(("quit_completely", "app")),
         _ => None,
     }
 }
@@ -2438,6 +2464,10 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
         "quit" => {
             debug!("Quit requested");
             process_exit::confirm_and_request_app_quit(app_handle.clone());
+        }
+        "quit_completely" => {
+            debug!("Full quit requested");
+            process_exit::confirm_and_request_full_app_quit(app_handle.clone());
         }
         _ => debug!("Unhandled menu event: {:?}", event.id()),
     }
@@ -2964,5 +2994,20 @@ mod tests {
             assert!(!plan_includes_business(Some(plan)), "{plan} may upsell");
         }
         assert!(!plan_includes_business(None));
+    }
+
+    #[test]
+    fn keep_search_after_quit_change_triggers_tray_menu_refresh() {
+        let mut current = MenuState::default();
+        let next = MenuState {
+            keep_search_after_quit: true,
+            ..current.clone()
+        };
+        assert!(replace_menu_state_if_changed(&mut current, next.clone()));
+        assert!(!menu_state_needs_update(&current, &next));
+        assert_eq!(
+            tray_telemetry_item("quit_completely"),
+            Some(("quit_completely", "app"))
+        );
     }
 }

@@ -1367,6 +1367,14 @@ async fn main() {
                             .accelerator("CmdOrCtrl+Q")
                             .build(app)?,
                     )
+                    .item(
+                        &MenuItemBuilder::with_id(
+                            "quit_app_completely",
+                            localization::ui_text("Quit completely"),
+                        )
+                        .accelerator("CmdOrCtrl+Alt+Q")
+                        .build(app)?,
+                    )
                     .build()?;
 
                 let edit_submenu = SubmenuBuilder::new(app, localization::ui_text("Edit"))
@@ -1423,6 +1431,9 @@ async fn main() {
                         }
                         "quit_app" => {
                             process_exit::confirm_and_request_app_quit(app_handle.clone());
+                        }
+                        "quit_app_completely" => {
+                            process_exit::confirm_and_request_full_app_quit(app_handle.clone());
                         }
                         "close_window" => {
                             let app = app_handle.clone();

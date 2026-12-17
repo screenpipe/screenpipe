@@ -706,8 +706,89 @@ fn hide_app_to_tray(app: &AppHandle) {
     });
 }
 
+/// What a user-initiated Quit dialog button should do.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuitDialogAction {
+    QuitStandard,
+    QuitCompletely,
+    MinimizeToTray,
+    Cancel,
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct QuitDialogPlan {
+    title: String,
+    message: String,
+    buttons: Vec<(String, QuitDialogAction)>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl QuitDialogPlan {
+    /// NSModalResponse for the first added button (`NSAlertFirstButtonReturn`).
+    const FIRST_BUTTON: i64 = 1000;
+
+    fn build(
+        vision_on: bool,
+        audio_on: bool,
+        show_minimize: bool,
+        keep_search: bool,
+        force_full_quit: bool,
+    ) -> Self {
+        use crate::localization::ui_text;
+
+        let title = if force_full_quit {
+            ui_text("Quit screenpipe completely?")
+        } else {
+            ui_text("Quit screenpipe?")
+        };
+
+        let message = quit_message_text(
+            vision_on,
+            audio_on,
+            show_minimize,
+            keep_search,
+            force_full_quit,
+        );
+
+        let mut buttons = Vec::with_capacity(4);
+        if force_full_quit {
+            buttons.push((ui_text("Quit completely"), QuitDialogAction::QuitCompletely));
+        } else {
+            buttons.push((ui_text("Quit screenpipe"), QuitDialogAction::QuitStandard));
+            if keep_search {
+                buttons.push((ui_text("Quit completely"), QuitDialogAction::QuitCompletely));
+            }
+        }
+        if show_minimize {
+            buttons.push((ui_text("Minimize to Tray"), QuitDialogAction::MinimizeToTray));
+        }
+        buttons.push((ui_text("Cancel"), QuitDialogAction::Cancel));
+
+        Self {
+            title,
+            message,
+            buttons,
+        }
+    }
+
+    fn action_for_response(&self, response: i64) -> QuitDialogAction {
+        let Some(index) = response
+            .checked_sub(Self::FIRST_BUTTON)
+            .and_then(|offset| usize::try_from(offset).ok())
+        else {
+            return QuitDialogAction::Cancel;
+        };
+        self.buttons
+            .get(index)
+            .map(|(_, action)| *action)
+            .unwrap_or(QuitDialogAction::Cancel)
+    }
+}
+
 /// Ask the user to confirm before quitting (native dialog), then run
-/// [`request_app_quit`] on confirm.
+/// [`request_app_quit`] on confirm (or full exit if they choose Quit completely).
 ///
 /// Modeled on Ghostty's quit flow (`applicationShouldTerminate` →
 /// `needsConfirmQuit`): the dialog only appears when quitting would actually
@@ -715,8 +796,10 @@ fn hide_app_to_tray(app: &AppHandle) {
 /// command; our equivalent is an active recording (`capture_intended`). A
 /// stopped or never-started capture quits silently.
 ///
-/// Offers Quit / Minimize to Tray / Cancel — this is a tray app, so backing
-/// out into the tray is a first-class choice.
+/// Offers Quit / (Quit completely when search stays running) / Minimize to Tray /
+/// Cancel — this is a tray app, so backing out into the tray is a first-class
+/// choice, and Quit completely releases the app bundle for manual reinstall
+/// without changing the user's saved search-after-quit preference (#8234).
 ///
 /// Only user-initiated quit paths (app menu Cmd+Q, tray Quit, dock Quit via
 /// `ExitRequested`) go through here — programmatic paths (updater restart,
@@ -724,6 +807,19 @@ fn hide_app_to_tray(app: &AppHandle) {
 /// they never block on a dialog.
 #[cfg(target_os = "macos")]
 pub fn confirm_and_request_app_quit(app: AppHandle) {
+    confirm_quit_with_mode(app, false);
+}
+
+/// Ask the user to confirm (when recording is active), then fully exit the
+/// process without modifying the saved `keep_search_available_after_quit`
+/// setting (#8234).
+#[cfg(target_os = "macos")]
+pub fn confirm_and_request_full_app_quit(app: AppHandle) {
+    confirm_quit_with_mode(app, true);
+}
+
+#[cfg(target_os = "macos")]
+fn confirm_quit_with_mode(app: AppHandle, force_full_quit: bool) {
     if QUIT_TEARDOWN_STARTED.load(Ordering::SeqCst) {
         return;
     }
@@ -740,7 +836,11 @@ pub fn confirm_and_request_app_quit(app: AppHandle) {
         .unwrap_or(false);
     if !recording_active {
         info!("Quit requested with no active recording — skipping confirmation");
-        request_app_quit(app);
+        if force_full_quit {
+            request_user_full_app_quit(app);
+        } else {
+            request_app_quit(app);
+        }
         return;
     }
 
@@ -751,7 +851,19 @@ pub fn confirm_and_request_app_quit(app: AppHandle) {
     // Offer "Minimize to Tray" only when there is something to minimize;
     // with all windows already hidden it would be a dead button.
     let show_minimize = any_window_visible(&app);
-    let message = quit_message(&app, show_minimize);
+    let keep_search = crate::search_only::keep_after_quit(&app);
+    let (audio_on, vision_on) = crate::store::SettingsStore::get(&app)
+        .ok()
+        .flatten()
+        .map(|s| (!s.recording.disable_audio, !s.recording.disable_vision))
+        .unwrap_or((true, true));
+    let plan = QuitDialogPlan::build(
+        vision_on,
+        audio_on,
+        show_minimize,
+        keep_search,
+        force_full_quit,
+    );
 
     // Tray quit can fire while the app is inactive (or Accessory / tray-only),
     // which would leave the alert buried behind other apps.
@@ -763,7 +875,7 @@ pub fn confirm_and_request_app_quit(app: AppHandle) {
         // dialog routes through rfd's CFUserNotificationDisplayAlert, which
         // ignores the app icon and renders a generic caution triangle. NSAlert
         // uses the app icon and gives the centered, app-modal look.
-        show_quit_alert(&app_for_closure, show_minimize, &message);
+        show_quit_alert(&app_for_closure, &plan);
     });
     if dispatched.is_err() {
         QUIT_CONFIRM_SHOWING.store(false, Ordering::SeqCst);
@@ -771,18 +883,44 @@ pub fn confirm_and_request_app_quit(app: AppHandle) {
 }
 
 /// Informative text for the quit dialog. Names exactly what stops (so the user
-/// is not warned about recording they turned off), then nudges toward Minimize
-/// to Tray as the keep-recording option when that button is offered. Falls back
-/// to the both-on wording when settings can't be read.
-#[cfg(target_os = "macos")]
-fn quit_message(app: &AppHandle, show_minimize: bool) -> String {
+/// is not warned about recording they turned off), explains when regular Quit
+/// keeps background search running, and nudges toward Minimize to Tray as the
+/// keep-recording option when that button is offered.
+#[cfg(any(target_os = "macos", test))]
+fn quit_message_text(
+    vision_on: bool,
+    audio_on: bool,
+    show_minimize: bool,
+    keep_search: bool,
+    force_full_quit: bool,
+) -> String {
     use crate::localization::ui_text;
 
-    let (audio_on, vision_on) = crate::store::SettingsStore::get(app)
-        .ok()
-        .flatten()
-        .map(|s| (!s.recording.disable_audio, !s.recording.disable_vision))
-        .unwrap_or((true, true));
+    if force_full_quit {
+        return match (vision_on, audio_on, show_minimize) {
+            (true, true, true) => ui_text("Screen and audio recording will stop, and background search will exit completely. Minimize to Tray to keep recording in the background."),
+            (true, false, true) => ui_text("Screen recording will stop, and background search will exit completely. Minimize to Tray to keep recording in the background."),
+            (false, true, true) => ui_text("Audio recording will stop, and background search will exit completely. Minimize to Tray to keep recording in the background."),
+            (false, false, true) => ui_text("All recording will stop, and background search will exit completely. Minimize to Tray to keep recording in the background."),
+            (true, true, false) => ui_text("Screen and audio recording will stop, and background search will exit completely."),
+            (true, false, false) => ui_text("Screen recording will stop, and background search will exit completely."),
+            (false, true, false) => ui_text("Audio recording will stop, and background search will exit completely."),
+            (false, false, false) => ui_text("All recording will stop, and background search will exit completely."),
+        };
+    }
+
+    if keep_search {
+        return match (vision_on, audio_on, show_minimize) {
+            (true, true, true) => ui_text("Screen and audio recording will stop, while search stays available in the background. Choose Quit completely to close the app fully, or Minimize to Tray to keep recording."),
+            (true, false, true) => ui_text("Screen recording will stop, while search stays available in the background. Choose Quit completely to close the app fully, or Minimize to Tray to keep recording."),
+            (false, true, true) => ui_text("Audio recording will stop, while search stays available in the background. Choose Quit completely to close the app fully, or Minimize to Tray to keep recording."),
+            (false, false, true) => ui_text("All recording will stop, while search stays available in the background. Choose Quit completely to close the app fully, or Minimize to Tray to keep recording."),
+            (true, true, false) => ui_text("Screen and audio recording will stop, while search stays available in the background. Choose Quit completely to close the app fully."),
+            (true, false, false) => ui_text("Screen recording will stop, while search stays available in the background. Choose Quit completely to close the app fully."),
+            (false, true, false) => ui_text("Audio recording will stop, while search stays available in the background. Choose Quit completely to close the app fully."),
+            (false, false, false) => ui_text("All recording will stop, while search stays available in the background. Choose Quit completely to close the app fully."),
+        };
+    }
 
     // Translate complete sentences so each locale can choose its own word order.
     match (vision_on, audio_on, show_minimize) {
@@ -801,15 +939,10 @@ fn quit_message(app: &AppHandle, show_minimize: bool) -> String {
 /// the choice. Must be called on the main thread (via `run_on_main_thread`);
 /// `runModal` spins a nested modal loop until the user responds.
 #[cfg(target_os = "macos")]
-fn show_quit_alert(app: &AppHandle, show_minimize: bool, message: &str) {
-    use crate::localization::ui_text;
+fn show_quit_alert(app: &AppHandle, plan: &QuitDialogPlan) {
     use objc::{class, msg_send, sel, sel_impl};
     use tauri_nspanel::cocoa::base::{id, nil};
     use tauri_nspanel::cocoa::foundation::NSString;
-
-    // NSModalResponse for the first/second added button.
-    const FIRST_BUTTON: i64 = 1000;
-    const SECOND_BUTTON: i64 = 1001;
 
     unsafe {
         let ns_app: id = msg_send![class!(NSApplication), sharedApplication];
@@ -819,23 +952,21 @@ fn show_quit_alert(app: &AppHandle, show_minimize: bool, message: &str) {
         // NSAlertStyleInformational — app icon, never a caution-triangle badge.
         let _: () = msg_send![alert, setAlertStyle: 1i64];
 
-        let title = NSString::alloc(nil).init_str(&ui_text("Quit screenpipe?"));
+        let title = NSString::alloc(nil).init_str(&plan.title);
         let _: () = msg_send![alert, setMessageText: title];
-        let message = NSString::alloc(nil).init_str(message);
+        let message = NSString::alloc(nil).init_str(&plan.message);
         let _: () = msg_send![alert, setInformativeText: message];
 
-        let quit = NSString::alloc(nil).init_str(&ui_text("Quit screenpipe"));
-        let _: id = msg_send![alert, addButtonWithTitle: quit];
-        if show_minimize {
-            let minimize = NSString::alloc(nil).init_str(&ui_text("Minimize to Tray"));
-            let _: id = msg_send![alert, addButtonWithTitle: minimize];
+        for (label, action) in &plan.buttons {
+            let button_title = NSString::alloc(nil).init_str(label);
+            let button: id = msg_send![alert, addButtonWithTitle: button_title];
+            if *action == QuitDialogAction::Cancel {
+                // AppKit infers Escape from the literal English "Cancel". Keep the
+                // safe keyboard action explicit when that title is translated.
+                let escape = NSString::alloc(nil).init_str("\u{1b}");
+                let _: () = msg_send![button, setKeyEquivalent: escape];
+            }
         }
-        let cancel = NSString::alloc(nil).init_str(&ui_text("Cancel"));
-        let cancel_button: id = msg_send![alert, addButtonWithTitle: cancel];
-        // AppKit infers Escape from the literal English "Cancel". Keep the
-        // safe keyboard action explicit when that title is translated.
-        let escape = NSString::alloc(nil).init_str("\u{1b}");
-        let _: () = msg_send![cancel_button, setKeyEquivalent: escape];
 
         // Packaged builds inherit the bundle icon automatically; a bare dev
         // binary has none, so load the repo icon explicitly.
@@ -855,13 +986,17 @@ fn show_quit_alert(app: &AppHandle, show_minimize: bool, message: &str) {
         let response: i64 = msg_send![alert, runModal];
         QUIT_CONFIRM_SHOWING.store(false, Ordering::SeqCst);
 
-        match response {
-            FIRST_BUTTON => request_app_quit(app.clone()),
-            SECOND_BUTTON if show_minimize => {
+        match plan.action_for_response(response) {
+            QuitDialogAction::QuitStandard => request_app_quit(app.clone()),
+            QuitDialogAction::QuitCompletely => {
+                info!("Quit dialog: exiting completely without changing search preference");
+                request_user_full_app_quit(app.clone());
+            }
+            QuitDialogAction::MinimizeToTray => {
                 info!("Quit dialog: minimizing to tray instead");
                 hide_app_to_tray(app);
             }
-            _ => info!("Quit cancelled by user"),
+            QuitDialogAction::Cancel => info!("Quit cancelled by user"),
         }
     }
 }
@@ -869,6 +1004,11 @@ fn show_quit_alert(app: &AppHandle, show_minimize: bool, message: &str) {
 #[cfg(not(target_os = "macos"))]
 pub fn confirm_and_request_app_quit(app: AppHandle) {
     request_app_quit(app);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn confirm_and_request_full_app_quit(app: AppHandle) {
+    request_user_full_app_quit(app);
 }
 
 /// User Quit may retain search. Programmatic exit, OS logout, and updater
@@ -879,6 +1019,12 @@ pub fn request_app_quit(app: AppHandle) {
     } else {
         request_full_app_quit_with_reason(app, "user_quit");
     }
+}
+
+/// User-initiated full process exit ("Quit completely"). Releases the app
+/// bundle immediately without changing `keep_search_available_after_quit`.
+pub fn request_user_full_app_quit(app: AppHandle) {
+    request_full_app_quit_with_reason(app, "user_quit");
 }
 
 /// Full exit for confirmed opt-out Quit, updater handoffs, and failed teardown.
@@ -1051,5 +1197,79 @@ mod tests {
 
         assert_eq!(output.status.code(), Some(127));
         assert_eq!(output.stdout, b"started");
+    }
+
+    #[test]
+    fn quit_dialog_plan_offers_quit_completely_when_search_stays_running() {
+        let plan = super::QuitDialogPlan::build(true, true, true, true, false);
+        assert!(
+            plan.message.contains("search stays available in the background"),
+            "expected explanation of background search, got: {}",
+            plan.message
+        );
+        assert_eq!(
+            plan.buttons.iter().map(|(_, a)| *a).collect::<Vec<_>>(),
+            vec![
+                super::QuitDialogAction::QuitStandard,
+                super::QuitDialogAction::QuitCompletely,
+                super::QuitDialogAction::MinimizeToTray,
+                super::QuitDialogAction::Cancel,
+            ]
+        );
+        assert_eq!(
+            plan.action_for_response(super::QuitDialogPlan::FIRST_BUTTON),
+            super::QuitDialogAction::QuitStandard
+        );
+        assert_eq!(
+            plan.action_for_response(super::QuitDialogPlan::FIRST_BUTTON + 1),
+            super::QuitDialogAction::QuitCompletely
+        );
+        assert_eq!(
+            plan.action_for_response(super::QuitDialogPlan::FIRST_BUTTON + 2),
+            super::QuitDialogAction::MinimizeToTray
+        );
+        assert_eq!(
+            plan.action_for_response(super::QuitDialogPlan::FIRST_BUTTON + 3),
+            super::QuitDialogAction::Cancel
+        );
+        assert_eq!(
+            plan.action_for_response(0),
+            super::QuitDialogAction::Cancel
+        );
+    }
+
+    #[test]
+    fn quit_dialog_plan_omits_duplicate_quit_completely_when_search_after_quit_disabled() {
+        let plan = super::QuitDialogPlan::build(true, false, false, false, false);
+        assert_eq!(
+            plan.buttons.iter().map(|(_, a)| *a).collect::<Vec<_>>(),
+            vec![
+                super::QuitDialogAction::QuitStandard,
+                super::QuitDialogAction::Cancel,
+            ]
+        );
+        assert!(!plan.message.contains("search stays available"));
+    }
+
+    #[test]
+    fn quit_dialog_plan_forced_full_quit_targets_complete_exit() {
+        let plan = super::QuitDialogPlan::build(true, true, false, true, true);
+        assert_eq!(plan.title, "Quit screenpipe completely?");
+        assert!(plan.message.contains("background search will exit completely"));
+        assert_eq!(
+            plan.buttons.iter().map(|(_, a)| *a).collect::<Vec<_>>(),
+            vec![
+                super::QuitDialogAction::QuitCompletely,
+                super::QuitDialogAction::Cancel,
+            ]
+        );
+        assert_eq!(
+            plan.action_for_response(super::QuitDialogPlan::FIRST_BUTTON),
+            super::QuitDialogAction::QuitCompletely
+        );
+        assert_eq!(
+            plan.action_for_response(super::QuitDialogPlan::FIRST_BUTTON + 1),
+            super::QuitDialogAction::Cancel
+        );
     }
 }
