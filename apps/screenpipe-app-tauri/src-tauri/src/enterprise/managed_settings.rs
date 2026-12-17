@@ -557,6 +557,26 @@ mod tests {
     }
 
     #[test]
+    fn search_after_quit_applies_without_restart_and_releases_to_employee_choice() {
+        let key = "keepSearchAvailableAfterQuit";
+        let initial = json!({ (key): true });
+        let (off, restart) = reconcile(&policy(json!({ (key): "false" })), &initial);
+        assert!(!restart);
+        assert_eq!(off[key], false);
+        assert_eq!(off[MANAGED_SETTINGS][key], false);
+
+        let (released, restart) = reconcile(&HashMap::new(), &off);
+        assert!(!restart);
+        assert!(released[MANAGED_SETTINGS].get(key).is_none());
+        assert_eq!(released[key], false);
+
+        let (on, restart) = reconcile(&policy(json!({ (key): "true" })), &released);
+        assert!(!restart);
+        assert_eq!(on[key], true);
+        assert_eq!(on[MANAGED_SETTINGS][key], true);
+    }
+
+    #[test]
     fn update_policy_persists_without_a_webview_and_treats_mdm_as_manual_and_preserves_employee_choice(
     ) {
         let root = tempfile::tempdir().unwrap();
