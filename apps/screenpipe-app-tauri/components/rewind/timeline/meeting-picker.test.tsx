@@ -42,6 +42,14 @@ describe("timeline meeting picker", () => {
 		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
+	it("finds another named speaker on the same device without speaker IDs", () => {
+		showPicker("all", [{ ...meeting, audioEntries: meeting.audioEntries.map((entry, i) => ({
+			...entry, speaker_name: i ? "Ravi" : "Elena",
+		})) }]);
+		fireEvent.change(screen.getByRole("searchbox"), { target: { value: "ravi" } });
+		expect(screen.getByText("Elena, Ravi")).toBeVisible();
+	});
+
 	it("keeps the clear action accessible when no results match", () => {
 		const change = showPicker("call");
 		fireEvent.change(screen.getByRole("searchbox"), { target: { value: "unknown" } });
