@@ -209,7 +209,7 @@ export function TimelineControls({
 
 
 			{/* Center section - Timeline controls */}
-			<div className={`flex max-w-full flex-wrap items-center justify-center gap-1 rounded-xl border border-border bg-background/95 p-1 shadow-lg backdrop-blur-md ${embedded ? "mt-1" : "mt-8"}`}>
+			<div className={`flex max-w-full flex-wrap items-center justify-center gap-1 rounded-lg border border-border bg-background/95 p-1 shadow-lg backdrop-blur-md ${embedded ? "mt-1" : "mt-8"}`}>
 				<div className="flex items-center h-8">
 					<Button
 						variant="ghost"
@@ -381,7 +381,7 @@ export function TimelineControls({
 					</button>
 				)}
 
-				{meetingPicker && <MeetingPicker {...meetingPicker} />}
+				{meetingPicker && <MeetingPicker {...meetingPicker} day={currentTime ?? currentDate} />}
 
 				{onChatClick && (
 					<button

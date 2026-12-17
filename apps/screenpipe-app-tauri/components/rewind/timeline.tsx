@@ -1414,7 +1414,15 @@ export default function Timeline({ embedded = false, onDismiss }: {
 						onDateChange={handleDateChange}
 						onJumpToday={handleJumpToday}
 						onSearchClick={() => openSearch(true)}
-						meetingPicker={{ meetings, selectedMeeting, onMeetingChange: handleMeetingChange }}
+						meetingPicker={{
+							meetings,
+							selectedMeeting,
+							onMeetingChange: handleMeetingChange,
+							onTranscript: id => {
+								handleMeetingChange(id);
+								setShowAudioTranscript(true);
+							},
+						}}
 						onChatClick={embedded ? undefined : () => commands.showWindow("Chat")}
 						embedded={embedded}
 						isPlaying={isPlaying}
@@ -1680,6 +1688,7 @@ export default function Timeline({ embedded = false, onDismiss }: {
 							meetings={meetings}
 							selectedMeeting={selectedMeeting}
 							onMeetingChange={handleMeetingChange}
+							onClearFilters={resetFilters}
 							onRefresh={handleRefresh}
 							filtersRef={filtersRef}
 							scrubberRef={scrubberRef}

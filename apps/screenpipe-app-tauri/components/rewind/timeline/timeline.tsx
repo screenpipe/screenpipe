@@ -16,6 +16,8 @@ import { commands } from "@/lib/utils/tauri";
 import { emit } from "@tauri-apps/api/event";
 import { PipeAIIcon } from "@/components/pipe-ai-icon";
 import { type TemplatePipe } from "@/lib/hooks/use-pipes";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { SlidersHorizontal } from "lucide-react";
 import { AppContextPopover } from "./app-context-popover";
 import { TimelineTagToolbar } from "./timeline-tag-toolbar";
 import { extractDomain, FaviconImg } from "./favicon-utils";
@@ -144,6 +146,7 @@ interface TimelineSliderProps {
 	selectedMeeting?: string; // "all" or a meeting id
 	onMeetingChange?: (meetingId: string) => void;
 	onRefresh?: () => void;
+	onClearFilters?: () => void;
 	/** Ref attached to the filter column — used for Live Text click guard */
 	filtersRef?: React.MutableRefObject<HTMLDivElement | null>;
 	/** Ref attached to the scrubber area — used for Live Text click guard */
@@ -408,6 +411,7 @@ export const TimelineSlider = ({
 	selectedMeeting = "all",
 	onMeetingChange,
 	onRefresh,
+	onClearFilters,
 	filtersRef,
 	scrubberRef,
 	isWheelNavigating = false,
@@ -1196,6 +1200,49 @@ export const TimelineSlider = ({
 				dir="ltr"
 				onMouseLeave={() => setExpandedFilterSection(null)}
 			>
+				{onClearFilters && (
+					<Popover>
+						<PopoverTrigger asChild>
+							<button type="button" aria-label={ui("Filters")} title={ui("Filters")}
+								className="rounded-md border bg-background/90 p-1.5 hover:bg-muted">
+								<SlidersHorizontal className="h-3.5 w-3.5" />
+							</button>
+						</PopoverTrigger>
+						<PopoverContent side="right" align="start" collisionPadding={12} dir="ltr"
+							onWheel={event => event.stopPropagation()}
+							className="z-[200] max-h-[var(--radix-popover-content-available-height)] w-[min(360px,calc(100vw-24px))] overflow-auto rounded-lg">
+							<div className="mb-4 flex items-center justify-between">
+								<h2 className="text-sm font-semibold">{ui("Filters")}</h2>
+								<button type="button" className="text-xs underline underline-offset-4" onClick={onClearFilters}>
+									{ui("Clear filters")}
+								</button>
+							</div>
+							<div className="grid grid-cols-2 gap-3">
+								{([
+									[ui("App"), viewportAppNames, selectedAppName, onAppChange],
+									[ui("Display"), allDeviceIds, selectedDeviceId, onDeviceChange],
+									[ui("Website"), viewportDomains, selectedDomain, onDomainChange],
+									[ui("Speaker"), viewportSpeakers, selectedSpeaker, onSpeakerChange],
+									[ui("Tag"), viewportTags, selectedTag, onTagChange],
+									[ui("Meeting"), meetings.map(call => call.id), selectedMeeting, onMeetingChange],
+								] as const).map(([label, options, value, change]) => (
+									<label key={label} className="min-w-0 space-y-1 text-xs text-muted-foreground">
+										<span>{label}</span>
+										<select className="h-9 w-full rounded-md border bg-background px-2 text-foreground"
+											value={value} disabled={!change || (!options.length && value === "all")}
+											onChange={event => change?.(event.target.value)}>
+											<option value="all">{ui("All")}</option>
+											{Array.from(new Set([...options, value])).filter(item => item !== "all").map(item => {
+												const call = change === onMeetingChange ? meetings.find(m => m.id === item) : null;
+												return <option key={item} value={item}>{call ? call.startTime.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : item}</option>;
+											})}
+										</select>
+									</label>
+								))}
+							</div>
+						</PopoverContent>
+					</Popover>
+				)}
 				{/* Refresh row */}
 				{onRefresh && (
 					<button

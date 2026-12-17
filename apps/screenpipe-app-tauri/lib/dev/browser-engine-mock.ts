@@ -422,7 +422,15 @@ export function mockLocalApiResponse(
       url.searchParams.get("content_type") === "audio"
     ) {
       const offset = Number(url.searchParams.get("offset")) || 0;
-      const data = offset > 0 ? [] : mockMeetingAudioRows();
+      const query = url.searchParams.get("q")?.trim().toLowerCase();
+      const start = url.searchParams.get("start_time");
+      const end = url.searchParams.get("end_time");
+      const data = offset > 0 ? [] : mockMeetingAudioRows().filter(({ content }) => {
+        if (!query) return true;
+        const time = Date.parse(content.timestamp);
+        return content.transcription.toLowerCase().includes(query)
+          && (!start || time >= Date.parse(start)) && (!end || time <= Date.parse(end));
+      });
       return Response.json({
         data,
         pagination: { limit: data.length, offset, total: data.length },
@@ -880,7 +888,7 @@ function mockMeeting() {
     meeting_end: end.toISOString(),
     meeting_app: "google meet",
     title: "sample meeting",
-    attendees: JSON.stringify(["sample person", "another person"]),
+    attendees: "sample person, another person",
     note: [
       "first note line from the sample meeting",
       "",
