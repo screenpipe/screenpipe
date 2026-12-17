@@ -37,7 +37,12 @@ export function MeetingPicker({ meetings, day, selectedMeeting, onMeetingChange,
 		call.startTime.toDateString() === dayKey || call.endTime.toDateString() === dayKey
 	), [meetings, dayKey]);
 	const matches = useMemo(() => open ? calls.flatMap((meeting) => {
-		const names = Array.from(meeting.speakers.values(), (speaker) => speaker.name).join(", ");
+		// Older recordings can group several named speakers under one audio device.
+		const labels = new Set(Array.from(meeting.speakers.values(), (speaker) => speaker.name));
+		for (const entry of meeting.audioEntries) {
+			if (entry.speaker_id == null && entry.speaker_name) labels.add(entry.speaker_name);
+		}
+		const names = Array.from(labels).join(", ");
 		const entry = needle && !names.toLocaleLowerCase(locale).includes(needle)
 			? meeting.audioEntries.find((item) => item.transcription.toLocaleLowerCase(locale).includes(needle))
 			: meeting.audioEntries[0];

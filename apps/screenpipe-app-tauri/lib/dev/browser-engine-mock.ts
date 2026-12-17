@@ -565,7 +565,7 @@ function mockMeetingAudioRows() {
       speaker:
         turn.device === "input"
           ? null
-          : { id: 700 + index, name: turn.speaker },
+          : { id: turn.speaker === "sample person" ? 700 : 701, name: turn.speaker },
     },
   }));
 }
@@ -975,6 +975,7 @@ export function mockTimelineFrames(start: string, end: string) {
           audio_file_path: content.file_path,
           device_name: input ? "Microphone" : "System audio",
           is_input: input,
+          speaker_id: content.speaker?.id,
           speaker_name: input ? "You" : content.speaker?.name,
           transcription: content.transcription,
           duration_secs: 15,
