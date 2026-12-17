@@ -259,12 +259,13 @@ export default function GeneralSettings() {
                   </Label>
                   <p className="text-xs text-muted-foreground">
                     {gt(
-                      "Quitting stops recording and closes the window. Screenpipe keeps running in the background so connected tools can search your saved history.",
+                      "Quit stops recording. When this is on, connected tools can still search your saved history. When off, Screenpipe exits fully.",
                     )}
                   </p>
                 </div>
               </div>
-              <Switch
+              <ManagedSwitch
+                settingKey="keepSearchAvailableAfterQuit"
                 id="keep-search-after-quit"
                 checked={settings?.keepSearchAvailableAfterQuit ?? true}
                 onCheckedChange={(checked) =>

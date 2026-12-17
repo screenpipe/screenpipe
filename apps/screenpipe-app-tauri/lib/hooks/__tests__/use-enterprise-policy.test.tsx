@@ -400,6 +400,19 @@ describe("enterprise policy runtime manual activation", () => {
     );
   });
 
+  it("locks background search off without stopping ongoing recording", async () => {
+    mocks.commands.getEnterpriseLicenseKey.mockResolvedValue(KEY);
+    mockEnterpriseApi({
+      policy: { lockedSettings: { keepSearchAvailableAfterQuit: "false" } },
+    });
+
+    const { result } = await renderEnterprisePolicy();
+    await waitFor(() => expect(result.current.isEnterpriseAuthenticated).toBe(true));
+    expect(result.current.isSettingLocked("keepSearchAvailableAfterQuit")).toBe(true);
+    expect(result.current.getManagedValue("keepSearchAvailableAfterQuit")).toBe("false");
+    expect(mocks.commands.stopScreenpipe).not.toHaveBeenCalled();
+  });
+
   it("shows explicit startup enforcement while Rust owns the settings write", async () => {
     mocks.commands.getEnterpriseLicenseKey.mockResolvedValue(KEY);
     Object.assign(mocks.settings, { autoStartEnabled: false });
