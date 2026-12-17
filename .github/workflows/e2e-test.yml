@@ -14,19 +14,25 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      timeline_only:
+        description: Run only the native Mac timeline suite
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.timeline_only || false }}
   # Only the newest push or PR revision can describe the current tree.
   # Keep scheduled/manual runs separate via event_name.
   cancel-in-progress: true
 
 jobs:
   changes:
+    if: inputs.timeline_only != true
     name: Route desktop E2E
     runs-on: ubuntu-latest
     outputs:
@@ -63,7 +69,7 @@ jobs:
   windows-e2e-test:
     name: Windows E2E Tests (advisory)
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && inputs.timeline_only != true) ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: windows-2022
     continue-on-error: true
@@ -331,7 +337,7 @@ jobs:
   linux-e2e-test:
     name: Linux E2E Tests (advisory)
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && inputs.timeline_only != true) ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')
     # Pinned to ubuntu-24.04: the Ubuntu 26 base removed the package this
     # suite needs (`webkit2gtk-driver`, renamed upstream to
@@ -834,6 +840,8 @@ jobs:
           bun-version: 1.4.2
       - name: Check streaming, rendering, window interaction and FFI
         working-directory: apps/screenpipe-app-tauri
+        env:
+          SCREENPIPE_TIMELINE_BUNDLED_TEST: "1"
         run: |
           bun run test:timeline --stream
           bun run test:timeline
@@ -841,7 +849,7 @@ jobs:
   macos-e2e-test:
     name: macOS E2E Tests (advisory)
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && inputs.timeline_only != true) ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')
     # Keep this pinned off macos-latest until GitHub's latest image has a
     # complete clang runtime again. macos-14 is too old for permission-flow's
@@ -998,7 +1006,7 @@ jobs:
     needs: [changes, linux-wayland-e2e-test]
     # A superseding main push cancels the old workflow. Keep that required
     # check skipped instead of manufacturing a failure from "cancelled".
-    if: ${{ always() && !cancelled() }}
+    if: ${{ always() && !cancelled() && inputs.timeline_only != true }}
     runs-on: ubuntu-latest
     steps:
       - name: Verify routed check

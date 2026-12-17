@@ -623,6 +623,14 @@ private func testZoom() {
     for _ in 0..<200 { s.step() }
     expectClose(s.zoom, 2, "smoothing converges", tolerance: 0.0001)
 
+    var slow = TimelineZoomState(zoom: 1, target: 2)
+    slow.step(elapsed: 0.1)
+    var normal = TimelineZoomState(zoom: 1, target: 2)
+    for _ in 0..<6 { normal.step() }
+    expectClose(slow.zoom, normal.zoom, "coalesced ticks preserve smoothing", tolerance: 0.0001)
+    slow.step(elapsed: 1.0)
+    expect(slow.zoom == slow.target, "a delayed timer settles at the exact target")
+
     // Wheel with a modifier zooms; the sign is inverted.
     var w = TimelineZoomState()
     w.applyWheel(deltaY: -50)

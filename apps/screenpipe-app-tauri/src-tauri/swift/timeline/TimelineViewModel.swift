@@ -279,6 +279,7 @@ final class TimelineViewModel: ObservableObject {
     private var flushTimer: Timer?
     private var healthTimer: Timer?
     private var zoomTimer: Timer?
+    private var lastZoomTick: TimeInterval = 0
     private var playbackTimer: Timer?
     /// Meeting detection is derived from transcript-bearing frames and can be
     /// coalesced independently of the 500 ms frame-paint flush. Initial day
@@ -483,6 +484,7 @@ final class TimelineViewModel: ObservableObject {
     /// thread continuously and rebuild SwiftUI bodies for no visible change.
     private func startZoomTimerIfNeeded() {
         guard zoomTimer == nil, zoom.zoom != zoom.target else { return }
+        lastZoomTick = ProcessInfo.processInfo.systemUptime
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -491,7 +493,9 @@ final class TimelineViewModel: ObservableObject {
                     self.zoomTimer = nil
                     return
                 }
-                self.zoom.step()
+                let now = ProcessInfo.processInfo.systemUptime
+                self.zoom.step(elapsed: now - self.lastZoomTick)
+                self.lastZoomTick = now
                 if self.zoom.zoom == self.zoom.target {
                     self.zoomTimer?.invalidate()
                     self.zoomTimer = nil
