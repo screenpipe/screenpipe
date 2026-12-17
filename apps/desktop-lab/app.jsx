@@ -894,6 +894,20 @@ function DesktopWindow({ win, hide, expand, children }) {
     </div>
   );
 }
+// One click can reset the desktop, open a scene and update its filters.
+// Batch these writes so fast navigation stays below WebKit's history limit.
+let pendingLocation;
+function updateLocation(target) {
+  const scheduled = !!pendingLocation;
+  pendingLocation = new URL(target, pendingLocation ?? location.href);
+  if (scheduled) return;
+  queueMicrotask(() => {
+    const url = pendingLocation;
+    pendingLocation = undefined;
+    if (url.href !== location.href) history.replaceState(null, "", url);
+  });
+}
+
 function App() {
   const [eventId, event] = state("");
   const [eventClock, clock] = state("5:30 PM");
@@ -910,7 +924,7 @@ function App() {
     pickCall(null);
     event(id);
     replay((v) => v + 1);
-    history.replaceState(null, "", "#event/" + id);
+    updateLocation("#event/" + id);
   }
   function follow(id, m = meetings[0][0]) {
     reset();
@@ -1587,7 +1601,7 @@ function App() {
     return () => clearTimeout(timer);
   }, [playing, minute]);
   useEffect(() => {
-    const url = new URL(location.href);
+    const url = new URL(pendingLocation ?? location.href);
 
     url.searchParams.set("day", dates[dateIndex].num);
     if (!taskbar) url.searchParams.set("taskbar", "hide");
@@ -1601,7 +1615,7 @@ function App() {
       url.searchParams.set("assistant", assistant.toLowerCase());
     else url.searchParams.delete("assistant");
 
-    if (location.protocol !== "file:") history.replaceState(null, "", url);
+    if (location.protocol !== "file:") updateLocation(url);
   }, [win, mode, dock, taskbar, dateIndex, assistant]);
   useEffect(() => {
     function wheel(e) {
@@ -1681,7 +1695,7 @@ function App() {
     play(false);
     set(p);
     copy(false);
-    history.replaceState(null, "", "#" + encodeURIComponent(p));
+    updateLocation("#" + encodeURIComponent(p));
     document.querySelector("main")?.scrollTo(0, 0);
     document.querySelector(".form")?.scrollTo(0, 0);
     document.querySelector(".setup")?.scrollTo(0, 0);

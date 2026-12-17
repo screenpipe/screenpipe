@@ -17,6 +17,16 @@ try {
     await page.route(/^https?:/, route => route.abort());
     const base = new URL("./dist/index.html", import.meta.url);
     base.searchParams.set("os", os);
+    // WebKit can reject bursts of history writes. A single event should
+    // publish its final link without an intermediate Desktop hash.
+    await page.addInitScript(() => {
+      const replace = history.replaceState.bind(history);
+      window.labWrites = [];
+      history.replaceState = (...args) => {
+        window.labWrites.push(new URL(args[2], location.href).hash);
+        return replace(...args);
+      };
+    });
     await page.goto(base.href + "#Timeline");
     await page.locator(".lab").click();
     const options = label => page.getByLabel(label, { exact: true })
@@ -40,8 +50,10 @@ try {
       frame: "Timeline", time: "Timeline", range: "Timeline", storage: "Storage & retention",
     };
     for (const event of events) {
+      await page.evaluate(() => { window.labWrites = []; });
       await page.getByLabel("Trigger event", { exact: true }).selectOption(event);
       await page.locator('.app[data-event="' + event + '"] .eventBody').waitFor();
+      assert.deepEqual(await page.evaluate(() => window.labWrites), ["#event/" + event]);
       if (output && event === "upcoming") await page.screenshot({animations: "disabled", path: output + "/" + os + "-alert.png"});
       await page.locator(".eventBody").click();
       if (destinations[event]) {
