@@ -377,6 +377,10 @@ pub async fn run_server(app_handle: tauri::AppHandle, port: u16, reserved_listen
     let app = app
         .route("/e2e/search-only/state", axum::routing::get(e2e_search_only_state))
         .route("/e2e/search-only/quit", axum::routing::post(e2e_search_only_quit))
+        .route(
+            "/e2e/search-only/quit-completely",
+            axum::routing::post(e2e_search_only_quit_completely),
+        )
         .route("/e2e/search-only/reopen", axum::routing::post(e2e_search_only_reopen))
         .route("/e2e/search-only/resume", axum::routing::post(e2e_search_only_resume))
         .route("/e2e/search-only/stop-server", axum::routing::post(e2e_search_only_stop_server))
@@ -697,6 +701,13 @@ async fn e2e_search_only_state(State(state): State<ServerState>) -> impl IntoRes
 async fn e2e_search_only_quit(State(state): State<ServerState>) -> impl IntoResponse {
     // The same action chosen by the native Quit confirmation's first button.
     crate::process_exit::request_app_quit(state.app_handle);
+    Json(serde_json::json!({"accepted": true}))
+}
+
+#[cfg(feature = "e2e")]
+async fn e2e_search_only_quit_completely(State(state): State<ServerState>) -> impl IntoResponse {
+    // The same action chosen by "Quit completely" in the menu / quit dialog.
+    crate::process_exit::request_user_full_app_quit(state.app_handle);
     Json(serde_json::json!({"accepted": true}))
 }
 
