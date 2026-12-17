@@ -75,6 +75,29 @@ mod tests {
     };
 
     #[test]
+    fn shortcut_reminder_uses_boot_config_for_both_sockets() {
+        let settings = crate::store::SettingsStore::default();
+        for (api_key, suffix) in [
+            (Some("fixture/+?".to_owned()), "?token=fixture%2F%2B%3F"),
+            (None, ""),
+        ] {
+            let context = crate::recording::LocalApiContext {
+                port: 3041,
+                api_key,
+            };
+            let payload = super::native_shortcut_reminder_payload(&settings, context);
+            assert_eq!(
+                payload["metrics_ws_url"],
+                format!("ws://127.0.0.1:3041/ws/metrics{suffix}")
+            );
+            assert_eq!(
+                payload["events_ws_url"],
+                format!("ws://127.0.0.1:3041/ws/meeting-overlay{suffix}")
+            );
+        }
+    }
+
+    #[test]
     fn simplified_ui_cache_round_trips_without_becoming_fully_hidden() {
         let mut json = serde_json::json!({"hide_app": true, "org": "example"}).as_object().unwrap().clone();
         super::update_enterprise_ui_cache(&mut json, true, true);
@@ -3673,6 +3696,27 @@ fn shortcut_reminder_payload(
     map
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn native_shortcut_reminder_payload(
+    settings: &crate::store::SettingsStore,
+    context: crate::recording::LocalApiContext,
+) -> serde_json::Value {
+    let mut map = shortcut_reminder_payload(settings);
+    let query = context
+        .api_key
+        .as_deref()
+        .map(|key| format!("?token={}", urlencoding::encode(key)))
+        .unwrap_or_default();
+    for (field, path) in [
+        ("metrics_ws_url", "metrics"),
+        ("events_ws_url", "meeting-overlay"),
+    ] {
+        let url = format!("ws://127.0.0.1:{}/ws/{path}{query}", context.port);
+        map.insert(field.into(), serde_json::Value::String(url));
+    }
+    serde_json::Value::Object(map)
+}
+
 /// Whether the user's persistent choice or temporary snooze hides the normal
 /// shortcut reminder. Confirmed recording incidents bypass this predicate and
 /// use the same small surface only for recovery.
@@ -3880,8 +3924,7 @@ pub(crate) async fn show_shortcut_reminder_impl(
             use crate::recording::RecordingState;
             use std::time::Duration;
 
-            // Startup runs before the engine binds :3030. Without waiting, Swift gets no
-            // `metrics_ws_url` and retries /ws/metrics without ?token= when API auth is on.
+            // Give startup time to resolve auth and bind the listener.
             // Wait for server **core** (not only API key): when auth is disabled, key may stay
             // None and we must not spin until the 90s timeout.
             if wait_for_server {
@@ -3900,7 +3943,7 @@ pub(crate) async fn show_shortcut_reminder_impl(
                     }
                     if waited >= MAX_WAIT {
                         warn!(
-                            "native shortcut reminder: server core not ready after {:?} — pass authenticated metrics URLs to Swift after overlay is reopened",
+                            "native shortcut reminder: server core not ready after {:?} — using startup configuration for overlay sockets",
                             MAX_WAIT
                         );
                         break;
@@ -3910,29 +3953,11 @@ pub(crate) async fn show_shortcut_reminder_impl(
                 }
             }
 
-            let mut map = shortcut_reminder_payload(&store);
-            if let Some(state) = app_handle.try_state::<RecordingState>() {
-                let guard = state.server.lock().await;
-                if let Some(ref core) = *guard {
-                    let mut metrics_ws_url = format!("ws://127.0.0.1:{}/ws/metrics", core.port);
-                    let mut events_ws_url =
-                        format!("ws://127.0.0.1:{}/ws/meeting-overlay", core.port);
-                    if let Some(ref key) = core.local_api_key {
-                        let enc = urlencoding::encode(key);
-                        metrics_ws_url = format!("{}?token={}", metrics_ws_url, enc);
-                        events_ws_url = format!("{}?token={}", events_ws_url, enc);
-                    }
-                    map.insert(
-                        "metrics_ws_url".to_string(),
-                        serde_json::json!(metrics_ws_url),
-                    );
-                    map.insert(
-                        "events_ws_url".to_string(),
-                        serde_json::json!(events_ws_url),
-                    );
-                }
-            }
-            let native_payload = serde_json::Value::Object(map).to_string();
+            // The listener can already be serving requests while capture startup
+            // still owns the server slot. Use the same resolved port and key as
+            // the engine so native retries work even after the wait expires.
+            let context = crate::recording::local_api_context_from_app(&app_handle);
+            let native_payload = native_shortcut_reminder_payload(&store, context).to_string();
             // Policy or another Quit can hide the UI while we wait for the engine.
             if shortcut_overlay_suppressed_by_policy() {
                 return Ok(());
