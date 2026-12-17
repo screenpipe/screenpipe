@@ -1577,6 +1577,11 @@ fn create_dynamic_menu(
         menu_builder = menu_builder.item(&item.build(app)?);
     }
 
+    if !data.app_ui_hidden && meetings_available_from_tray() {
+        menu_builder = menu_builder
+            .item(&MenuItemBuilder::with_id("show_meetings", ui_text("Meetings")).build(app)?);
+    }
+
     // --- Recording status + devices ---
     let all_capture_disabled = data.all_capture_disabled;
     let effective_status = get_effective_recording_status();
@@ -1938,6 +1943,10 @@ fn setup_tray_click_handlers(main_tray: &TrayIcon) -> Result<()> {
     Ok(())
 }
 
+fn meetings_available_from_tray() -> bool {
+    !is_tray_item_hidden("meetings") && !is_tray_item_hidden("tray_meetings")
+}
+
 /// Return fixed analytics values for actionable tray items. Dynamic native menu
 /// ids can contain monitor ids or audio-device names, so they must never be
 /// forwarded to analytics verbatim.
@@ -1951,6 +1960,7 @@ fn tray_telemetry_item(menu_id: &str) -> Option<(&'static str, &'static str)> {
 
     match menu_id {
         "show" => Some(("timeline", "navigation")),
+        "show_meetings" => Some(("meetings", "navigation")),
         "show_search" => Some(("search", "navigation")),
         "show_chat" => Some(("chat", "navigation")),
         "open_app" => Some(("open_app", "navigation")),
@@ -2028,6 +2038,7 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
         && matches!(
             event.id().as_ref(),
             "show"
+                | "show_meetings"
                 | "show_search"
                 | "show_chat"
                 | "open_app"
@@ -2391,6 +2402,20 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
                     // packaged e2e driver exercises the identical path.
                     tauri::async_runtime::spawn(crate::updates::trigger_update_now(app));
                 }
+            });
+        }
+        "show_meetings" => {
+            let app = app_handle.clone();
+            let _ = app_handle.run_on_main_thread(move || {
+                // A managed policy may have changed since the menu was built.
+                if is_app_ui_hidden() || !meetings_available_from_tray() {
+                    return;
+                }
+                crate::headless::wake_from_tray(&app);
+                let _ = ShowRewindWindow::Home {
+                    page: Some("meetings".to_string()),
+                }
+                .show(&app);
             });
         }
         "open_app" => {
@@ -2788,6 +2813,10 @@ mod tests {
 
     #[test]
     fn tray_telemetry_only_tracks_allowlisted_actions() {
+        assert_eq!(
+            tray_telemetry_item("show_meetings"),
+            Some(("meetings", "navigation"))
+        );
         assert_eq!(
             tray_telemetry_item("show_chat"),
             Some(("chat", "navigation"))

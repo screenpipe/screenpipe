@@ -136,7 +136,7 @@ function SettingsContent() {
   const { isSectionHidden } = useManagedPolicy();
   const showManagedAccountSession = isSectionHidden("account");
   const { isTranslucent } = useSidebarContext();
-  const { isMac, isLoading: isPlatformLoading } = usePlatform();
+  const { isMac, isWindows, isLoading: isPlatformLoading } = usePlatform();
   // macOS TCC recovery only. Non-mac must not see the nav item, search hits,
   // or deep-link content. System Settings permissions are not a Windows/Linux surface.
   const showPermissions = isMac;
@@ -547,6 +547,19 @@ function SettingsContent() {
                   <section key={group.label}>
                     <h3 className="mb-2 text-xs font-medium text-muted-foreground">{group.label}</h3>
                     <div className="divide-y overflow-hidden rounded-lg border bg-card">
+                      {group.items.some(item => item.id === "display") && (isMac || isWindows) && (
+                        <button type="button" onClick={() => {
+                          void setSection("display");
+                          scrollToSettingsField(isWindows ? gt("Minimize to System Tray on Close") : gt("Hide Dock Icon"));
+                        }} className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm hover:bg-muted">
+                          <Layout className="h-4 w-4" />
+                          <span className="flex-1">{isWindows ? gt("When Home closes") : gt("App icon")}</span>
+                          <span className="text-xs text-muted-foreground">{isWindows
+                            ? settings.minimizeToTrayOnClose ? gt("System tray") : gt("Taskbar")
+                            : settings.hideDockIcon ? gt("Menu bar only") : gt("Dock and menu bar")}</span>
+                          <ChevronLeft className="h-4 w-4 rotate-180 text-muted-foreground" />
+                        </button>
+                      )}
                       {rows.map(item => (
                         <button key={item.id} type="button" onClick={() => {
                           void setSection(item.id);
