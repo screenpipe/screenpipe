@@ -1413,16 +1413,8 @@ export default function Timeline({ embedded = false, onDismiss }: {
 						historyAccessRestricted={historyAccessRestricted}
 						onDateChange={handleDateChange}
 						onJumpToday={handleJumpToday}
-						// Embedded timeline no longer renders a search button
-						// here — the AppSidebar's top bar (next to the macOS
-						// traffic lights) owns search now and emits an
-						// `open-search` event that the listener below picks
-						// up. Standalone timeline window keeps its button.
-						onSearchClick={
-							embedded
-								? undefined
-								: () => commands.showWindow({ Search: { query: null } })
-						}
+						onSearchClick={() => openSearch(true)}
+						meetingPicker={{ meetings, selectedMeeting, onMeetingChange: handleMeetingChange }}
 						onChatClick={embedded ? undefined : () => commands.showWindow("Chat")}
 						embedded={embedded}
 						isPlaying={isPlaying}

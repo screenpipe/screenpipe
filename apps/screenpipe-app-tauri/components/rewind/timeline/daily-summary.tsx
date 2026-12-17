@@ -449,7 +449,7 @@ export function TimelineDailySummary({
 								data-testid="timeline-daily-summary-trigger"
 								onClick={handleTriggerClick}
 								className={cn(
-									"group relative flex h-10 w-10 shrink-0 items-center justify-center border border-border bg-background text-foreground transition-colors duration-150 hover:bg-foreground hover:text-background",
+									"group relative flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-foreground transition-colors duration-150 hover:bg-foreground hover:text-background",
 									panelOpen && "bg-foreground text-background",
 								)}
 								aria-label={tooltipText}

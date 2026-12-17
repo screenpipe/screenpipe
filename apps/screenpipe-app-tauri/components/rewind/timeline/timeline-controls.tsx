@@ -25,6 +25,7 @@ import {
 	PopoverContent,
 	PopoverTrigger,
 } from "@/components/ui/popover";
+import { MeetingPicker, type MeetingPickerProps } from "./meeting-picker";
 import { TimelineDailySummary } from "./daily-summary";
 import { useGT } from "gt-react";
 import { useUiLocale } from "@/lib/i18n/provider";
@@ -75,6 +76,7 @@ interface TimelineControlsProps {
 	currentTime?: Date | null;
 	onDateChange: (date: Date) => Promise<any>;
 	onJumpToday: () => void;
+	meetingPicker?: MeetingPickerProps;
 	onSearchClick?: () => void;
 	onChatClick?: () => void;
 	embedded?: boolean;
@@ -97,6 +99,7 @@ export function TimelineControls({
 	currentTime,
 	onDateChange,
 	onJumpToday,
+	meetingPicker,
 	onSearchClick,
 	onChatClick,
 	embedded,
@@ -206,13 +209,14 @@ export function TimelineControls({
 
 
 			{/* Center section - Timeline controls */}
-			<div className={`flex items-center gap-2 ${embedded ? "mt-1" : "mt-8"}`}>
-				<div className="flex items-center h-10 bg-background border border-border px-1">
+			<div className={`flex max-w-full flex-wrap items-center justify-center gap-1 rounded-xl border border-border bg-background/95 p-1 shadow-lg backdrop-blur-md ${embedded ? "mt-1" : "mt-8"}`}>
+				<div className="flex items-center h-8">
 					<Button
 						variant="ghost"
 						size="icon"
+						aria-label={ui("Previous day")}
 						onClick={() => jumpDay(-1)}
-						className="h-8 w-8 text-foreground hover:bg-foreground hover:text-background transition-colors duration-150"
+						className="h-8 w-8 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
 						disabled={isAtEarliestDate || isNavigating}
 					>
 						<ChevronLeft className="h-4 w-4" />
@@ -222,7 +226,7 @@ export function TimelineControls({
 						<PopoverTrigger asChild>
 							<button
 								type="button"
-								className="px-3 h-8 text-sm font-mono text-foreground min-w-[100px] text-center hover:bg-foreground hover:text-background transition-colors duration-150 flex items-center justify-center gap-2"
+								className="px-2 h-8 text-xs font-medium text-foreground text-center rounded-md hover:bg-foreground/10 transition-colors duration-150 flex items-center justify-center gap-2"
 							>
 								{isNavigating ? (
 									<Loader2 className="h-3 w-3 animate-spin" />
@@ -281,8 +285,9 @@ export function TimelineControls({
 					<Button
 						variant="ghost"
 						size="icon"
+						aria-label={ui("Next day")}
 						onClick={() => jumpDay(1)}
-						className="h-8 w-8 text-foreground hover:bg-foreground hover:text-background transition-colors duration-150"
+						className="h-8 w-8 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
 						disabled={isAtToday || isNavigating}
 					>
 						<ChevronRight className="h-4 w-4" />
@@ -292,7 +297,7 @@ export function TimelineControls({
 						variant="ghost"
 						size="icon"
 						onClick={onJumpToday}
-						className="h-8 w-8 text-foreground hover:bg-foreground hover:text-background transition-colors duration-150"
+						className="h-8 w-8 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
 						title={ui("Jump to now")}
 					>
 						<RefreshCw className="h-4 w-4" />
@@ -302,12 +307,12 @@ export function TimelineControls({
 				<TimelineDailySummary currentDate={currentDate} embedded={embedded} />
 
 				{hasAudioNearby && onTogglePlayPause && (
-					<div className="flex items-center h-10 bg-background border border-border px-1 gap-0.5">
+					<div className="flex items-center h-8 gap-0.5">
 						<Button
 							variant="ghost"
 							size="icon"
 							onClick={onTogglePlayPause}
-							className="h-8 w-8 text-foreground hover:bg-foreground hover:text-background transition-colors duration-150"
+							className="h-8 w-8 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
 							title={isPlaying ? ui("Pause (Space)") : ui("Play (Space)")}
 						>
 							{isPlaying ? (
@@ -320,7 +325,7 @@ export function TimelineControls({
 							<button
 								type="button"
 								onClick={onCycleSpeed}
-								className="px-2 h-8 text-xs font-mono text-foreground hover:bg-foreground hover:text-background transition-colors duration-150 min-w-[36px] text-center"
+								className="px-2 h-8 text-xs font-mono text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150 min-w-[36px] text-center"
 								title={ui("Playback speed")}
 							>
 								{playbackSpeed ?? 1}x
@@ -365,40 +370,29 @@ export function TimelineControls({
 				)}
 
 				{onSearchClick && (
-					embedded ? (
-						<Button
-							variant="ghost"
-							size="icon"
-							onClick={onSearchClick}
-							className="h-10 w-10 bg-background border border-border text-foreground hover:bg-foreground hover:text-background transition-colors duration-150"
-							title={ui("Search")}
-						>
-							<Search className="h-4 w-4" />
-						</Button>
-					) : (
-						<button
-							type="button"
-							onClick={onSearchClick}
-							className="flex items-center h-10 gap-1.5 bg-background border border-border px-4 font-mono hover:bg-foreground hover:text-background transition-colors duration-150 cursor-pointer group"
-						>
-							{searchShortcutDisplay ? (
-								<span className="text-xs text-muted-foreground group-hover:text-background">{searchShortcutDisplay}</span>
-							) : null}
-							<span className="text-xs text-foreground group-hover:text-background">Search</span>
-						</button>
-					)
+					<button
+						type="button"
+						onClick={onSearchClick}
+						title={searchShortcutDisplay || ui("Search")}
+						className="flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium hover:bg-foreground/10"
+					>
+						<Search className="h-4 w-4" />
+						{ui("Search")}
+					</button>
 				)}
+
+				{meetingPicker && <MeetingPicker {...meetingPicker} />}
 
 				{onChatClick && (
 					<button
 						type="button"
 						onClick={onChatClick}
-						className="flex items-center h-10 gap-1.5 bg-background border border-border px-4 font-mono hover:bg-foreground hover:text-background transition-colors duration-150 cursor-pointer group"
+						className="flex items-center h-8 gap-1.5 px-2 font-medium rounded-md hover:bg-foreground/10 transition-colors duration-150 cursor-pointer group"
 					>
 						{chatShortcutDisplay ? (
-							<span className="text-xs text-muted-foreground group-hover:text-background">{chatShortcutDisplay}</span>
+							<span className="text-xs text-muted-foreground">{chatShortcutDisplay}</span>
 						) : null}
-						<span className="text-xs text-foreground group-hover:text-background">Chat</span>
+						<span className="text-xs text-foreground">Chat</span>
 					</button>
 				)}
 			</div>

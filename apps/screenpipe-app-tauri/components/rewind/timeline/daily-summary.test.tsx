@@ -192,7 +192,7 @@ describe("TimelineDailySummary", () => {
 		render(<TimelineDailySummary currentDate={new Date(2026, 6, 25)} />);
 
 		const trigger = screen.getByTestId("timeline-daily-summary-trigger");
-		expect(trigger).toHaveClass("h-10", "w-10");
+		expect(trigger).toHaveClass("h-8", "w-8");
 		expect(trigger).toHaveAccessibleName(
 			"Turn on Enhanced AI to generate a summary for this day",
 		);

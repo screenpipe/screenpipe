@@ -1,0 +1,97 @@
+// screenpipe — AI that knows everything you've seen, said, or heard
+// https://screenpipe.com
+"use client";
+
+import { useState } from "react";
+import { useGT } from "gt-react";
+import { Check, ChevronRight, Search, Video, X } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import type { Meeting } from "@/lib/hooks/use-meetings";
+import { useUiLocale } from "@/lib/i18n/provider";
+
+export interface MeetingPickerProps {
+	meetings: Meeting[];
+	selectedMeeting: string;
+	onMeetingChange: (id: string) => void;
+}
+
+export function MeetingPicker({ meetings, selectedMeeting, onMeetingChange }: MeetingPickerProps) {
+	const ui = useGT();
+	const locale = useUiLocale();
+	const [open, setOpen] = useState(false);
+	const [query, setQuery] = useState("");
+	const active = selectedMeeting !== "all";
+
+	function select(id: string) {
+		onMeetingChange(id);
+		setOpen(false);
+		setQuery("");
+	}
+
+	// Only inspect transcripts while the picker is in use. No extra engine query.
+	const needle = query.trim().toLocaleLowerCase(locale);
+	const matches = open ? meetings.flatMap((meeting) => {
+		const names = Array.from(meeting.speakers.values(), (speaker) => speaker.name).join(", ");
+		const entry = needle && !names.toLocaleLowerCase(locale).includes(needle)
+			? meeting.audioEntries.find((item) => item.transcription.toLocaleLowerCase(locale).includes(needle))
+			: meeting.audioEntries[0];
+		return entry ? [{ meeting, names, excerpt: entry.transcription }] : [];
+	}) : [];
+
+	return (
+		<Popover open={open} onOpenChange={(value) => {
+			setOpen(value);
+			if (!value) setQuery("");
+		}}>
+			<PopoverTrigger asChild>
+				<button type="button" className="flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium hover:bg-foreground/10 aria-expanded:bg-foreground/10">
+					<Video className="h-4 w-4" />
+					{ui("Meetings")}
+					{active && <Check className="h-3 w-3" aria-label={ui("Filtered")} />}
+				</button>
+			</PopoverTrigger>
+			<PopoverContent onWheel={(event) => event.stopPropagation()} align="end" sideOffset={10} collisionPadding={12} aria-label={ui("Meetings")}
+				className="z-[200] flex max-h-[var(--radix-popover-content-available-height)] w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl p-0 shadow-xl">
+				<div className="flex items-center justify-between px-4 pt-3">
+					<h2 className="text-sm font-semibold">{ui("Meetings")}</h2>
+					<button type="button" aria-label={ui("Close")} onClick={() => { setOpen(false); setQuery(""); }}
+						className="rounded-md p-1.5 hover:bg-muted"><X className="h-4 w-4" /></button>
+				</div>
+				<label className="mx-4 my-3 flex items-center gap-2 rounded-md border bg-muted/50 px-3 focus-within:ring-1 focus-within:ring-ring">
+					<Search className="h-4 w-4 text-muted-foreground" />
+					<input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+						aria-label={ui("Search meetings")} placeholder={ui("Search speakers or transcripts")}
+						className="h-9 min-w-0 flex-1 bg-transparent text-sm outline-none" />
+				</label>
+				{active && <button type="button" className="px-4 pb-3 text-left text-xs underline underline-offset-4" onClick={() => select("all")}>
+					{ui("Clear meeting filter")}
+				</button>}
+				<div className="min-h-0 divide-y overflow-y-auto overscroll-contain border-t">
+					{matches.length === 0 && <p role="status" className="p-6 text-center text-sm text-muted-foreground">
+						{meetings.length ? ui("No matching meetings") : ui("No meetings detected on this day")}
+					</p>}
+					{matches.map(({ meeting, names, excerpt }) => {
+						const selected = selectedMeeting === meeting.id;
+						return (
+							<button type="button" key={meeting.id} aria-pressed={selected}
+								onClick={() => select(selected ? "all" : meeting.id)}
+								className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted focus-visible:bg-muted aria-pressed:bg-muted">
+								<span className="shrink-0 text-xs tabular-nums">
+									{meeting.startTime.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}
+									<span className="mt-1 block text-muted-foreground">
+										{Math.max(1, Math.round((meeting.endTime.getTime() - meeting.startTime.getTime()) / 60000))} {ui("min")}
+									</span>
+								</span>
+								<span className="min-w-0 flex-1">
+									<span className="block truncate text-sm font-medium">{names}</span>
+									<span className="block truncate text-xs text-muted-foreground">{excerpt}</span>
+								</span>
+								{selected ? <Check className="h-4 w-4" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
+							</button>
+						);
+					})}
+				</div>
+			</PopoverContent>
+		</Popover>
+	);
+}
