@@ -355,6 +355,7 @@ export function DisplaySection() {
                   </div>
                 </div>
                 <Switch
+                  aria-label={gt("Hide Dock Icon")}
                   checked={settings?.hideDockIcon ?? false}
                   onCheckedChange={async (checked) => {
                     await updateSettings({ hideDockIcon: checked });
@@ -397,22 +398,25 @@ export function DisplaySection() {
                       <HelpTooltip text={gt("When enabled, clicking the X on the Home window hides it and removes it from the Windows taskbar. screenpipe keeps running in the system tray — click the tray icon to bring the window back.")} />
                     </h3>
                     <p className="text-xs text-muted-foreground">
-                      Keep running in the tray when the window is closed
+                      {settings?.minimizeToTrayOnClose
+                        ? gt("Close Home to hide the taskbar icon. Click the Screenpipe tray icon to reopen it.")
+                        : gt("Close Home to minimize it. Click its taskbar icon to return.")}
                     </p>
                   </div>
                 </div>
                 <Switch
+                  aria-label={gt("Minimize to System Tray on Close")}
+                  disabled={!isSettingsLoaded}
                   checked={settings?.minimizeToTrayOnClose ?? false}
-                  onCheckedChange={(checked) => {
-                    handleSettingsChange({ minimizeToTrayOnClose: checked });
-                    toast({
-                      title: checked
+                  onCheckedChange={async (checked) => {
+                    try {
+                      await updateSettings({ minimizeToTrayOnClose: checked });
+                      toast({ title: checked
                         ? gt("Close button will hide to system tray")
-                        : gt("Close button will minimize to taskbar"),
-                      description: checked
-                        ? gt("Click the tray icon to bring screenpipe back.")
-                        : undefined,
-                    });
+                        : gt("Close button will minimize to taskbar") });
+                    } catch {
+                      toast({ title: gt("Couldn’t save window behavior"), variant: "destructive" });
+                    }
                   }}
                 />
               </div>

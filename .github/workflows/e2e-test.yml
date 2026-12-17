@@ -820,6 +820,24 @@ jobs:
         path: ${{ runner.temp }}/sway/sway.log
         if-no-files-found: ignore
 
+  # AppKit interaction tests open real windows. Run on a dedicated desktop
+  # during a requested native pass, independently of the full Tauri build.
+  macos-native-timeline:
+    name: Native Mac timeline
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - name: Check streaming, rendering, window interaction and FFI
+        working-directory: apps/screenpipe-app-tauri
+        run: |
+          bun run test:timeline --stream
+          bun run test:timeline
+
   macos-e2e-test:
     name: macOS E2E Tests (advisory)
     if: >-
