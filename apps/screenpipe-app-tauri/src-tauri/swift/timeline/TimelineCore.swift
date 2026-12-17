@@ -817,13 +817,10 @@ struct TimelineZoomState: Equatable {
     /// How long a zoom gesture suppresses scrubbing.
     static let gestureLockout: TimeInterval = 0.15
 
-    mutating func step() {
-        let diff = target - zoom
-        if abs(diff) < Self.snapEpsilon {
-            zoom = target
-        } else {
-            zoom += diff * Self.smoothing
-        }
+    /// Preserve the 60 Hz curve when AppKit coalesces display timer callbacks.
+    mutating func step(elapsed: TimeInterval = 1.0 / 60.0) {
+        let remaining = (target - zoom) * pow(1 - Self.smoothing, max(0, elapsed) * 60)
+        zoom = abs(remaining) < Self.snapEpsilon ? target : target - remaining
     }
 
     mutating func zoomIn() { target = TimelineGeometry.clampZoom(target * Self.buttonFactor) }

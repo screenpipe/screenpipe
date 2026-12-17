@@ -109,7 +109,29 @@ compile "$out_dir/render-tests" "${app_sources[@]}" "$swift_dir/timeline_render_
 echo "==> building timeline interaction tests"
 compile "$out_dir/interaction-tests" -parse-as-library \
     "${app_sources[@]}" "$swift_dir/timeline_interaction_tests.swift"
-"$out_dir/interaction-tests" "$shots_dir"
+if [[ "${SCREENPIPE_TIMELINE_BUNDLED_TEST:-0}" == 1 ]]; then
+    # LaunchServices can give the isolated runner's test window focus and
+    # expose SwiftUI's accessibility tree. A bare executable may stay inactive.
+    bundle="$out_dir/TimelineTests.app"
+    mkdir -p "$bundle/Contents/MacOS"
+    cp "$out_dir/interaction-tests" "$bundle/Contents/MacOS/TimelineTests"
+    cat > "$bundle/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>TimelineTests</string>
+<key>CFBundleIdentifier</key><string>com.screenpipe.timeline-tests</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+PLIST
+    log="$out_dir/interaction.log"
+    : > "$log"
+    open -n -W --stdout "$log" --stderr "$out_dir/interaction.err" "$bundle" --args "$shots_dir"
+    cat "$log" "$out_dir/interaction.err"
+    # open reports launch success even when the executable exits with failure.
+    grep -q '^timeline interaction: .* checks passed' "$log"
+else
+    "$out_dir/interaction-tests" "$shots_dir"
+fi
 
 # Links the same static library build.rs produces and calls the exported
 # symbols from C, so a mangling or JSON-contract break between Rust and Swift
