@@ -122,8 +122,8 @@ fn is_screenpipe_app_name(name: &str) -> bool {
         || name.starts_with("screenpipe_")
 }
 
-/// Decode a libproc `proc_name` buffer into an owned name. Kept out of the
-/// macOS module so the bounds/NUL/UTF-8 contract stays testable everywhere.
+/// Decode a libproc `proc_name` or `proc_pidpath` buffer into an owned string.
+/// Kept out of the macOS module so the bounds/NUL/UTF-8 contract stays testable everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn decode_process_name(buffer: &[u8], written: i32) -> Option<String> {
     if written <= 0 {
@@ -140,10 +140,40 @@ fn decode_process_name(buffer: &[u8], written: i32) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// Extract the outermost enclosing `.app` bundle name from a macOS executable
+/// path returned by `proc_pidpath`.
+///
+/// Chromium/Electron browsers host their audio helper subprocesses inside
+/// nested helper `.app` bundles under `Contents/Frameworks/...`. In particular,
+/// Dia (`Dia.app`) shares The Browser Company's `ArcCore.framework` helper
+/// (`Browser Helper.app`, bundle ID `company.thebrowser.browser.helper`) with
+/// Arc (`Arc.app`), so `proc_name` ("Browser Helper") and CoreAudio's helper
+/// `bundle_id` cannot tell Dia and Arc apart — only the enclosing `.app`
+/// bundle path can (#8233).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn enclosing_app_bundle_name_from_path(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    for (idx, part) in parts.iter().enumerate() {
+        if part.len() > 4
+            && part[part.len() - 4..].eq_ignore_ascii_case(".app")
+            && parts
+                .get(idx + 1)
+                .is_some_and(|next| next.eq_ignore_ascii_case("Contents"))
+        {
+            let name = part[..part.len() - 4].trim();
+            if !name.is_empty() {
+                return Some(name.to_owned());
+            }
+        }
+    }
+    None
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use super::{
-        decode_process_name, excluded_input_process_reason, AudioInputProcess, AudioProcessSnapshot,
+        decode_process_name, enclosing_app_bundle_name_from_path, excluded_input_process_reason,
+        AudioInputProcess, AudioProcessSnapshot,
     };
     use cidre::{arc, cf, core_audio as ca};
     use std::ffi::c_void;
@@ -152,9 +182,11 @@ mod platform {
     #[link(name = "proc")]
     extern "C" {
         fn proc_name(pid: i32, buffer: *mut c_void, buffersize: u32) -> i32;
+        fn proc_pidpath(pid: i32, buffer: *mut c_void, buffersize: u32) -> i32;
     }
 
     const PROCESS_NAME_BUFFER_SIZE: usize = 1024;
+    const PROCESS_PATH_BUFFER_SIZE: usize = 4096;
 
     pub fn current_input_processes() -> AudioProcessSnapshot {
         match collect_input_processes() {
@@ -196,8 +228,8 @@ mod platform {
             let audio_session_id = None;
             let pid = process.pid().ok().map(|pid| pid as i32);
             let bundle_id = process_bundle_id(&process);
+            let process_name = pid.and_then(process_name_for_pid);
             let (owner_app_name, owner_bundle_id) = owner_metadata(pid);
-            let process_name = owner_app_name.clone();
 
             let snapshot = AudioInputProcess {
                 audio_session_id,
@@ -285,13 +317,29 @@ mod platform {
         let Some(pid) = pid else {
             return (None, None);
         };
-        // Owner bundle ID is intentionally `None`: the only non-Foundation way
-        // to get it would be parsing the app bundle's Info.plist per poll. The
-        // classifier already prefers the CoreAudio `bundle_id` above this
-        // field, and every bundle-ID-only rule it feeds (Screenpipe
-        // self-exclusion, the `com.apple.corespeech` voice-daemon gate) matches
-        // on that CoreAudio value, which the audio process reports for itself.
-        (process_name_for_pid(pid), None)
+        // Prefer the outermost enclosing `.app` bundle name from `proc_pidpath`
+        // (zero Foundation/ObjC allocations) so helper subprocesses like Dia's
+        // `Dia.app/.../Browser Helper` resolve to their real host app ("Dia")
+        // instead of the generic helper executable name ("Browser Helper"),
+        // falling back to `proc_name` for non-bundle binaries.
+        let owner = enclosing_app_name_for_pid(pid).or_else(|| process_name_for_pid(pid));
+        (owner, None)
+    }
+
+    fn enclosing_app_name_for_pid(pid: i32) -> Option<String> {
+        if pid <= 0 {
+            return None;
+        }
+        let mut buffer = [0_u8; PROCESS_PATH_BUFFER_SIZE];
+        let written = unsafe {
+            proc_pidpath(
+                pid,
+                buffer.as_mut_ptr().cast::<c_void>(),
+                buffer.len() as u32,
+            )
+        };
+        let path = decode_process_name(&buffer, written)?;
+        enclosing_app_bundle_name_from_path(&path)
     }
 
     fn process_name_for_pid(pid: i32) -> Option<String> {
@@ -1035,6 +1083,41 @@ mod tests {
         assert_eq!(
             super::decode_process_name(b"app-\xFF", 5),
             Some("app-\u{fffd}".to_string())
+        );
+    }
+
+    #[test]
+    fn enclosing_app_bundle_name_disambiguates_dia_and_arc_helpers() {
+        // Real Dia 1.61.0 helper path: shares ArcCore.framework and
+        // Browser Helper.app (bundle ID `company.thebrowser.browser.helper`)
+        // with Arc, so the outermost `.app` bundle is the only reliable owner.
+        assert_eq!(
+            super::enclosing_app_bundle_name_from_path(
+                "/Applications/Dia.app/Contents/Frameworks/ArcCore.framework/Versions/A/Helpers/Browser Helper.app/Contents/MacOS/Browser Helper"
+            ),
+            Some("Dia".to_string())
+        );
+        assert_eq!(
+            super::enclosing_app_bundle_name_from_path(
+                "/Applications/Arc.app/Contents/Frameworks/ArcCore.framework/Versions/A/Helpers/Browser Helper.app/Contents/MacOS/Browser Helper"
+            ),
+            Some("Arc".to_string())
+        );
+        assert_eq!(
+            super::enclosing_app_bundle_name_from_path(
+                "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
+            ),
+            Some("Google Chrome".to_string())
+        );
+        assert_eq!(
+            super::enclosing_app_bundle_name_from_path(
+                "/Applications/zoom.us.app/Contents/MacOS/zoom.us"
+            ),
+            Some("zoom.us".to_string())
+        );
+        assert_eq!(
+            super::enclosing_app_bundle_name_from_path("/usr/local/bin/some-daemon"),
+            None
         );
     }
 }

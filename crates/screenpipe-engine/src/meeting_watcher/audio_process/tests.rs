@@ -5305,22 +5305,40 @@ fn dia_audio_process_is_identified_as_dia_not_arc() {
     };
     assert_eq!(browser_app_name(&dia_main_bundle).as_deref(), Some("Dia"));
 
-    // Dia shares The Browser Company's Chromium framework with Arc, so its
-    // audio helper can report Arc's helper bundle ID while its process name is
-    // "Dia Helper". It must resolve to Dia, not Arc (#8233).
-    let dia_shared_tbc_helper_bundle = AudioInputProcess {
+    // Real Dia 1.61.0 audio helper shape: Dia ships ArcCore.framework's
+    // `Browser Helper.app` whose executable name is "Browser Helper" and whose
+    // CoreAudio bundle ID is `company.thebrowser.browser.helper` (identical to
+    // Arc). `meeting_processes` resolves `owner_app_name = "Dia"` from the
+    // enclosing `Dia.app` bundle path via `proc_pidpath`, and `browser_app_name`
+    // must classify it as Dia, not Arc (#8233).
+    let dia_real_arccore_helper = AudioInputProcess {
         audio_session_id: None,
         audio_object_id: Some(403),
         pid: Some(103),
-        bundle_id: Some("company.thebrowser.Browser.helper".to_string()),
-        process_name: Some("Dia Helper".to_string()),
-        owner_app_name: Some("Dia Helper".to_string()),
+        bundle_id: Some("company.thebrowser.browser.helper".to_string()),
+        process_name: Some("Browser Helper".to_string()),
+        owner_app_name: Some("Dia".to_string()),
         owner_bundle_id: None,
         first_seen_at_ms: None,
     };
     assert_eq!(
-        browser_app_name(&dia_shared_tbc_helper_bundle).as_deref(),
+        browser_app_name(&dia_real_arccore_helper).as_deref(),
         Some("Dia")
+    );
+
+    let arc_real_arccore_helper = AudioInputProcess {
+        audio_session_id: None,
+        audio_object_id: Some(404),
+        pid: Some(104),
+        bundle_id: Some("company.thebrowser.browser.helper".to_string()),
+        process_name: Some("Browser Helper".to_string()),
+        owner_app_name: Some("Arc".to_string()),
+        owner_bundle_id: None,
+        first_seen_at_ms: None,
+    };
+    assert_eq!(
+        browser_app_name(&arc_real_arccore_helper).as_deref(),
+        Some("Arc")
     );
 
     // Arc itself must remain Arc.
@@ -5342,9 +5360,9 @@ fn dia_audio_process_is_identified_as_dia_not_arc() {
         resolve_active_tab_url_candidate("Dia", "https://meet.google.com/jmt-vhes-wua", &profiles)
             .expect("Dia active-tab Meet URL must resolve");
     let candidate = resolve_process_candidate(
-        ProcessKey::from_process(&dia_shared_tbc_helper_bundle).unwrap(),
+        ProcessKey::from_process(&dia_real_arccore_helper).unwrap(),
         Instant::now(),
-        &dia_shared_tbc_helper_bundle,
+        &dia_real_arccore_helper,
         &profiles,
         &[],
         &[ax],
