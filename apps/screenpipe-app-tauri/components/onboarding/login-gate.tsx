@@ -10,6 +10,7 @@ import { commands } from "@/lib/utils/tauri";
 import posthog from "posthog-js";
 import { isDevLoginSkipEnabled } from "@/lib/app-entitlement";
 import { ArrowRight } from "lucide-react";
+import { SampleDay } from "./sample-day";
 import { LOCALITY_DETAIL } from "./trust-disclosure";
 
 
@@ -32,6 +33,7 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
   const m = useMessages();
   const { settings, isSettingsLoaded } = useSettings();
   const hasAdvanced = useRef(false);
+  const [demo, setDemo] = useState(false);
   const [showSkip, setShowSkip] = useState(false);
   // Non-null once the system browser has been handed the login (Windows/Linux).
   const [awaitingBrowser, setAwaitingBrowser] = useState(false);
@@ -109,6 +111,8 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
           <p role="status" className="break-words text-sm">
             ✓ signed in as {settings.user?.email || gt("user")}
           </p>
+        ) : demo ? (
+          <SampleDay back={() => setDemo(false)} start={() => { setDemo(false); handleLogin(); }} />
         ) : awaitingBrowser ? (
           <div data-testid="login-browser-waiting" className="space-y-4">
             <h1 role="status" className="text-2xl font-semibold tracking-tight">
@@ -154,6 +158,12 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
               <p className="text-xs text-muted-foreground">
                 {suppressAutoAdvance ? gt("Sign in with your enterprise account") : gt("Sign in or create a free account")}
               </p>
+              {!suppressAutoAdvance && (
+                <button type="button" onClick={() => setDemo(true)}
+                  className="text-xs font-medium underline underline-offset-4">
+                  {gt("Try an interactive demo")}
+                </button>
+              )}
               <p data-testid="login-locality" className="text-xs text-muted-foreground">
                 {m(LOCALITY_DETAIL)} · {gt("pause anytime")}
               </p>
