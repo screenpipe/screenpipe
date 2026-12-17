@@ -1721,6 +1721,7 @@ mod imp {
         let request = |url: &str| {
             apply_enterprise_credential(
                 http.request(reqwest::Method::GET, url)
+                    .header("X-Raw-Generation", crate::enterprise::raw_upload::GENERATION)
                     .header("X-Device-Id", device_id)
                     .header(
                         ee_sync::BUSINESS_INPUT_EVENTS_HEADER,
