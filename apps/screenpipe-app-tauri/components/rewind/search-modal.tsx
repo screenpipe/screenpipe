@@ -15,6 +15,7 @@ import {
 } from "@/lib/hooks/use-keyword-search-store";
 import { buildResultTimeRanges, type ResultTimeRange } from "@/lib/search/result-facets";
 import { momentSearchTerms, searchWithScreenpipeAuto, type MomentSearchScope, type MomentSearchState, type SearchMoment } from "@/lib/search/ai-search";
+import { SpeechSearch } from "./speech-search";
 import { SearchAudioResult } from "./search-audio-result";
 
 import {
@@ -748,7 +749,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   const entityFilter = parseEntityFilter(query) ?? "";
 
   // Content type filter
-  type ContentFilter = "all" | "screen" | "input" | "chats";
+  type ContentFilter = "all" | "screen" | "speech" | "input" | "chats";
   const [contentFilter, setContentFilter] = useState<ContentFilter>("all");
 
   // A selectable row, identified so selection survives lists being re-sorted
@@ -1097,6 +1098,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     // Chat rows only count once they belong to the query being typed
     const chatsFresh = chatsQuery === q;
 
+    if (contentFilter === "speech") return items;
     if (contentFilter === "chats") {
       // This scope hides its rows while reloading, so they must leave navItems
       // too — everything downstream (skeleton, empty message, footer hints)
@@ -1319,7 +1321,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
 
     setAppFilter(null);
     setDomainFilter(null);
-    setTimeFilter(null);
+    if (contentFilterRef.current !== "speech") setTimeFilter(null);
     // The scope is the user's explicit choice and survives editing the query.
     // This used to snap back to "all" on every keystroke past 3 characters,
     // with "chats" specially exempted — so Screen and Keys silently dropped the
@@ -2068,6 +2070,18 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (contentFilterRef.current === "speech" && !selectedSpeaker && !selectedApp && !momentSearch) {
+        if (e.isComposing || !["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
+        const rows = Array.from(gridRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
+        const index = rows.findIndex(row => row === document.activeElement);
+        if (!rows.length || (index < 0 && document.activeElement !== inputElRef.current)) return;
+        if (e.key === "Enter" && index >= 0) return;
+        e.preventDefault();
+        if (e.key === "Enter") rows[0].click();
+        else if (e.key === "ArrowUp" && index <= 0) inputElRef.current?.focus();
+        else rows[Math.min(rows.length - 1, index + (e.key === "ArrowDown" ? 1 : -1))]?.focus();
+        return;
+      }
       const inputFocused = document.activeElement === inputElRef.current;
       const commandEnter = e.key === "Enter" && (e.metaKey || e.ctrlKey);
       const target = e.target instanceof HTMLElement ? e.target : null;
@@ -2481,13 +2495,12 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   const SCOPE_NOUNS: Record<ContentFilter, string> = {
     all: "results",
     screen: "screen matches",
+    speech: "speech matches",
     input: "keyboard or clipboard matches",
     chats: "chats",
   };
 
-  // Scope lives in the search bar rather than as a row of chips above the
-  // results: filters only mean something once there are results, and a row that
-  // appears on the first keystroke would shove the whole list down. Rendered as
+  // Keep the scope controls on their own row. Use a segmented control
   // a segmented control instead of a dropdown because the search window is
   // sized to its card — a popup menu would be clipped by the window frame.
   const renderScopeSwitcher = () => {
@@ -2504,11 +2517,12 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
       // reflows as you switch.
       // The outer surface and its controls follow the shared 8px / 6px tiers.
       // At roughly 25% of the control height they stay softened, not pill-shaped.
-      <div className="flex items-center gap-0.5 shrink-0 rounded-lg bg-muted/60 p-0.5">
+      <div className="flex flex-wrap items-center gap-0.5 rounded-lg bg-muted/60 p-0.5">
         {([
           { key: "all" as ContentFilter, label: ui("All"), icon: null },
           { key: "screen" as ContentFilter, label: ui("Screen"), icon: Monitor },
-          { key: "input" as ContentFilter, label: ui("Keys"), icon: Keyboard },
+          { key: "speech" as ContentFilter, label: ui("Speech"), icon: Mic },
+          { key: "input" as ContentFilter, label: ui("Typed text"), icon: Keyboard },
           { key: "chats" as ContentFilter, label: ui("Chats"), icon: MessageSquare },
         ] as const).map(({ key, label, icon: Icon }) => {
           const isActive = contentFilter === key;
@@ -2523,6 +2537,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
                   if (key === "all" || key === "screen") void startMomentSearch({ screenOnly: key === "screen" });
                   else backToKeywordSearch();
                 }
+                if (contentFilter === "speech" && timeFilter) applyTimeFilter(null);
                 setContentFilter(key);
                 setNavIndex(0);
               }}
@@ -2817,7 +2832,31 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     );
   };
 
-  const renderResults = () => (
+  const speechOnly = contentFilter === "speech" && !selectedApp && !selectedSpeaker && !isTagSearch && !isEntitySearch;
+  const renderScopeRow = () => {
+    if (selectedApp || selectedSpeaker || isTagSearch || isEntitySearch || (!query.trim() && contentFilter === "all")) return null;
+    return (
+      <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2">
+        {renderScopeSwitcher()}
+        {(speechOnly || contentFilter === "screen" || contentFilter === "all") && (
+          <input aria-label={ui("Filter by date")} type="date" value={timeFilter ?? ""}
+            onChange={event => {
+              const date = event.target.value || null;
+              if (speechOnly) setTimeFilter(date);
+              else {
+                applyTimeFilter(date);
+                if (momentSearch) void startMomentSearch({ date });
+              }
+            }}
+            className="rounded-md border bg-background px-2 py-1 text-xs" />
+        )}
+      </div>
+    );
+  };
+  const renderResults = () => speechOnly ? (
+    <SpeechSearch key={JSON.stringify([query.trim(), timeFilter])} query={query.trim()}
+      date={timeFilter} navigate={timestamp => void navigateToResult(timestamp)} />
+  ) : (
     <>
       {/* === Speaker drill-down view === */}
       {selectedSpeaker ? (
@@ -3733,8 +3772,8 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
               <X className="w-4 h-4 text-muted-foreground" />
             </button>
           )}
-          {renderScopeSwitcher()}
         </div>
+        {renderScopeRow()}
 
         {/* Results area — also hosts the empty state (recent chats + suggestions) */}
         <div
@@ -3758,7 +3797,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             if (isAtTop || isAtBottom) e.preventDefault();
           }}
           onTouchMove={(e) => e.stopPropagation()}
-          onScroll={momentSearch ? undefined : handleScroll}
+          onScroll={momentSearch || speechOnly ? undefined : handleScroll}
         >
           {momentSearch ? renderMomentResults(momentSearch) : renderResults()}
         </div>
@@ -3769,7 +3808,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
           standalone ? "bg-muted/20" : "bg-muted/30 py-2",
         )}>
           <div className="flex items-center gap-4">
-            {momentSearch ? selectedMoment && <>
+            {speechOnly ? <span>{ui("↑↓ navigate · Enter to open in timeline")}</span> : momentSearch ? selectedMoment && <>
               <span>{selectedMoment.kind === "screen" ? ui("←→↑↓ navigate") : ui("↑↓ navigate")}</span>
               <span>{selectedMoment.kind === "audio" && expandedAudioId !== selectedMoment.id ? ui("↵ preview audio") : ui("⏎ go to timeline")}</span>
             </>
@@ -3863,8 +3902,8 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
               <X className="w-4 h-4 text-muted-foreground" />
             </button>
           )}
-          {renderScopeSwitcher()}
         </div>
+        {renderScopeRow()}
 
         {/* Results area - isolate scroll to prevent timeline from scrolling */}
         <div
@@ -3886,7 +3925,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             if (isAtTop || isAtBottom) e.preventDefault();
           }}
           onTouchMove={(e) => e.stopPropagation()}
-          onScroll={handleScroll}
+          onScroll={speechOnly ? undefined : handleScroll}
         >
           {renderResults()}
         </div>

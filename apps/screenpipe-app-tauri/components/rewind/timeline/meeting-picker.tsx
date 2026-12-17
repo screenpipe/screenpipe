@@ -2,7 +2,7 @@
 // https://screenpipe.com
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useGT } from "gt-react";
 import { Check, ChevronRight, Search, Video, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -11,32 +11,38 @@ import { useUiLocale } from "@/lib/i18n/provider";
 
 export interface MeetingPickerProps {
 	meetings: Meeting[];
+	day?: Date;
 	selectedMeeting: string;
 	onMeetingChange: (id: string) => void;
+	onTranscript?: (id: string) => void;
 }
 
-export function MeetingPicker({ meetings, selectedMeeting, onMeetingChange }: MeetingPickerProps) {
+export function MeetingPicker({ meetings, day, selectedMeeting, onMeetingChange, onTranscript }: MeetingPickerProps) {
 	const ui = useGT();
 	const locale = useUiLocale();
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
 	const active = selectedMeeting !== "all";
 
-	function select(id: string) {
-		onMeetingChange(id);
+	function select(id: string, action = onMeetingChange) {
+		action(id);
 		setOpen(false);
 		setQuery("");
 	}
 
 	// Only inspect transcripts while the picker is in use. No extra engine query.
 	const needle = query.trim().toLocaleLowerCase(locale);
-	const matches = open ? meetings.flatMap((meeting) => {
+	const dayKey = day?.toDateString();
+	const calls = useMemo(() => !dayKey ? meetings : meetings.filter(call =>
+		call.startTime.toDateString() === dayKey || call.endTime.toDateString() === dayKey
+	), [meetings, dayKey]);
+	const matches = useMemo(() => open ? calls.flatMap((meeting) => {
 		const names = Array.from(meeting.speakers.values(), (speaker) => speaker.name).join(", ");
 		const entry = needle && !names.toLocaleLowerCase(locale).includes(needle)
 			? meeting.audioEntries.find((item) => item.transcription.toLocaleLowerCase(locale).includes(needle))
 			: meeting.audioEntries[0];
 		return entry ? [{ meeting, names, excerpt: entry.transcription }] : [];
-	}) : [];
+	}) : [], [open, calls, needle, locale]);
 
 	return (
 		<Popover open={open} onOpenChange={(value) => {
@@ -51,9 +57,10 @@ export function MeetingPicker({ meetings, selectedMeeting, onMeetingChange }: Me
 				</button>
 			</PopoverTrigger>
 			<PopoverContent onWheel={(event) => event.stopPropagation()} align="end" sideOffset={10} collisionPadding={12} aria-label={ui("Meetings")}
-				className="z-[200] flex max-h-[var(--radix-popover-content-available-height)] w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-xl p-0 shadow-xl">
+				className="z-[200] flex max-h-[var(--radix-popover-content-available-height)] w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-lg p-0 shadow-xl">
 				<div className="flex items-center justify-between px-4 pt-3">
 					<h2 className="text-sm font-semibold">{ui("Meetings")}</h2>
+					{day && <span className="text-xs text-muted-foreground">{day.toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric" })}</span>}
 					<button type="button" aria-label={ui("Close")} onClick={() => { setOpen(false); setQuery(""); }}
 						className="rounded-md p-1.5 hover:bg-muted"><X className="h-4 w-4" /></button>
 				</div>
@@ -68,14 +75,15 @@ export function MeetingPicker({ meetings, selectedMeeting, onMeetingChange }: Me
 				</button>}
 				<div className="min-h-0 divide-y overflow-y-auto overscroll-contain border-t">
 					{matches.length === 0 && <p role="status" className="p-6 text-center text-sm text-muted-foreground">
-						{meetings.length ? ui("No matching meetings") : ui("No meetings detected on this day")}
+						{calls.length ? ui("No matching meetings") : ui("No meetings detected on this day")}
 					</p>}
 					{matches.map(({ meeting, names, excerpt }) => {
 						const selected = selectedMeeting === meeting.id;
 						return (
-							<button type="button" key={meeting.id} aria-pressed={selected}
+							<div key={meeting.id} className="flex items-center pr-2">
+							<button type="button" aria-pressed={selected}
 								onClick={() => select(selected ? "all" : meeting.id)}
-								className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted focus-visible:bg-muted aria-pressed:bg-muted">
+								className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left hover:bg-muted focus-visible:bg-muted aria-pressed:bg-muted">
 								<span className="shrink-0 text-xs tabular-nums">
 									{meeting.startTime.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}
 									<span className="mt-1 block text-muted-foreground">
@@ -88,6 +96,13 @@ export function MeetingPicker({ meetings, selectedMeeting, onMeetingChange }: Me
 								</span>
 								{selected ? <Check className="h-4 w-4" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
 							</button>
+							{onTranscript && (
+								<button type="button" onClick={() => select(meeting.id, onTranscript)}
+									className="rounded-md px-2 py-2 text-xs hover:bg-muted">
+									{ui("Transcript")}
+								</button>
+							)}
+							</div>
 						);
 					})}
 				</div>

@@ -49,6 +49,16 @@ describe("timeline meeting picker", () => {
 		expect(change).toHaveBeenCalledWith("all");
 	});
 
+	it("shows calls from the displayed day and opens the requested transcript", () => {
+		const transcript = vi.fn();
+		const previous = { ...meeting, id: "yesterday", startTime: new Date(2026, 11, 14), endTime: new Date(2026, 11, 14, 1) };
+		render(<MeetingPicker meetings={[previous, meeting]} selectedMeeting="all" day={meeting.startTime}
+			onMeetingChange={vi.fn()} onTranscript={transcript} />);
+		fireEvent.click(screen.getByText("Meetings"));
+		fireEvent.click(screen.getByText("Transcript"));
+		expect(transcript).toHaveBeenCalledWith("call");
+	});
+
 	it("distinguishes an empty day from an unsuccessful search", () => {
 		showPicker("all", []);
 		expect(screen.getByText("No meetings detected on this day")).toBeVisible();

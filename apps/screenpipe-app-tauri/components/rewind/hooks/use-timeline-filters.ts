@@ -231,7 +231,8 @@ export function useTimelineFilters(opts: {
 		if (meetingId === "all") return;
 		const meeting = meetings.find((m) => m.id === meetingId);
 		if (meeting) {
-			const snapped = meeting.frameIndexRange.first;
+			// Audio entries are chronological even when the frame array is newest first.
+			const snapped = meeting.audioEntries[0]?.frameIndex ?? meeting.frameIndexRange.first;
 			if (snapped !== currentIndex && snapped < frames.length) {
 				setCurrentIndex(snapped);
 				setCurrentFrame(frames[snapped]);
