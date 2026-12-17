@@ -764,32 +764,33 @@ enum TimelineGrouping {
             }
         }
 
-        var result: [TimelineAppGroup] = []
-        var groupIndex = lowerBound
-        while groupIndex < groups.count {
-            let group = groups[groupIndex]
-            guard let first = group.frameIndices.first,
-                  let last = group.frameIndices.last,
-                  first < range.upperBound else { break }
-            guard last >= range.lowerBound else {
-                groupIndex += 1
-                continue
+        // Find the exclusive end. The groups in between are entirely visible,
+        // so their existing frame arrays can be shared across scroll ticks.
+        var end = lowerBound
+        upperBound = groups.count
+        while end < upperBound {
+            let middle = end + (upperBound - end) / 2
+            if let first = groups[middle].frameIndices.first, first < range.upperBound {
+                end = middle + 1
+            } else {
+                upperBound = middle
             }
-            let lower = max(first, range.lowerBound)
-            let upper = min(last + 1, range.upperBound)
-            guard lower < upper else {
-                groupIndex += 1
-                continue
-            }
-
-            var visible = group
-            // Group indices are contiguous because a group flushes at every
-            // app, domain or day boundary.
-            visible.frameIndices = Array(lower..<upper)
-            if lower != first { visible.dayBoundaryLabel = nil }
-            result.append(visible)
-            groupIndex += 1
         }
+        guard lowerBound < end else { return [] }
+        var result = Array(groups[lowerBound..<end])
+        // Only the two edges can be partial. A single group may span both.
+        func clip(_ index: Int) {
+            let indices = result[index].frameIndices
+            guard let first = indices.first, let last = indices.last,
+                  first < range.lowerBound || last >= range.upperBound else { return }
+            // Grouping emits contiguous indices. Allocate only the visible slice.
+            let start = max(first, range.lowerBound)
+            let stop = min(last + 1, range.upperBound)
+            result[index].frameIndices = Array(start..<stop)
+            if start != first { result[index].dayBoundaryLabel = nil }
+        }
+        clip(0)
+        if result.count > 1 { clip(result.count - 1) }
         return result
     }
 

@@ -548,6 +548,18 @@ private func testBrowserGrouping() {
     expectEqual(groups[0].topDomains.first, "github.com", "first segment site")
     expectEqual(groups[1].topDomains.first, "news.ycombinator.com", "second segment site")
 
+    var full = groups
+    full[0].dayBoundaryLabel = "Monday"
+    let subset = TimelineGrouping.visibleGroups(from: full, in: 1..<3)
+    expectEqual(subset.map(\.frameIndices), [[1], [2]], "clip the leading group and preserve the next")
+    expect(subset.first?.dayBoundaryLabel == nil, "hide an offscreen day boundary")
+    expectEqual(full[0].frameIndices, [0, 1], "scrolling leaves the full grouping intact")
+    expectEqual(TimelineGrouping.visibleGroups(from: full, in: 0..<2).count, 1, "exclude a group at the upper bound")
+    expect(TimelineGrouping.visibleGroups(from: full, in: 3..<5).isEmpty, "no groups past the end")
+    let run = TimelineGrouping.groups(for: (0..<5).map { makeFrame(secondsAgo: Double($0), app: "Mail") }, indexOffset: 10)
+    expectEqual(TimelineGrouping.visibleGroups(from: run, in: 11..<14).first?.frameIndices, [11, 12, 13],
+                "clip both edges of an offset group")
+
     // The segment colour follows the site, not the browser.
     expect(
         TimelineGrouping.barColor(for: groups[0]) != TimelineGrouping.barColor(for: groups[1]),
