@@ -48,28 +48,9 @@ vi.mock("@/lib/utils/tauri", () => ({
   commands: { openLoginWindow: mocks.openLoginWindow },
 }));
 vi.mock("posthog-js", () => ({ default: { capture: mocks.capture } }));
-vi.mock("framer-motion", () => ({
-  motion: new Proxy(
-    {},
-    {
-      get:
-        () =>
-        ({ children, ...rest }: any) => {
-          // strip framer-only props that React would warn about
-          const { whileTap, initial, animate, transition, exit, ...domProps } =
-            rest;
-          return <div {...domProps}>{children}</div>;
-        },
-    },
-  ),
-  AnimatePresence: ({ children }: any) => <>{children}</>,
-}));
-
 import OnboardingLogin from "./login-gate";
 
 beforeEach(() => {
-  // jsdom has no canvas; the decorative canvas hooks guard on a null context.
-  HTMLCanvasElement.prototype.getContext = vi.fn(() => null) as any;
   mocks.settings = { user: null };
   mocks.isSettingsLoaded = true;
   mocks.loadUser.mockReset().mockResolvedValue(undefined);
@@ -256,6 +237,7 @@ describe("onboarding login gate", () => {
     mocks.settings = { user: null };
     mocks.hasAppEntitlement.mockReturnValue(false);
     render(<OnboardingLogin handleNextSlide={vi.fn()} />);
+    expect(screen.getByRole("heading", { name: "Ask your AI about your day." })).toBeVisible();
     expect(screen.getByText(/^get started$/i)).toBeInTheDocument();
   });
 
