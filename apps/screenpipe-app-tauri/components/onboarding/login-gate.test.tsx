@@ -233,6 +233,19 @@ describe("onboarding login gate", () => {
     vi.useRealTimers();
   });
 
+  it("shows sample evidence and an answer without starting authentication", () => {
+    mocks.openLoginWindow.mockClear();
+    render(<OnboardingLogin handleNextSlide={vi.fn()} />);
+    fireEvent.click(screen.getByText("Try an interactive demo"));
+    fireEvent.click(screen.getByText(/9:46/));
+    expect(screen.getByText(/Sam wrote/)).toBeVisible();
+    fireEvent.click(screen.getByText("Show sample answer"));
+    expect(screen.getByRole("status")).toHaveTextContent("invoice 4821");
+    fireEvent.click(screen.getByText("Back to setup"));
+    expect(screen.getByTestId("login-cta")).toBeVisible();
+    expect(mocks.openLoginWindow).not.toHaveBeenCalled();
+  });
+
   it("shows the sign-in action when not signed in", () => {
     mocks.settings = { user: null };
     mocks.hasAppEntitlement.mockReturnValue(false);
