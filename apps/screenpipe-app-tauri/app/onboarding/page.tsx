@@ -885,10 +885,10 @@ export default function OnboardingPage() {
           display grow naturally and scroll from its top instead of clipping. */}
       <div
         data-testid="onboarding-scroll-region"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-6"
+        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${currentSlide === "login" ? "" : "p-6"}`}
       >
         <div
-          className={`mx-auto flex min-h-full w-full max-w-lg flex-col justify-center transition-opacity duration-300 ${
+          className={`mx-auto flex min-h-full w-full ${currentSlide === "login" ? "" : "max-w-lg"} flex-col justify-center transition-opacity duration-300 ${
             isVisible ? "opacity-100" : "opacity-0"
           }`}
         >
@@ -904,7 +904,7 @@ export default function OnboardingPage() {
               authenticationState === "license_key" ||
                 authenticationState === "choice" ||
                 authenticationState === "account" ? (
-                <div className="flex flex-col items-center">
+                <div className="flex flex-1 flex-col items-center">
                   {authenticationError && (
                     <p className="mb-3 max-w-[360px] text-center font-mono text-[11px] text-destructive">
                       {authenticationError}
