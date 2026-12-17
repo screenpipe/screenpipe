@@ -102,6 +102,7 @@ tokio-tungstenite = { workspace = true, features = ["native-tls"] }
 url = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+audiopipe = { workspace = true, features = ["qwen3-asr-antirez-blas"], optional = true }
 libpulse-binding = { version = "2.28", optional = true }
 libpulse-simple-binding = { version = "2.28", optional = true }
 # Bundle ONNX Runtime on Linux (same as macOS). load-dynamic was tried but
@@ -169,6 +170,7 @@ samplerate = { workspace = true }
 libsamplerate-sys = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+audiopipe = { workspace = true, features = ["qwen3-asr-antirez-blas"], optional = true }
 libc = { workspace = true }
 cidre = { git = "https://github.com/yury/cidre.git", rev = "8481f3f0dc7dd39bb5be80d9424bfac0cad3801a" }
 once_cell = { workspace = true }
@@ -208,7 +210,7 @@ directml = ["audiopipe?/directml"]
 # instructions. Keep Vulkan scoped to Whisper, the only product path using it.
 vulkan = ["whisper-rs/vulkan"]
 pulseaudio = ["dep:libpulse-binding", "dep:libpulse-simple-binding"]
-qwen3-asr = ["dep:audiopipe", "audiopipe?/qwen3-asr", "audiopipe?/qwen3-asr-antirez-blas"]
+qwen3-asr = ["dep:audiopipe", "audiopipe?/qwen3-asr"]
 parakeet = ["dep:audiopipe"]
 parakeet-mlx = ["dep:audiopipe", "audiopipe?/parakeet-mlx", "dep:mlx-rs"]
 
