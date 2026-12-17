@@ -5328,15 +5328,19 @@ fn dia_audio_process_is_identified_as_dia_not_arc() {
 
     // Word-boundary normalization must not confuse Dia/Arc or non-browser names.
     assert_eq!(normalize_browser_display_name("Dia Helper (Audio)"), "Dia");
-    assert_eq!(normalize_browser_display_name("NVIDIA Broadcast"), "NVIDIA Broadcast");
+    assert_eq!(
+        normalize_browser_display_name("NVIDIA Broadcast"),
+        "NVIDIA Broadcast"
+    );
     assert_eq!(normalize_browser_display_name("Search"), "Search");
     assert!(browser_names_match("Dia", "Dia Helper"));
     assert!(!browser_names_match("Dia", "Arc"));
 
     // Active-tab probe candidate for Dia resolves a Google Meet session on Dia.
     let profiles = load_detection_profiles();
-    let ax = resolve_active_tab_url_candidate("Dia", "https://meet.google.com/jmt-vhes-wua", &profiles)
-        .expect("Dia active-tab Meet URL must resolve");
+    let ax =
+        resolve_active_tab_url_candidate("Dia", "https://meet.google.com/jmt-vhes-wua", &profiles)
+            .expect("Dia active-tab Meet URL must resolve");
     let candidate = resolve_process_candidate(
         ProcessKey::from_process(&dia_shared_tbc_helper_bundle).unwrap(),
         Instant::now(),

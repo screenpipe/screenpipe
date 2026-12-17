@@ -498,13 +498,31 @@ mod tests {
 
     #[test]
     fn applescript_browser_allowlist_covers_arc_and_dia_only() {
-        assert_eq!(MacOSUrlDetector::applescript_browser_name("Arc"), Some("Arc"));
-        assert_eq!(MacOSUrlDetector::applescript_browser_name("arc"), Some("Arc"));
-        assert_eq!(MacOSUrlDetector::applescript_browser_name("Dia"), Some("Dia"));
-        assert_eq!(MacOSUrlDetector::applescript_browser_name("dia"), Some("Dia"));
-        assert_eq!(MacOSUrlDetector::applescript_browser_name("Google Chrome"), None);
+        assert_eq!(
+            MacOSUrlDetector::applescript_browser_name("Arc"),
+            Some("Arc")
+        );
+        assert_eq!(
+            MacOSUrlDetector::applescript_browser_name("arc"),
+            Some("Arc")
+        );
+        assert_eq!(
+            MacOSUrlDetector::applescript_browser_name("Dia"),
+            Some("Dia")
+        );
+        assert_eq!(
+            MacOSUrlDetector::applescript_browser_name("dia"),
+            Some("Dia")
+        );
+        assert_eq!(
+            MacOSUrlDetector::applescript_browser_name("Google Chrome"),
+            None
+        );
         assert_eq!(MacOSUrlDetector::applescript_browser_name("Safari"), None);
-        assert_eq!(MacOSUrlDetector::applescript_browser_name("Dia\" & do shell script"), None);
+        assert_eq!(
+            MacOSUrlDetector::applescript_browser_name("Dia\" & do shell script"),
+            None
+        );
     }
 
     #[test]
