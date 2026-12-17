@@ -174,17 +174,58 @@ impl MacOSUrlDetector {
         None
     }
 
-    /// Get URL + title from Arc via a single AppleScript call.
-    /// Returns (title, url) so we can cross-check the title against the SCK window name.
-    fn get_arc_title_and_url(&self) -> Result<Option<(String, String)>> {
-        let script = r#"tell application "Arc"
+    /// Canonical AppleScript application name for The Browser Company browsers
+    /// (Arc and Dia), which expose `URL of active tab` via AppleScript rather
+    /// than `AXDocument`. Restricting to a fixed allowlist guarantees the name
+    /// interpolated into `tell application "<name>"` is never attacker-controlled.
+    fn applescript_browser_name(app_name: &str) -> Option<&'static str> {
+        if app_name.eq_ignore_ascii_case("Arc") {
+            Some("Arc")
+        } else if app_name.eq_ignore_ascii_case("Dia") {
+            Some("Dia")
+        } else {
+            None
+        }
+    }
+
+    fn applescript_title_and_url_script(app_name: &'static str) -> String {
+        format!(
+            r#"tell application "{app_name}"
     set t to title of active tab of front window
     set u to URL of active tab of front window
     return t & "|||" & u
-end tell"#;
+end tell"#
+        )
+    }
+
+    fn applescript_front_url_script(app_name: &'static str) -> String {
+        format!(r#"tell application "{app_name}" to return URL of active tab of front window"#)
+    }
+
+    fn applescript_all_window_urls_script(app_name: &'static str) -> String {
+        format!(
+            r#"tell application "{app_name}"
+    set out to ""
+    repeat with w in windows
+        try
+            set out to out & (URL of active tab of w) & linefeed
+        end try
+    end repeat
+    return out
+end tell"#
+        )
+    }
+
+    /// Get URL + title from Arc or Dia via a single AppleScript call.
+    /// Returns (title, url) so we can cross-check the title against the SCK window name.
+    fn get_applescript_title_and_url(
+        &self,
+        app_name: &'static str,
+    ) -> Result<Option<(String, String)>> {
+        let script = Self::applescript_title_and_url_script(app_name);
         let output = std::process::Command::new("osascript")
             .arg("-e")
-            .arg(script)
+            .arg(&script)
             .output()?;
 
         if output.status.success() {
@@ -248,24 +289,16 @@ end tell"#;
         }
     }
 
-    /// URL of the active tab of EVERY Arc window in one AppleScript call.
+    /// URL of the active tab of EVERY Arc or Dia window in one AppleScript call.
     /// AppleScript's `windows` collection is ordered front-to-back, so the
     /// focused window's URL comes first (same fast path as `get_active_url`).
     /// Little Arc mini windows are NOT in the `windows` collection — they have
     /// no AppleScript footprint at all (handled by the caller via AX titles).
-    fn get_arc_all_window_urls(&self) -> Result<Vec<String>> {
-        let script = r#"tell application "Arc"
-    set out to ""
-    repeat with w in windows
-        try
-            set out to out & (URL of active tab of w) & linefeed
-        end try
-    end repeat
-    return out
-end tell"#;
+    fn get_applescript_all_window_urls(&self, app_name: &'static str) -> Result<Vec<String>> {
+        let script = Self::applescript_all_window_urls_script(app_name);
         let output = std::process::Command::new("osascript")
             .arg("-e")
-            .arg(script)
+            .arg(&script)
             .output()?;
 
         if !output.status.success() {
@@ -379,34 +412,38 @@ impl BrowserUrlDetector for MacOSUrlDetector {
         process_id: i32,
         window_title: &str,
     ) -> Result<Option<String>> {
-        if app_name == "Arc" {
-            // For Arc: fetch title+URL in a single AppleScript call, then cross-check
-            // the title against the SCK window_name to detect tab switches during the
-            // ~107ms AppleScript round-trip.
-            match self.get_arc_title_and_url() {
-                Ok(Some((arc_title, arc_url))) => {
-                    if !window_title.is_empty() && !titles_match(window_title, &arc_title) {
+        if let Some(target) = Self::applescript_browser_name(app_name) {
+            // For Arc and Dia: fetch title+URL in a single AppleScript call, then
+            // cross-check the title against the SCK window_name to detect tab
+            // switches during the ~107ms AppleScript round-trip.
+            let url = match self.get_applescript_title_and_url(target) {
+                Ok(Some((tab_title, tab_url))) => {
+                    if !window_title.is_empty() && !titles_match(window_title, &tab_title) {
                         debug!(
-                            "Arc URL rejected: title mismatch (SCK='{}', Arc='{}'). \
+                            "{} URL rejected: title mismatch (SCK='{}', {}='{}'). \
                              User likely switched tabs during capture.",
-                            window_title, arc_title
+                            target, window_title, target, tab_title
                         );
                         return Ok(None);
                     }
-                    Ok(Some(arc_url))
+                    Ok(Some(tab_url))
                 }
                 Ok(None) => Ok(None),
                 Err(e) => {
                     debug!(
-                        "Arc title+URL fetch failed, falling back to URL-only: {}",
-                        e
+                        "{} title+URL fetch failed, falling back to URL-only: {}",
+                        target, e
                     );
-                    // Fallback to the old URL-only method without title check
-                    let script =
-                        r#"tell application "Arc" to return URL of active tab of front window"#;
-                    self.get_url_via_applescript(script)
+                    let script = Self::applescript_front_url_script(target);
+                    self.get_url_via_applescript(&script)
                 }
+            }?;
+            if url.is_some() || target == "Arc" {
+                return Ok(url);
             }
+            // If AppleScript returned nothing for Dia (e.g. Automation permission
+            // not granted yet), fall back to accessibility.
+            self.get_url_via_accessibility(process_id)
         } else {
             self.get_url_via_accessibility(process_id)
         }
@@ -418,23 +455,25 @@ impl BrowserUrlDetector for MacOSUrlDetector {
     /// leaves the browser unresolvable forever. `get_active_url` (screen
     /// capture) keeps its focused-window semantics untouched.
     fn get_window_urls(&self, app_name: &str, process_id: i32) -> Result<Vec<String>> {
-        if app_name == "Arc" {
-            match self.get_arc_all_window_urls() {
-                Ok(urls) => Ok(urls),
+        if let Some(target) = Self::applescript_browser_name(app_name) {
+            let urls = match self.get_applescript_all_window_urls(target) {
+                Ok(urls) => urls,
                 Err(e) => {
                     debug!(
-                        "Arc all-window URL fetch failed, falling back to front window: {}",
-                        e
+                        "{} all-window URL fetch failed, falling back to front window: {}",
+                        target, e
                     );
-                    let script =
-                        r#"tell application "Arc" to return URL of active tab of front window"#;
-                    Ok(self
-                        .get_url_via_applescript(script)?
+                    let script = Self::applescript_front_url_script(target);
+                    self.get_url_via_applescript(&script)?
                         .filter(|url| !url.trim().is_empty())
                         .into_iter()
-                        .collect())
+                        .collect()
                 }
+            };
+            if !urls.is_empty() || target == "Arc" {
+                return Ok(urls);
             }
+            self.get_window_urls_via_accessibility(process_id)
         } else {
             self.get_window_urls_via_accessibility(process_id)
         }
@@ -450,5 +489,55 @@ impl BrowserUrlDetector for MacOSUrlDetector {
         } else {
             Ok(Vec::new())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MacOSUrlDetector;
+
+    #[test]
+    fn applescript_browser_allowlist_covers_arc_and_dia_only() {
+        assert_eq!(
+            MacOSUrlDetector::applescript_browser_name("Arc"),
+            Some("Arc")
+        );
+        assert_eq!(
+            MacOSUrlDetector::applescript_browser_name("arc"),
+            Some("Arc")
+        );
+        assert_eq!(
+            MacOSUrlDetector::applescript_browser_name("Dia"),
+            Some("Dia")
+        );
+        assert_eq!(
+            MacOSUrlDetector::applescript_browser_name("dia"),
+            Some("Dia")
+        );
+        assert_eq!(
+            MacOSUrlDetector::applescript_browser_name("Google Chrome"),
+            None
+        );
+        assert_eq!(MacOSUrlDetector::applescript_browser_name("Safari"), None);
+        assert_eq!(
+            MacOSUrlDetector::applescript_browser_name("Dia\" & do shell script"),
+            None
+        );
+    }
+
+    #[test]
+    fn dia_applescript_targets_dia_not_arc() {
+        let all_urls = MacOSUrlDetector::applescript_all_window_urls_script("Dia");
+        assert!(all_urls.starts_with(r#"tell application "Dia""#));
+        assert!(!all_urls.contains(r#"tell application "Arc""#));
+
+        let front_url = MacOSUrlDetector::applescript_front_url_script("Dia");
+        assert_eq!(
+            front_url,
+            r#"tell application "Dia" to return URL of active tab of front window"#
+        );
+
+        let title_and_url = MacOSUrlDetector::applescript_title_and_url_script("Dia");
+        assert!(title_and_url.starts_with(r#"tell application "Dia""#));
     }
 }

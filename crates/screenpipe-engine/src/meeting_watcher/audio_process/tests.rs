@@ -5278,3 +5278,106 @@ async fn database_free_audio_process_detects_meetings_honors_ignore_list_and_str
     assert_eq!(active_or_ending_meeting_id(&room_state), Some(-3));
     assert!(detector.is_in_meeting());
 }
+
+#[test]
+fn dia_audio_process_is_identified_as_dia_not_arc() {
+    let dia_native_bundle = AudioInputProcess {
+        audio_session_id: None,
+        audio_object_id: Some(401),
+        pid: Some(101),
+        bundle_id: Some("company.thebrowser.dia.helper".to_string()),
+        process_name: Some("Dia Helper".to_string()),
+        owner_app_name: Some("Dia Helper".to_string()),
+        owner_bundle_id: None,
+        first_seen_at_ms: None,
+    };
+    assert_eq!(browser_app_name(&dia_native_bundle).as_deref(), Some("Dia"));
+
+    let dia_main_bundle = AudioInputProcess {
+        audio_session_id: None,
+        audio_object_id: Some(402),
+        pid: Some(102),
+        bundle_id: Some("company.thebrowser.dia".to_string()),
+        process_name: None,
+        owner_app_name: None,
+        owner_bundle_id: None,
+        first_seen_at_ms: None,
+    };
+    assert_eq!(browser_app_name(&dia_main_bundle).as_deref(), Some("Dia"));
+
+    // Real Dia 1.61.0 audio helper shape: Dia ships ArcCore.framework's
+    // `Browser Helper.app` whose executable name is "Browser Helper" and whose
+    // CoreAudio bundle ID is `company.thebrowser.browser.helper` (identical to
+    // Arc). `meeting_processes` resolves `owner_app_name = "Dia"` from the
+    // enclosing `Dia.app` bundle path via `proc_pidpath`, and `browser_app_name`
+    // must classify it as Dia, not Arc (#8233).
+    let dia_real_arccore_helper = AudioInputProcess {
+        audio_session_id: None,
+        audio_object_id: Some(403),
+        pid: Some(103),
+        bundle_id: Some("company.thebrowser.browser.helper".to_string()),
+        process_name: Some("Browser Helper".to_string()),
+        owner_app_name: Some("Dia".to_string()),
+        owner_bundle_id: None,
+        first_seen_at_ms: None,
+    };
+    assert_eq!(
+        browser_app_name(&dia_real_arccore_helper).as_deref(),
+        Some("Dia")
+    );
+
+    let arc_real_arccore_helper = AudioInputProcess {
+        audio_session_id: None,
+        audio_object_id: Some(404),
+        pid: Some(104),
+        bundle_id: Some("company.thebrowser.browser.helper".to_string()),
+        process_name: Some("Browser Helper".to_string()),
+        owner_app_name: Some("Arc".to_string()),
+        owner_bundle_id: None,
+        first_seen_at_ms: None,
+    };
+    assert_eq!(
+        browser_app_name(&arc_real_arccore_helper).as_deref(),
+        Some("Arc")
+    );
+
+    // Arc itself must remain Arc.
+    assert_eq!(browser_app_name(&arc_process()).as_deref(), Some("Arc"));
+
+    // Word-boundary normalization must not confuse Dia/Arc or non-browser names.
+    assert_eq!(normalize_browser_display_name("Dia Helper (Audio)"), "Dia");
+    assert_eq!(
+        normalize_browser_display_name("NVIDIA Broadcast"),
+        "NVIDIA Broadcast"
+    );
+    assert_eq!(normalize_browser_display_name("Search"), "Search");
+    assert!(browser_names_match("Dia", "Dia Helper"));
+    assert!(!browser_names_match("Dia", "Arc"));
+
+    // Active-tab probe candidate for Dia resolves a Google Meet session on Dia.
+    let profiles = load_detection_profiles();
+    let ax =
+        resolve_active_tab_url_candidate("Dia", "https://meet.google.com/jmt-vhes-wua", &profiles)
+            .expect("Dia active-tab Meet URL must resolve");
+    let candidate = resolve_process_candidate(
+        ProcessKey::from_process(&dia_real_arccore_helper).unwrap(),
+        Instant::now(),
+        &dia_real_arccore_helper,
+        &profiles,
+        &[],
+        &[ax],
+        &[],
+    );
+    assert!(matches!(
+        candidate,
+        ResolvedMeetingCandidate::Browser {
+            ref platform,
+            ref browser_app,
+            ref meeting_url,
+            live_evidence: true,
+            ..
+        } if platform == "Google Meet"
+            && browser_app == "Dia"
+            && meeting_url == "https://meet.google.com/jmt-vhes-wua"
+    ));
+}
