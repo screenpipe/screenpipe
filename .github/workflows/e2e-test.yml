@@ -307,7 +307,8 @@ jobs:
       working-directory: ./apps/screenpipe-app-tauri
       env:
         RECORD_VIDEO: "true"
-        SCREENPIPE_E2E_SEED: "onboarding,no-audio"
+        # Recorder startup requires account access even with onboarding complete.
+        SCREENPIPE_E2E_SEED: "onboarding,no-audio,cloud-authenticated"
       run: |
         bun run wdio run e2e/wdio.conf.ts --spec e2e/specs/windows-core-recording.spec.ts
 
