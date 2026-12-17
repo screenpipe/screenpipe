@@ -1158,6 +1158,7 @@
       "label": "Screen capture windowing, filtering, retry, and snapshots",
       "crate": "screenpipe-screen",
       "files": [
+        "src/browser_utils/macos.rs",
         "src/browser_utils/mod.rs",
         "src/capture_screenshot_by_window.rs",
         "src/frame_comparison.rs",
