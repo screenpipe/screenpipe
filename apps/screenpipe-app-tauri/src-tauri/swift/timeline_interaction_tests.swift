@@ -211,6 +211,14 @@ private func findButtons(in window: NSWindow) -> [FoundControl] {
     }
 
     walk(root, depth: 0)
+    if out.isEmpty {
+        // AppKit sometimes exposes hosting views only through the window's
+        // unignored accessibility children. Ignore standard title-bar controls.
+        for child in window.accessibilityChildren() ?? [] {
+            if let button = child as? NSButton, button.superview !== root { continue }
+            walk(child, depth: 0)
+        }
+    }
     return out
 }
 
@@ -351,24 +359,28 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
         failures.append("the captions visibility control is missing")
     }
 
-    // Each press starts from the same state, because these are the real
-    // actions: `jumpDay` really does change the day and drop the frames.
-    var sawPlaybackToggle = false
-    var sawSpeedChange = false
-    var sawIndexMove = false
-    for button in buttons {
-        resetModel(model)
-        let playing = model.isPlaying
-        let speed = model.playbackSpeed
-        let index = model.currentIndex
-        press(button)
-        if model.isPlaying != playing { sawPlaybackToggle = true }
-        if model.playbackSpeed != speed { sawSpeedChange = true }
-        if model.currentIndex != index { sawIndexMove = true }
+    // Resolve each current element afresh. Opening every popover in sequence
+    // invalidates the previously fetched accessibility elements.
+    func activate(_ label: String) {
+        let current = findButtons(in: window)
+        guard let control = current.first(where: { $0.label == label }) else {
+            failures.append("missing control \(label), found \(current.map(\.label))")
+            return
+        }
+        press(control)
     }
-    expect(sawPlaybackToggle, "pressing the control bar must reach the play/pause action")
-    expect(sawSpeedChange, "pressing the control bar must reach the speed action")
-    expect(sawIndexMove, "pressing the control bar must reach an action that moves the playhead")
+    resetModel(model)
+    activate("Play")
+    expect(model.isPlaying, "pressing the control bar must reach the play/pause action")
+    resetModel(model)
+    activate("Playback speed")
+    expect(model.playbackSpeed != 1, "pressing the control bar must reach the speed action")
+    resetModel(model)
+    let index = model.currentIndex
+    activate("Jump to now")
+    expect(model.currentIndex != index, "pressing the control bar must move the playhead")
+    expect(buttons.contains { $0.label == "Meetings" }, "the meeting picker must be accessible")
+    expect(buttons.contains { $0.label == "Filters" }, "the filter picker must be accessible")
 
     resetModel(model)
 }
@@ -1123,7 +1135,12 @@ private func testSearchClickQueuedUntilHostAttaches() {
 /// empty when it is queried there.
 fileprivate final class TestDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        DispatchQueue.main.async { MainActor.assumeIsolated { runTests() } }
+        // The nested run loop in pump() cannot drain the main dispatch queue
+        // while a block on that queue is running. Start from a run-loop timer
+        // so zoom, accessibility and the focus debounce can all make progress.
+        Timer.scheduledTimer(withTimeInterval: 0.01, repeats: false) { _ in
+            MainActor.assumeIsolated { runTests() }
+        }
     }
 }
 
