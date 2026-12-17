@@ -1,0 +1,13 @@
+# screenpipe — AI that knows everything you've seen, said, or heard
+# https://screenpipe.com
+
+[package]
+name = "screenpipe-qwen-backend"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Cargo unifies features on the same dependency. Declaring this directly on
+# screenpipe-audio's audiopipe would pull in BLAS for Parakeet-only builds.
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+audiopipe = { workspace = true, features = ["qwen3-asr-antirez-blas"] }

@@ -687,6 +687,7 @@ async fn e2e_search_only_state(State(state): State<ServerState>) -> impl IntoRes
         "capture_running": recording.capture.lock().await.is_some(),
         "webviews": app.webview_windows().keys().cloned().collect::<Vec<_>>(),
         "keep_search_after_quit": crate::search_only::keep_after_quit(app),
+        "shortcut_overlay_visible": crate::overlay_health::overlay_visible(app),
         "tray_registered": app.tray_by_id("screenpipe_main").is_some(),
         "platform": std::env::consts::OS,
     }))

@@ -81,3 +81,18 @@ describe("calendar reminder deeplinks", () => {
     expect(emitEvent).not.toHaveBeenCalledWith("deep-link-received", expect.anything());
   });
 });
+
+describe("recording pause reminders", () => {
+  it("opens Home for an explicit recording choice", async () => {
+    const showWindowActivated = vi.fn().mockResolvedValue({ status: "ok" });
+    const emitEvent = vi.fn();
+
+    await routeNotificationDeeplink("screenpipe://recording-controls", {
+      showWindowActivated,
+      emitEvent,
+    });
+
+    expect(showWindowActivated).toHaveBeenCalledWith({ Home: { page: "home&recordingControls=1" } });
+    expect(emitEvent).not.toHaveBeenCalled();
+  });
+});

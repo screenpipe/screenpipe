@@ -24,6 +24,7 @@ type State = {
   webviews: string[];
   keep_search_after_quit: boolean;
   tray_registered: boolean;
+  shortcut_overlay_visible: boolean;
   platform: string;
 };
 async function request(
@@ -76,6 +77,10 @@ assert(
   "Start real capture before running this check",
 );
 assert(initial.tray_registered, "Normal recording has a native tray");
+await until(
+  async () => (await state()).shortcut_overlay_visible,
+  "Start with the default shortcut reminder visible",
+);
 const history = await request(api, "/search?limit=1&content_type=all");
 assert(
   history.data?.length > 0,
@@ -91,6 +96,7 @@ for (let cycle = 0; cycle < 2; cycle++) {
       !s.entering &&
       !s.capture_intended &&
       !s.capture_running &&
+      !s.shortcut_overlay_visible &&
       s.webviews.length === 0 &&
       (!windowsTray || !s.tray_registered)
     );
@@ -157,6 +163,10 @@ for (let cycle = 0; cycle < 2; cycle++) {
       return s.capture_running && s.capture_intended;
     },
     "Reopening resumes recording without a separate Start action",
+  );
+  await until(
+    async () => (await state()).shortcut_overlay_visible,
+    "Reopen restores the shortcut reminder without a process restart",
   );
   assert.equal((await state()).pid, initial.pid);
   assert.equal(

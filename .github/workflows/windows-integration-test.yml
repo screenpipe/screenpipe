@@ -9,7 +9,7 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   schedule:
     - cron: "43 9 * * *"
   workflow_dispatch:
@@ -59,7 +59,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'schedule' ||
-      needs.changes.outputs.cli == 'true' ||
+      (needs.changes.outputs.cli == 'true' && !github.event.pull_request.draft) ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: windows-2022
     # A hung recording session otherwise burns the 6-hour GitHub default.
@@ -237,17 +237,9 @@ jobs:
         "SCREENPIPE_SKIP_ONNX_DOWNLOAD=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         $libDir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
-    - name: Setup OpenBLAS
-      shell: pwsh
-      run: |
-        cd apps/screenpipe-app-tauri
-        bun scripts/setup_openblas.js
-        "OPENBLAS_PATH=${{ github.workspace }}/apps/screenpipe-app-tauri/src-tauri/openblas" | Out-File -FilePath $env:GITHUB_ENV -Append
-
     - name: Build CLI
       env:
         RUSTFLAGS: ""  # LTCG removed: aligns CI test codegen with release builds (LTCG could emit AVX-512 on Xeon runners)
-        OPENBLAS_PATH: ${{ github.workspace }}/apps/screenpipe-app-tauri/src-tauri/openblas
         # Use prebuilt NASM objects on Windows: https://aws.github.io/aws-lc-rs/requirements/windows.html#prebuilt-nasm-objects
         AWS_LC_SYS_PREBUILT_NASM: "1"
       run: cargo build --release -p screenpipe-engine --bin screenpipe --target x86_64-pc-windows-msvc
@@ -257,7 +249,6 @@ jobs:
       timeout-minutes: 10
       env:
         RUSTFLAGS: ""  # LTCG removed: aligns CI test codegen with release builds (LTCG could emit AVX-512 on Xeon runners)
-        OPENBLAS_PATH: ${{ github.workspace }}/apps/screenpipe-app-tauri/src-tauri/openblas
         AWS_LC_SYS_PREBUILT_NASM: "1"
       run: |
         cargo test --release -p screenpipe-audio --lib core::run_record_and_transcribe::tests --target x86_64-pc-windows-msvc -- --nocapture
@@ -292,12 +283,6 @@ jobs:
         $ortDll = "apps\screenpipe-app-tauri\src-tauri\onnxruntime-win-x64-1.24.2\lib\onnxruntime.dll"
         if (Test-Path $ortDll) {
           Copy-DllIfMissing $ortDll $binDir
-        }
-        $openblasBin = "apps\screenpipe-app-tauri\src-tauri\openblas\bin"
-        if (Test-Path $openblasBin) {
-          Get-ChildItem "$openblasBin\*.dll" | ForEach-Object {
-            Copy-DllIfMissing $_.FullName $binDir
-          }
         }
         $arguments = @(
           "record",

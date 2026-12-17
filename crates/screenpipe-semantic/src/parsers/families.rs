@@ -338,7 +338,9 @@ fn macos_codex_surface(
             }
         }
 
-        previous_content = Some((node, content.to_owned()));
+        if !super::chatgpt::is_chat_header_action_label(content) {
+            previous_content = Some((node, content.to_owned()));
+        }
     }
 
     if !(codex_mode || codex_scaffold || has_chat_actions)

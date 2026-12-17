@@ -41,6 +41,7 @@ name: Audio Eval
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'crates/screenpipe-audio/src/speaker/**'
       - 'crates/screenpipe-audio/src/audio_manager/**'
@@ -69,6 +70,7 @@ env:
 
 jobs:
   eval:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     # A cold run reached its report at 60 minutes before cache upload.
     # Allow the existing 30-minute download retry budget on top of that run.

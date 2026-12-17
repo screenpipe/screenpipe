@@ -7,6 +7,7 @@ name: Linux AppImage Smoke
 on:
   workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths:
       - ".github/scripts/linux/bundle-appimage-runtime-deps.sh"
@@ -39,6 +40,7 @@ env:
 
 jobs:
   appimage-smoke:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Build AppImage and smoke on Debian 13
     runs-on: ubuntu-24.04
     timeout-minutes: 120

@@ -84,6 +84,14 @@ export const NOTIFICATION_GROUPS: NotificationGroup[] = [
 
 export const NOTIFICATION_CATEGORIES: NotificationCategory[] = [
   {
+    id: "recordingPauseReminders",
+    label: msg("Recording pause reminders", {}),
+    description: msg("Remind me if I pause recording without a timer. At most once every 24 hours.", {}),
+    group: "recording",
+    default: true,
+    keywords: ["resume recording", "restart recording", "paused", "stopped"],
+  },
+  {
     id: "captureStalls",
     label: msg("Recording health alerts", {}),
     description:

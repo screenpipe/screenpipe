@@ -557,12 +557,16 @@ function HomeContent() {
   }, [activeSection]);
 
   // Sidebar collapse state (persisted in localStorage)
+  const [showRecordingControls, setShowRecordingControls] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [teamPromoDismissed, setTeamPromoDismissed] = useState(false);
 
   useEffect(() => {
     const stored = localStorage.getItem("sidebar-collapsed");
-    if (stored === "true") setSidebarCollapsed(true);
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("recordingControls") === "1") {
+      setShowRecordingControls(true);
+    } else if (stored === "true") setSidebarCollapsed(true);
     if (localStorage.getItem("team-promo-dismissed") === "true") setTeamPromoDismissed(true);
   }, []);
 
@@ -1232,6 +1236,7 @@ function HomeContent() {
   const openRecordingSettings = () => openSettings("recording");
   const openStorageSettings = () => openSettings("storage");
   const recordingStatusProps = {
+    onOpenRequestHandled: () => setShowRecordingControls(false),
     attention: recordingAttention,
     storageWarning: recordingStorage.warning,
     storageChecking: recordingStorage.checking,
@@ -1328,6 +1333,11 @@ function HomeContent() {
   useTauriEvent<{ url: string }>("navigate", (event) => {
     const url = new URL(event.payload.url, window.location.origin);
     const section = url.searchParams.get("section");
+    if (url.searchParams.get("recordingControls") === "1") {
+      setSidebarCollapsed(false);
+      setShowRecordingControls(true);
+      void refreshRecordingDevices();
+    }
     const reviewKey = url.searchParams.get("reviewRequest");
     if (reviewKey && reviewKey === sessionStorage.getItem("screenpipe:last-workflow-review-request")) return;
     // Shared destinations never change the saved workspace preference.
@@ -1610,7 +1620,7 @@ function HomeContent() {
             )}
 
             {!sidebarCollapsed && (
-              <RecordingStatus {...recordingStatusProps} isTranslucent={isTranslucent} />
+              <RecordingStatus {...recordingStatusProps} openRequested={showRecordingControls && !workflowsActive} isTranslucent={isTranslucent} />
             )}
           </div>
 
@@ -1796,7 +1806,7 @@ function HomeContent() {
 
           </div>
 
-          {workflowsAvailable && (workflowsActive || workflowsVisited) && <div className={cn("flex-1 min-w-0 h-full", !workflowsActive && "hidden")}><IntegratedWorkflows active={workflowsActive} fullscreen={isFullscreen} onModeChange={changeMode} recordingStatus={<RecordingStatus {...recordingStatusProps} />}
+          {workflowsAvailable && (workflowsActive || workflowsVisited) && <div className={cn("flex-1 min-w-0 h-full", !workflowsActive && "hidden")}><IntegratedWorkflows active={workflowsActive} fullscreen={isFullscreen} onModeChange={changeMode} recordingStatus={<RecordingStatus {...recordingStatusProps} openRequested={showRecordingControls && workflowsActive} />}
             navigationFooter={({ openKeyboardShortcuts }) => <>
               {!isManagedDeployment && <BusinessTeamRecordingCard isTranslucent={isTranslucent} teamEntry={teamEntry} user={settings.user} />}
               <SidebarFooter isTranslucent={isTranslucent} teamToken={settings.user?.token} teamEntry={teamEntry} onTeam={openTeam} onSettings={() => openSettings()}

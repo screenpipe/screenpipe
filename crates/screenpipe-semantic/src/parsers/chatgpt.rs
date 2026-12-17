@@ -584,6 +584,9 @@ fn first_root_title(tree: &SemanticTree) -> Option<&str> {
 /// Codex mode places the active task title immediately before the stable
 /// `Chat actions` control. Node IDs preserve flat capture order even when
 /// missing containers create depth gaps in the reconstructed hierarchy.
+/// Current ChatGPT desktop builds also render action controls (such as
+/// `Unpin chat` / `Pin chat`) immediately before `Chat actions`; skip those
+/// chrome labels so every conversation does not collapse onto one action title.
 fn conversation_header_title(tree: &SemanticTree) -> Option<&str> {
     let mut previous = None;
     for index in 0..tree.len() {
@@ -596,9 +599,34 @@ fn conversation_header_title(tree: &SemanticTree) -> Option<&str> {
                 !title.is_empty() && title.len() <= 240 && !title.contains(['\n', '\r'])
             });
         }
+        if is_chat_header_action_label(content) || is_actor_label(Some(content)) {
+            continue;
+        }
         previous = Some(content);
     }
     None
+}
+
+pub(crate) fn is_chat_header_action_label(label: &str) -> bool {
+    let label = label.trim();
+    [
+        "Unpin chat",
+        "Pin chat",
+        "Unpin",
+        "Pin",
+        "Share",
+        "New chat",
+        "Search",
+        "Temporary chat",
+        "Toggle sidebar",
+        "Open sidebar",
+        "Close sidebar",
+    ]
+    .iter()
+    .any(|chrome| label.eq_ignore_ascii_case(chrome))
+        || label
+            .get(..26)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Switch mode, current mode:"))
 }
 
 fn is_title_container(role: Option<&str>) -> bool {
@@ -868,5 +896,101 @@ mod tests {
             panic!("expected handled projection");
         };
         assert_eq!(items[0].title.as_deref(), Some("ChatGPT"));
+    }
+
+    #[test]
+    fn skips_unpin_chat_header_button_and_keeps_real_window_title() {
+        let mut builder = SemanticTreeBuilder::new(TreeBudget::default());
+        let root = builder
+            .push(
+                None,
+                SemanticNodeInput {
+                    role: "AXWindow",
+                    title: Some("Q4 roadmap review"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        builder
+            .push(Some(root), input("AXButton", Some("Unpin chat")))
+            .unwrap();
+        builder
+            .push(Some(root), input("AXPopUpButton", Some("Chat actions")))
+            .unwrap();
+        builder
+            .push(Some(root), input("AXHeading", Some("You said:")))
+            .unwrap();
+        builder
+            .push(
+                Some(root),
+                input("AXStaticText", Some("Summarize Q4 milestones.")),
+            )
+            .unwrap();
+        builder
+            .push(Some(root), input("AXHeading", Some("ChatGPT said:")))
+            .unwrap();
+        builder
+            .push(
+                Some(root),
+                input("AXStaticText", Some("Here are the Q4 milestones.")),
+            )
+            .unwrap();
+
+        let tree = builder.finish();
+        let app = app();
+        let context = ParseContext {
+            frame_id: 1,
+            captured_at_unix_ms: 2,
+            utc_offset_minutes: None,
+            locale_hint: None,
+            app: &app,
+            input_content_hash: 3,
+        };
+        let ParseOutcome::Handled(items) = ChatGptParser::new().parse(&context, &tree).unwrap()
+        else {
+            panic!("expected handled projection");
+        };
+        assert_eq!(items[0].title.as_deref(), Some("Q4 roadmap review"));
+        assert_eq!(items[0].item_key, "chatgpt:conversation:q4-roadmap-review");
+    }
+
+    #[test]
+    fn skips_pin_and_unpin_buttons_between_header_title_and_chat_actions() {
+        let mut builder = SemanticTreeBuilder::new(TreeBudget::default());
+        let root = builder
+            .push(None, input("AXWindow", Some("ChatGPT")))
+            .unwrap();
+        builder
+            .push(Some(root), input("AXStaticText", Some("Release checklist")))
+            .unwrap();
+        builder
+            .push(Some(root), input("AXButton", Some("Pin chat")))
+            .unwrap();
+        builder
+            .push(Some(root), input("AXPopUpButton", Some("Chat actions")))
+            .unwrap();
+        builder
+            .push(Some(root), input("AXHeading", Some("You said:")))
+            .unwrap();
+        builder
+            .push(Some(root), input("AXStaticText", Some("Check CI.")))
+            .unwrap();
+
+        let tree = builder.finish();
+        let app = app();
+        let context = ParseContext {
+            frame_id: 1,
+            captured_at_unix_ms: 2,
+            utc_offset_minutes: None,
+            locale_hint: None,
+            app: &app,
+            input_content_hash: 3,
+        };
+        let ParseOutcome::Handled(items) = ChatGptParser::new().parse(&context, &tree).unwrap()
+        else {
+            panic!("expected handled projection");
+        };
+        assert_eq!(items[0].title.as_deref(), Some("Release checklist"));
+        assert_eq!(items[0].item_key, "chatgpt:conversation:release-checklist");
     }
 }

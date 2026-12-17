@@ -367,13 +367,6 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Setup OpenBLAS
-        shell: pwsh
-        run: |
-          cd apps/screenpipe-app-tauri
-          bun scripts/setup_openblas.js
-          "OPENBLAS_PATH=${{ github.workspace }}/apps/screenpipe-app-tauri/src-tauri/openblas" | Out-File -FilePath $env:GITHUB_ENV -Append
-
       - name: Configure Ninja for Windows native dependencies
         shell: pwsh
         run: ./.github/scripts/setup-ninja-windows.ps1
@@ -432,7 +425,6 @@ jobs:
           # DirectML-flavored onnxruntime.dll: the "Download ONNX Runtime" step
           # sets ORT_STRATEGY/ORT_LIB_LOCATION/ORT_PREFER_DYNAMIC_LINK via
           # $GITHUB_ENV. Same mechanism as release-app.yml — keep in sync.
-          OPENBLAS_PATH: ${{ github.workspace }}/apps/screenpipe-app-tauri/src-tauri/openblas
           # Use prebuilt NASM objects on Windows: https://aws.github.io/aws-lc-rs/requirements/windows.html#prebuilt-nasm-objects
           AWS_LC_SYS_PREBUILT_NASM: "1"
         run: |
@@ -528,11 +520,6 @@ jobs:
           Copy-Item "apps/screenpipe-app-tauri/src-tauri/onnxruntime-win-x64-1.24.2/lib/DirectML.dll" "$packageDir/bin/"
           Copy-Item "apps/screenpipe-app-tauri/src-tauri/onnxruntime-win-x64-1.24.2/lib/vulkan-1.dll" "$packageDir/bin/"
           Copy-Item "apps/screenpipe-app-tauri/src-tauri/onnxruntime-win-x64-1.24.2/lib/VulkanRT-License.txt" "$packageDir/bin/"
-          # Copy OpenBLAS DLL(s) for qwen3-asr (libopenblas.dll or openblas.dll)
-          $openblasBin = "apps/screenpipe-app-tauri/src-tauri/openblas/bin"
-          if (Test-Path $openblasBin) {
-            Copy-Item "$openblasBin/*.dll" "$packageDir/bin/" -Force
-          }
           # Bundle VC++ runtime DLLs required by onnxruntime.dll (dynamic CRT).
           # These MUST ship: a missing one causes STATUS_DLL_INIT_FAILED
           # (0xC0000142) on customer machines without the VC++ redistributable.

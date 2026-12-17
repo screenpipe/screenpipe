@@ -11245,7 +11245,7 @@ dependencies = [
 
 [[package]]
 name = "screenpipe-app"
-version = "2.7.215"
+version = "2.7.217"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -11439,6 +11439,7 @@ dependencies = [
  "screenpipe-db",
  "screenpipe-events",
  "screenpipe-fs",
+ "screenpipe-qwen-backend",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -11761,6 +11762,13 @@ dependencies = [
  "sha2 0.10.9",
  "windows 0.58.0",
  "windows-service",
+]
+
+[[package]]
+name = "screenpipe-qwen-backend"
+version = "0.4.60"
+dependencies = [
+ "audiopipe",
 ]
 
 [[package]]

@@ -315,6 +315,7 @@ fn send_notify(title: impl Into<String>, body: impl Into<String>) {
 enum TrayRecordingAction {
     Start,
     Stop,
+    TimedPause,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -362,21 +363,21 @@ impl TrayRecordingAction {
     fn optimistic_status(self) -> RecordingStatus {
         match self {
             Self::Start => RecordingStatus::Starting,
-            Self::Stop => RecordingStatus::Paused,
+            Self::Stop | Self::TimedPause => RecordingStatus::Paused,
         }
     }
 
     fn event_payload(self) -> &'static str {
         match self {
             Self::Start => "started",
-            Self::Stop => "paused",
+            Self::Stop | Self::TimedPause => "paused",
         }
     }
 
     fn failure_copy(self) -> (String, &'static str) {
         match self {
             Self::Start => (crate::localization::ui_text("recording could not resume"), crate::localization::source_text("screenpipe could not resume capture: {error}")),
-            Self::Stop => (crate::localization::ui_text("recording could not pause"), crate::localization::source_text("screenpipe could not pause capture: {error}")),
+            Self::Stop | Self::TimedPause => (crate::localization::ui_text("recording could not pause"), crate::localization::source_text("screenpipe could not pause capture: {error}")),
         }
     }
 }
@@ -417,6 +418,9 @@ async fn run_tray_recording_action(
             }
         }
         TrayRecordingAction::Stop => crate::recording::stop_capture(state, app.clone()).await?,
+        TrayRecordingAction::TimedPause => {
+            crate::recording::stop_capture_with_reason(state, app.clone(), "manual_pause").await?;
+        }
     }
 
     // This event is UI-only. The native action above is authoritative so tray
@@ -2089,7 +2093,7 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
             // Cancel any in-flight pause timer before scheduling a new one.
             cancel_pause_timer();
             // Pause now through the same native path as the manual toggle.
-            dispatch_tray_recording_action(app_handle.clone(), TrayRecordingAction::Stop, None);
+            dispatch_tray_recording_action(app_handle.clone(), TrayRecordingAction::TimedPause, None);
             // Schedule auto-resume — also fires a notification so the user knows
             // recording is back on without having to open the menu.
             let app_for_resume = app_handle.clone();

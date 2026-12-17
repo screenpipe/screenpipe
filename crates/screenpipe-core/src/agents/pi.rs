@@ -123,9 +123,10 @@ pub const SCREENPIPE_API_URL: &str = "https://api.screenpipe.com/v1";
 const PI_INSTALL_ARGS: [&str; 3] = ["install", "--force", "--ignore-scripts"];
 const CUSTOM_PROVIDER_USER_AGENT: &str = "screenpipe";
 const GEMINI_OPENAI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
+const GEMINI_NATIVE_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 const DEFAULT_CLOUD_MAX_OUTPUT_TOKENS: u64 = 32_000;
 
-/// Apply compatibility settings required by OpenAI-compatible custom endpoints.
+/// Apply compatibility settings required by custom endpoints.
 ///
 /// The OpenAI JavaScript SDK identifies itself as `OpenAI/JS ...`. Some generic
 /// API gateways reject that user agent even though they implement the OpenAI
@@ -138,10 +139,13 @@ const DEFAULT_CLOUD_MAX_OUTPUT_TOKENS: u64 = 32_000;
 /// those bare origins; repair only those proven aliases instead of guessing that
 /// every custom provider uses `/v1`.
 ///
-/// Google's Gemini OpenAI-compatible endpoint rejects the optional `store`
-/// request field. Pi otherwise sends `store: false` for standard-compatible
-/// providers, so disable that capability on each Gemini model while preserving
-/// any other explicit compatibility overrides.
+/// Google's Gemini OpenAI-compatible endpoint returns `thought_signature` inside
+/// `tool_calls[].extra_content.google.thought_signature`, which Pi's
+/// `openai-completions` adapter drops on follow-up turns, causing HTTP 400
+/// (`missing a thought_signature in functionCall parts`) on every tool call.
+/// Route official Gemini presets through Pi's native `google-generative-ai`
+/// adapter against `https://generativelanguage.googleapis.com/v1beta`, which
+/// preserves thought signatures natively across multi-turn tool calls.
 pub fn apply_custom_provider_compat(provider: &mut serde_json::Value) {
     let normalized_base_url = provider
         .get("baseUrl")
@@ -175,34 +179,16 @@ pub fn apply_custom_provider_compat(provider: &mut serde_json::Value) {
         headers.insert("User-Agent".to_string(), json!(CUSTOM_PROVIDER_USER_AGENT));
     }
 
-    let is_gemini_openai = normalized_base_url
-        .as_deref()
-        .is_some_and(|base_url| base_url.eq_ignore_ascii_case(GEMINI_OPENAI_BASE_URL));
-    if !is_gemini_openai {
+    let is_gemini_endpoint = normalized_base_url.as_deref().is_some_and(|base_url| {
+        base_url.eq_ignore_ascii_case(GEMINI_OPENAI_BASE_URL)
+            || base_url.eq_ignore_ascii_case(GEMINI_NATIVE_BASE_URL)
+    });
+    if !is_gemini_endpoint {
         return;
     }
 
-    let Some(models) = provider_object
-        .get_mut("models")
-        .and_then(serde_json::Value::as_array_mut)
-    else {
-        return;
-    };
-    for model in models {
-        let Some(model_object) = model.as_object_mut() else {
-            continue;
-        };
-        let compat = model_object
-            .entry("compat".to_string())
-            .or_insert_with(|| json!({}));
-        if !compat.is_object() {
-            *compat = json!({});
-        }
-        compat
-            .as_object_mut()
-            .expect("custom provider model compat was initialized as an object")
-            .insert("supportsStore".to_string(), json!(false));
-    }
+    provider_object.insert("api".to_string(), json!("google-generative-ai"));
+    provider_object.insert("baseUrl".to_string(), json!(GEMINI_NATIVE_BASE_URL));
 }
 
 /// Windows creation flags for background agent spawns: CREATE_NO_WINDOW
@@ -7010,26 +6996,29 @@ mod tests {
     }
 
     #[test]
-    fn custom_provider_compat_disables_store_for_gemini_openai_endpoint() {
-        let mut provider = json!({
-            "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai/",
-            "models": [
-                {
-                    "id": "gemini-3.1-flash-lite",
-                    "compat": {"maxTokensField": "max_tokens"}
-                },
-                {"id": "gemini-3.6-flash"}
-            ]
-        });
-        apply_custom_provider_compat(&mut provider);
+    fn custom_provider_compat_routes_gemini_to_native_google_api() {
+        for base_url in [
+            "https://generativelanguage.googleapis.com/v1beta/openai/",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "https://generativelanguage.googleapis.com/v1beta/",
+        ] {
+            let mut provider = json!({
+                "api": "openai-completions",
+                "baseUrl": base_url,
+                "models": [
+                    {"id": "gemini-3.8-flash"},
+                    {"id": "gemini-2.5-flash"}
+                ]
+            });
+            apply_custom_provider_compat(&mut provider);
 
-        assert_eq!(provider["models"][0]["compat"]["supportsStore"], false);
-        assert_eq!(
-            provider["models"][0]["compat"]["maxTokensField"],
-            "max_tokens"
-        );
-        assert_eq!(provider["models"][1]["compat"]["supportsStore"], false);
-        assert_eq!(provider["headers"]["User-Agent"], "screenpipe");
+            assert_eq!(provider["api"], "google-generative-ai");
+            assert_eq!(
+                provider["baseUrl"],
+                "https://generativelanguage.googleapis.com/v1beta"
+            );
+            assert_eq!(provider["headers"]["User-Agent"], "screenpipe");
+        }
     }
 
     #[test]

@@ -47,7 +47,6 @@ const NOOP_COMMANDS = new Set([
   "resume_global_shortcuts",
   "set_browser_cookie_access_state",
   "set_native_theme",
-  "show_window_activated",
   "spawn_screenpipe",
   "stop_screenpipe",
   "suspend_global_shortcuts",
@@ -268,6 +267,7 @@ function handleWindowCommand(command: string): unknown {
 export function createBrowserIpcMock(options: BrowserIpcMockOptions) {
   const simulatingRecorderStartup = options.mode === "mock" && options.scenario === "recorder-startup";
   const bootStartedAt = Date.now();
+  let capturePaused = false;
   let storageMigration: StorageMigrationStatus = {
     app_session_id: crypto.randomUUID(),
     root: "/Users/screenpipe/.screenpipe", busy: false, message: "", error: null,
@@ -781,6 +781,9 @@ export function createBrowserIpcMock(options: BrowserIpcMockOptions) {
         }
         return null;
       }
+      case "list_starred_sessions":
+        return [];
+      case "show_window_activated":
       case "show_window": {
         const target = input.window as { Home?: { page?: string | null } } | undefined;
         if (target?.Home?.page != null) {
@@ -810,8 +813,13 @@ export function createBrowserIpcMock(options: BrowserIpcMockOptions) {
       case "get_activity_history":
         return mockActivityHistory(input.start, input.end);
       case "is_enterprise_build_cmd":
-      case "is_capture_paused":
         return false;
+      case "start_capture":
+      case "stop_capture":
+        capturePaused = command === "stop_capture";
+        return null;
+      case "is_capture_paused":
+        return capturePaused;
       case "do_permissions_check":
         return {
           screenRecording: "granted",

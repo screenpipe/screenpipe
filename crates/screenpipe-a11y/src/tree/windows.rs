@@ -183,6 +183,19 @@ pub struct WindowsTreeWalker {
 /// The `Send` bound is required by `TreeWalkerPlatform` (for `Box<dyn …>` transfer).
 unsafe impl Send for WindowsTreeWalker {}
 
+fn evaluate_windows_focused_window_filters(
+    config: &TreeWalkerConfig,
+    app_name: String,
+    window_name: String,
+) -> FocusedWindowFilterResult {
+    let app_lower = app_name.to_lowercase();
+    let excluded = EXCLUDED_APPS
+        .iter()
+        .any(|excluded| app_lower.contains(excluded));
+
+    apply_focused_window_filters(config, app_name, window_name, false, excluded)
+}
+
 pub(super) fn check_focused_window_filters(
     config: &TreeWalkerConfig,
 ) -> Result<FocusedWindowFilterResult> {
@@ -191,18 +204,11 @@ pub(super) fn check_focused_window_filters(
             Some(metadata) => metadata,
             None => return Ok(FocusedWindowFilterResult::NotFound),
         };
-    let app_lower = app_name.to_lowercase();
-    let excluded = EXCLUDED_APPS
-        .iter()
-        .any(|excluded| app_lower.contains(excluded))
-        || crate::platform::windows_uia::is_fragile_uia_tree_provider(&app_name);
 
-    Ok(apply_focused_window_filters(
+    Ok(evaluate_windows_focused_window_filters(
         config,
         app_name,
         window_name.unwrap_or_default(),
-        false,
-        excluded,
     ))
 }
 
@@ -380,15 +386,6 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
             return Ok(TreeWalkResult::Skipped(SkipReason::ExcludedApp));
         }
 
-        // Skip apps whose in-process UIA providers crash the host process when an
-        // external client materializes their full subtree (Outlook Classic on Sent
-        // Items) — same exemption as the periodic worker path. OCR still captures
-        // the on-screen content for these apps.
-        if crate::platform::windows_uia::is_fragile_uia_tree_provider(&app_name) {
-            debug!(app = %app_name, pid, "a11y: skipped — fragile UIA tree provider (crash-prone)");
-            return Ok(TreeWalkResult::Skipped(SkipReason::ExcludedApp));
-        }
-
         // Get window title
         let window_name = unsafe {
             let mut buf = [0u16; 512];
@@ -435,6 +432,20 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
                 "a11y: skipped — not in include list"
             );
             return Ok(TreeWalkResult::Skipped(SkipReason::NotInIncludeList));
+        }
+
+        // Skip apps whose in-process UIA providers crash the host process when an
+        // external client materializes their full subtree (Outlook Classic on Sent
+        // Items) — same exemption as the periodic worker path. Return NotFound
+        // (not Skipped(ExcludedApp)) after privacy checks so screenshots and OCR
+        // still capture the on-screen content for these apps.
+        if crate::platform::windows_uia::is_fragile_uia_tree_provider(&app_name) {
+            debug!(
+                app = %app_name,
+                pid,
+                "a11y: skipped tree walk — fragile UIA tree provider (crash-prone); allowing screenshot/OCR"
+            );
+            return Ok(TreeWalkResult::NotFound);
         }
 
         debug!(app = %app_name, pid, title = %window_name, "a11y: capturing window tree");
@@ -531,7 +542,10 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
             return Ok(TreeWalkResult::NotFound);
         }
         let captured = match capture_result {
-            Ok(captured) => captured,
+            Ok(captured) => {
+                requests.mark_walk_succeeded();
+                captured
+            }
             Err(error) => {
                 #[cfg(test)]
                 eprintln!(
@@ -1887,6 +1901,52 @@ mod tests {
     fn test_excluded_apps() {
         assert!(EXCLUDED_APPS.iter().any(|ex| "1password".contains(ex)));
         assert!(!EXCLUDED_APPS.iter().any(|ex| "notepad".contains(ex)));
+    }
+
+    #[test]
+    fn test_outlook_classic_fragile_uia_is_allowed_for_screenshot_and_ocr_unless_user_filtered() {
+        let mut config = TreeWalkerConfig::default();
+        config.compile_patterns();
+
+        // Outlook Classic has a fragile UIA provider, so only its UIA tree walk
+        // is skipped — focused-window filters must still allow screenshots/OCR.
+        let allowed = evaluate_windows_focused_window_filters(
+            &config,
+            "OUTLOOK.EXE".to_string(),
+            "Inbox - Outlook".to_string(),
+        );
+        assert!(
+            matches!(allowed, FocusedWindowFilterResult::Allowed { .. }),
+            "expected Outlook Classic to be allowed for screenshot/OCR, got {allowed:?}"
+        );
+
+        // User-configured ignore patterns still take effect on Outlook Classic.
+        let mut ignored_cfg = TreeWalkerConfig::default();
+        ignored_cfg.ignored_windows.push("OUTLOOK.EXE".to_string());
+        ignored_cfg.compile_patterns();
+        let ignored = evaluate_windows_focused_window_filters(
+            &ignored_cfg,
+            "OUTLOOK.EXE".to_string(),
+            "Inbox - Outlook".to_string(),
+        );
+        assert!(matches!(
+            ignored,
+            FocusedWindowFilterResult::Skipped(SkipReason::UserIgnored)
+        ));
+
+        // User-configured include lists still take effect on Outlook Classic.
+        let mut include_cfg = TreeWalkerConfig::default();
+        include_cfg.included_windows.push("Chrome".to_string());
+        include_cfg.compile_patterns();
+        let not_included = evaluate_windows_focused_window_filters(
+            &include_cfg,
+            "OUTLOOK.EXE".to_string(),
+            "Inbox - Outlook".to_string(),
+        );
+        assert!(matches!(
+            not_included,
+            FocusedWindowFilterResult::Skipped(SkipReason::NotInIncludeList)
+        ));
     }
 
     #[test]

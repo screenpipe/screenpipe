@@ -101,6 +101,9 @@ rand = { workspace = true }
 tokio-tungstenite = { workspace = true, features = ["native-tls"] }
 url = { workspace = true }
 
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+screenpipe-qwen-backend = { path = "qwen-backend", optional = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libpulse-binding = { version = "2.28", optional = true }
 libpulse-simple-binding = { version = "2.28", optional = true }
@@ -208,7 +211,7 @@ directml = ["audiopipe?/directml"]
 # instructions. Keep Vulkan scoped to Whisper, the only product path using it.
 vulkan = ["whisper-rs/vulkan"]
 pulseaudio = ["dep:libpulse-binding", "dep:libpulse-simple-binding"]
-qwen3-asr = ["dep:audiopipe", "audiopipe?/qwen3-asr", "audiopipe?/qwen3-asr-antirez-blas"]
+qwen3-asr = ["dep:audiopipe", "audiopipe?/qwen3-asr", "dep:screenpipe-qwen-backend"]
 parakeet = ["dep:audiopipe"]
 parakeet-mlx = ["dep:audiopipe", "audiopipe?/parakeet-mlx", "dep:mlx-rs"]
 

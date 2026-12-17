@@ -397,6 +397,8 @@ fn build_notification_panel() {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=notification_panel");
+    println!("cargo:rustc-link-lib=framework=UserNotifications");
+    println!("cargo:rustc-link-lib=framework=Intents");
     // SwiftUI needs AppKit (already linked) and SwiftUI framework
     println!("cargo:rustc-link-arg=-Wl,-weak_framework,SwiftUI");
 }
@@ -418,6 +420,7 @@ void notif_set_action_callback(action_callback_t cb) { (void)cb; }
 int notif_show(const char* json) { (void)json; return -2; }
 int notif_hide(void) { return -2; }
 void notif_set_ui_locale(const char* json) { (void)json; }
+int notif_capability(void) { return 0; }
 int notif_is_available(void) { return 0; }
 void notif_free_string(char* ptr) { if (ptr) free(ptr); }
 int inbox_toggle(const char* json) { (void)json; return -2; }
@@ -733,43 +736,6 @@ fn main() {
         cc::Build::new()
             .file("c/bswap_shim.c")
             .compile("bswap_shim");
-    }
-
-    // ARM64 Windows: the OpenBLAS WOA64 package ships with the DLL's PE
-    // internal name set to "openblas.dll", but the file on disk is named
-    // "libopenblas.dll" (to match the MSVC import library). Windows resolves
-    // DLLs by PE internal name at runtime, so the exe crashes with
-    // STATUS_DLL_NOT_FOUND unless "openblas.dll" also exists next to the
-    // binary. The x64 package does not have this mismatch.
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
-        && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64")
-    {
-        println!("cargo:rerun-if-env-changed=OPENBLAS_PATH");
-        if let Ok(openblas) = std::env::var("OPENBLAS_PATH") {
-            let dll_src = std::path::PathBuf::from(&openblas)
-                .join("bin")
-                .join("libopenblas.dll");
-            if dll_src.exists() {
-                let out_dir = std::env::var("OUT_DIR").unwrap_or_default();
-                // OUT_DIR = target/{profile}/build/{crate}-{hash}/out — three pops → target/{profile}/
-                let mut target_dir = std::path::PathBuf::from(&out_dir);
-                target_dir.pop();
-                target_dir.pop();
-                target_dir.pop();
-                let dll_dst = target_dir.join("openblas.dll");
-                if !dll_dst.exists() {
-                    match std::fs::copy(&dll_src, &dll_dst) {
-                        Ok(_) => println!(
-                            "cargo:warning=openblas: copied libopenblas.dll → {}",
-                            dll_dst.display()
-                        ),
-                        Err(e) => {
-                            println!("cargo:warning=openblas: could not copy openblas.dll: {e}")
-                        }
-                    }
-                }
-            }
-        }
     }
 
     // Windows: build the WER runtime exception helper DLL (fail-fast crash
