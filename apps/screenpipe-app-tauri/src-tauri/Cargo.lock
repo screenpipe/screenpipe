@@ -6387,6 +6387,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonwebtoken"
+version = "9.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a87cc7a48537badeae96744432de36f4be2b4a34a05a5ef32e9dd8a1c169dde"
+dependencies = [
+ "base64 0.22.1",
+ "js-sys",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "keccak"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11271,12 +11284,12 @@ dependencies = [
  "http 0.2.12",
  "image 0.25.10",
  "ini",
+ "jsonwebtoken",
  "lazy_static",
  "libc",
  "log",
  "minisign",
  "minisign-verify",
- "nitro_attest",
  "nokhwa-bindings-macos",
  "notify",
  "objc",
