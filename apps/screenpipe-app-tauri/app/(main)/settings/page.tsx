@@ -103,6 +103,7 @@ const ALL_SETTINGS_FIELDS: IndexedSettingsField[] = [
   ...accountSearchIndex.map((f) => ({ ...f, section: "account" })),
   ...referralSearchIndex.map((f) => ({ ...f, section: "referral" })),
 ];
+import { useSettings } from "@/lib/hooks/use-settings";
 import { useManagedPolicy } from "@/lib/hooks/use-managed-policy";
 import { usePlatform } from "@/lib/hooks/use-platform";
 import posthog from "posthog-js";
@@ -126,6 +127,7 @@ function ReferralSection() {
 
 function SettingsContent() {
 
+  const { settings } = useSettings();
   const uiMessages = useMessages();
   const gt = useGT();
   const router = useRouter();
@@ -249,6 +251,14 @@ function SettingsContent() {
 
   type NavItem = { id: string; label: string; icon: React.ReactNode };
   const allItems: NavItem[] = navGroups.flatMap((g) => g.items as NavItem[]);
+  const preferenceValues: Partial<Record<SettingsSection, string>> = {
+    display: settings.disableTimeline ? gt("Off") : settings.overlayMode === "window" ? gt("Window") : gt("Overlay"),
+    shortcuts: settings.disabledShortcuts?.includes("showScreenpipeShortcut") ? gt("Off") : settings.showScreenpipeShortcut,
+    recording: settings.disableVision ? gt("Off") : settings.disableScreenshots ? gt("Text only") : gt("On"),
+    audio: settings.disableAudio ? gt("Off") : gt("On"),
+    privacy: settings.apiAuth === false ? gt("Off") : gt("On"),
+    storage: settings.localRetentionEnabled ? gt("{days} days", { days: settings.localRetentionDays ?? 14 }) : gt("Auto-delete off"),
+  };
   const currentLabel = allItems.find((s) => s.id === section)?.label ?? gt("Settings");
 
   // Search state. Overlay pattern (Claude-style): full nav stays rendered;
@@ -518,8 +528,45 @@ function SettingsContent() {
         </div>
 
         {/* Scrollable content */}
-        <div className="flex-1 overflow-y-auto p-6">
+        <div key={section} className="flex-1 overflow-y-auto p-5 sm:p-6">
+          <div className={section === "general" ? "mx-auto max-w-3xl" : "contents"}>
+          {section === "general" && (
+            <div className="mb-7 space-y-5">
+              {!isSectionHidden("connections") && (
+                <button type="button" onClick={() => router.push("/home?section=connections")}
+                  className="flex w-full items-center gap-3 rounded-lg border bg-card px-4 py-3 text-left hover:bg-muted">
+                  <Brain className="h-4 w-4" />
+                  <span className="flex-1 text-sm">{gt("AI assistants and connected apps")}</span>
+                  <ChevronLeft className="h-4 w-4 rotate-180 text-muted-foreground" />
+                </button>
+              )}
+              {navGroups.map(group => {
+                const rows = group.items.filter(item => preferenceValues[item.id]);
+                if (!rows.length) return null;
+                return (
+                  <section key={group.label}>
+                    <h3 className="mb-2 text-xs font-medium text-muted-foreground">{group.label}</h3>
+                    <div className="divide-y overflow-hidden rounded-lg border bg-card">
+                      {rows.map(item => (
+                        <button key={item.id} type="button" onClick={() => {
+                          void setSection(item.id);
+                          if (item.id === "privacy") scrollToSettingsField(gt("Require API Authentication"));
+                        }}
+                          className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm hover:bg-muted">
+                          {item.icon}
+                          <span className="flex-1">{item.id === "display" ? gt("Timeline mode") : item.id === "privacy" ? gt("API authentication") : item.label}</span>
+                          <span className="text-xs text-muted-foreground">{preferenceValues[item.id]}</span>
+                          <ChevronLeft className="h-4 w-4 rotate-180 text-muted-foreground" />
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          )}
           {renderSection()}
+          </div>
         </div>
       </div>
     </>
