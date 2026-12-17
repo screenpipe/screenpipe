@@ -15,14 +15,8 @@
 // in-process accessibility tree (no system permission required), fire their
 // real actions, and assert the model moved.
 //
-// They deliberately do not synthesize mouse clicks. A test binary is not a
-// bundled app, so it can never become the active application: `isKey` and
-// `isActive` stay false however hard you call `activate` and
-// `makeKeyAndOrderFront`, and SwiftUI drops mouse events in a window that is
-// not key. Every delivery path was measured — `window.sendEvent`,
-// `NSApp.sendEvent`, `NSApp.postEvent` — and none moved the model. A test that
-// clicked and asserted nothing changed would pass while the UI was dead, which
-// is exactly the failure this file exists to catch.
+// The suite uses accessibility actions and AppKit hit testing. It never
+// moves the system pointer or issues a click to another application.
 //
 // What is asserted instead splits the regression in two, and both halves are
 // deterministic:
@@ -97,7 +91,14 @@ private func fixtureFrames(count: Int = 200, base: Date = Date()) -> [StreamTime
 private func openWindow() -> (NSWindow, TimelineViewModel)? {
     TimelineWindowController.shared.close()
     pump(0.2)
-    // SwiftUI only builds its accessibility tree once a client asks for one.
+    // Setting an enabled flag alone does not start SwiftUI accessibility.
+    // Ask only this test process for its windows. AX delivers that request
+    // on the main run loop, so issue it from a worker to avoid blocking it.
+    DispatchQueue.global().async {
+        let ownApplication = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(ownApplication, kAXWindowsAttribute as CFString, &windows)
+    }
     NSApp.setAccessibilityEnabled(true)
     // Port 0 keeps it offline; these tests are about input, not transport.
     _ = TimelineWindowController.shared.show(
@@ -211,14 +212,6 @@ private func findButtons(in window: NSWindow) -> [FoundControl] {
     }
 
     walk(root, depth: 0)
-    if out.isEmpty {
-        // AppKit sometimes exposes hosting views only through the window's
-        // unignored accessibility children. Ignore standard title-bar controls.
-        for child in window.accessibilityChildren() ?? [] {
-            if let button = child as? NSButton, button.superview !== root { continue }
-            walk(child, depth: 0)
-        }
-    }
     return out
 }
 
@@ -379,7 +372,14 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     let index = model.currentIndex
     activate("Jump to now")
     expect(model.currentIndex != index, "pressing the control bar must move the playhead")
-    expect(buttons.contains { $0.label == "Meetings" }, "the meeting picker must be accessible")
+    resetModel(model)
+    let existing = Set(NSApp.windows.filter(\.isVisible).map(\.windowNumber))
+    activate("Meetings")
+    pump(0.35)
+    let close = NSApp.windows.filter { $0.isVisible && !existing.contains($0.windowNumber) }
+        .flatMap { findButtons(in: $0) }.first { $0.label == "Close" }
+    expect(close != nil, "the Meetings button opens a dismissible meeting picker")
+    if let close { press(close) }
     expect(buttons.contains { $0.label == "Filters" }, "the filter picker must be accessible")
 
     resetModel(model)
