@@ -557,6 +557,7 @@ struct TimelineControlBar: View {
                 Image(systemName: "arrow.clockwise")
             }
             .buttonStyle(TimelineControlStyle(grouped: true))
+            .accessibilityLabel(uiText("Jump to now"))
             .help(uiText("Jump to now"))
         }
     }
@@ -567,12 +568,14 @@ struct TimelineControlBar: View {
                 Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
             }
             .buttonStyle(TimelineControlStyle(grouped: true))
+            .accessibilityLabel(model.isPlaying ? uiText("Pause") : uiText("Play"))
             .help(model.isPlaying ? uiText("Pause (Space)") : uiText("Play (Space)"))
 
             Button { model.cycleSpeed() } label: {
                 Text("\(formattedSpeed)x").font(.system(size: 12, weight: .medium))
             }
             .buttonStyle(TimelineControlStyle(grouped: true))
+            .accessibilityLabel(uiText("Playback speed"))
             .help(uiText("Playback speed"))
 
             // Per-device mute only earns its space once more than one device is
