@@ -1608,6 +1608,7 @@ impl DatabaseManager {
     /// - `title`         = first non-empty, preferring the survivor
     /// - `attendees`     = comma-separated union with dedup (first occurrence wins)
     /// - `note`          = non-empty notes joined by a blank line, in `meeting_start` order
+    /// - live transcript rows retain their IDs and speaker assignments
     ///
     /// Non-survivor rows are deleted at the end. Without this, merging silently
     /// dropped any title/notes/attendees the user wrote on the rows that
@@ -1729,6 +1730,30 @@ impl DatabaseManager {
             .filter(|&id| id != survivor_id)
             .collect();
         if !losers.is_empty() {
+            // Deleting a meeting cascades to its live transcript. Move one source
+            // at a time so provider IDs restarted on *any* earlier call are
+            // visible to the uniqueness check, not just those on the survivor.
+            for &source_id in &losers {
+                sqlx::query(
+                    r#"UPDATE meeting_transcript_segments AS moving
+                       SET meeting_id = ?1,
+                           item_id = CASE WHEN EXISTS (
+                               SELECT 1 FROM meeting_transcript_segments AS kept
+                               WHERE kept.meeting_id = ?1
+                                 AND kept.provider = moving.provider
+                                 AND kept.item_id = moving.item_id
+                                 AND kept.device_name = moving.device_name
+                                 AND kept.device_type = moving.device_type
+                           ) THEN 'merged:' || moving.id || ':' || moving.item_id
+                             ELSE moving.item_id END
+                       WHERE moving.meeting_id = ?2"#,
+                )
+                .bind(survivor_id)
+                .bind(source_id)
+                .execute(&mut **tx.conn())
+                .await?;
+            }
+
             let loser_placeholders: Vec<String> =
                 (0..losers.len()).map(|i| format!("?{}", i + 1)).collect();
             let delete_sql = format!(
