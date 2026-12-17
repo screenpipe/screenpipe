@@ -905,6 +905,10 @@ private func testMeetings() {
         expectEqual(m.entryCount, 3, "meeting entry count")
         expect(m.totalSpeechSeconds >= 30, "meeting speech duration")
         expect(m.speakers.count >= 2, "meeting has multiple speakers")
+        expect(m.matches(" ada ", in: frames), "speaker search ignores case and whitespace")
+        expect(m.matches("HELLO 2", in: frames), "search includes the earliest speech")
+        expect(!m.matches("missing", in: frames), "irrelevant speech is excluded")
+        expect(!m.matches("hello", in: []), "stale frame ranges are safe during a reload")
     }
 
     // One speaker does not make a meeting.

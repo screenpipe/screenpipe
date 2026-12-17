@@ -463,15 +463,57 @@ struct TimelineControlBar: View {
     var embedded: Bool
     @State private var showCalendar = false
 
+    @State private var meetingsOpen = false
+    @State private var filtersOpen = false
+
     var body: some View {
-        HStack(spacing: 8) {
+        ViewThatFits(in: .horizontal) {
+            controls(compact: false).fixedSize()
+            controls(compact: true).fixedSize()
+            ScrollView(.horizontal, showsIndicators: false) { controls(compact: true) }
+        }
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.1).opacity(0.94)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(TimelineTheme.border))
+        .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
+        .padding(.horizontal, 12)
+    }
+
+    private func controls(compact: Bool) -> some View {
+        HStack(spacing: 2) {
             dateGroup
-            dailySummaryAction
+            divider
             if model.hasAudioNearby { playbackGroup }
+            dailySummaryAction
+            Button { filtersOpen.toggle() } label: {
+                Image(systemName: model.filters.isActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+            }
+            .buttonStyle(TimelineControlStyle(grouped: true))
+            .help(uiText("Filters"))
+            .accessibilityLabel(uiText("Filters"))
+            .popover(isPresented: $filtersOpen) {
+                TimelineFilterPicker(model: model, presented: $filtersOpen)
+            }
+            divider
             searchAction
+            Button { meetingsOpen.toggle() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: model.filters.meetingId == nil ? "video" : "video.fill")
+                    if !compact { Text(uiText("Meetings")) }
+                }
+            }
+            .buttonStyle(TimelineControlStyle(grouped: true))
+            .accessibilityLabel(uiText("Meetings"))
+            .help(uiText("Meetings"))
+            .popover(isPresented: $meetingsOpen) {
+                TimelineMeetingBrowser(model: model, presented: $meetingsOpen)
+            }
             if !embedded { chatAction }
         }
-        .padding(.horizontal, 16)
+    }
+
+    private var divider: some View {
+        Rectangle().fill(TimelineTheme.border).frame(width: 1, height: 17)
     }
 
     private var dateGroup: some View {
@@ -479,7 +521,7 @@ struct TimelineControlBar: View {
             Button { model.jumpDay(-1) } label: {
                 Image(systemName: "chevron.left")
             }
-            .buttonStyle(TimelineControlStyle())
+            .buttonStyle(TimelineControlStyle(grouped: true))
             .disabled(model.isNavigating || model.isAtEarliest)
             .help(uiText("Previous day"))
 
@@ -492,12 +534,12 @@ struct TimelineControlBar: View {
                     }
                     Text(TimelineTheme.dateButtonFormatter.string(
                         from: model.currentTimestamp ?? model.currentDate))
-                        .font(TimelineTheme.monoFont)
+                        .font(.system(size: 12, weight: .medium))
                     Image(systemName: "chevron.down").font(.system(size: 9))
                 }
-                .frame(minWidth: 100)
+                .frame(minWidth: 76)
             }
-            .buttonStyle(TimelineControlStyle())
+            .buttonStyle(TimelineControlStyle(grouped: true))
             .popover(isPresented: $showCalendar) {
                 TimelineCalendarPopover(model: model, isPresented: $showCalendar)
             }
@@ -505,7 +547,7 @@ struct TimelineControlBar: View {
             Button { model.jumpDay(1) } label: {
                 Image(systemName: "chevron.right")
             }
-            .buttonStyle(TimelineControlStyle())
+            .buttonStyle(TimelineControlStyle(grouped: true))
             // Forward navigation is the escape hatch from a slow/empty older
             // day, so it remains clickable while that request is pending.
             .disabled(model.isAtToday)
@@ -514,7 +556,7 @@ struct TimelineControlBar: View {
             Button { model.jumpToNow() } label: {
                 Image(systemName: "arrow.clockwise")
             }
-            .buttonStyle(TimelineControlStyle())
+            .buttonStyle(TimelineControlStyle(grouped: true))
             .help(uiText("Jump to now"))
         }
     }
@@ -524,13 +566,13 @@ struct TimelineControlBar: View {
             Button { model.togglePlayback() } label: {
                 Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
             }
-            .buttonStyle(TimelineControlStyle())
+            .buttonStyle(TimelineControlStyle(grouped: true))
             .help(model.isPlaying ? uiText("Pause (Space)") : uiText("Play (Space)"))
 
             Button { model.cycleSpeed() } label: {
-                Text("\(formattedSpeed)x").font(TimelineTheme.monoFont)
+                Text("\(formattedSpeed)x").font(.system(size: 12, weight: .medium))
             }
-            .buttonStyle(TimelineControlStyle())
+            .buttonStyle(TimelineControlStyle(grouped: true))
             .help(uiText("Playback speed"))
 
             // Per-device mute only earns its space once more than one device is
@@ -573,7 +615,7 @@ struct TimelineControlBar: View {
                     .offset(x: 4, y: -4)
             }
         }
-        .buttonStyle(TimelineControlStyle())
+        .buttonStyle(TimelineControlStyle(grouped: true))
         .accessibilityLabel(uiText("daily summary"))
         .help(uiText("Generate a summary for this day"))
     }
@@ -585,7 +627,7 @@ struct TimelineControlBar: View {
                 Text(uiText("search"))
             }
         }
-        .buttonStyle(TimelineControlStyle())
+        .buttonStyle(TimelineControlStyle(grouped: true))
         .accessibilityLabel(uiText("search"))
         .help(uiText("Search timeline (/)"))
     }
@@ -597,7 +639,7 @@ struct TimelineControlBar: View {
                 Text(uiText("chat"))
             }
         }
-        .buttonStyle(TimelineControlStyle())
+        .buttonStyle(TimelineControlStyle(grouped: true))
         .accessibilityLabel(uiText("chat"))
         .help(uiText("Open chat"))
     }

@@ -1223,6 +1223,16 @@ struct TimelineMeeting: Equatable, Identifiable {
     var frameIndexRange: ClosedRange<Int>
 
     var durationMinutes: Int { max(1, Int((end.timeIntervalSince(start) / 60).rounded())) }
+
+    func matches(_ query: String, in frames: [StreamTimeSeriesResponse]) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if term.isEmpty || speakers.contains(where: { $0.localizedCaseInsensitiveContains(term) }) { return true }
+        return frameIndexRange.contains { index in
+            frames.indices.contains(index) && TimelineFrames.allAudio(frames[index]).contains {
+                $0.transcription.localizedCaseInsensitiveContains(term)
+            }
+        }
+    }
 }
 
 enum TimelineMeetingDetection {

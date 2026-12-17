@@ -935,6 +935,28 @@ private func testTagToolbarRenders(shots: String) {
 }
 
 @MainActor
+private func testDiscoveryPanels(shots: String) {
+    let model = populatedModel()
+    let deadline = Date().addingTimeInterval(3)
+    while model.meetingDetectionPasses == 0 && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+    expect(!model.meetings.isEmpty, "fixture calls reach the meeting browser")
+    if let meeting = model.meetings.first { model.setIndex(meeting.frameIndexRange.upperBound) }
+    guard let calls = render(TimelineMeetingBrowser(model: model, presented: .constant(true)),
+                             size: CGSize(width: 380, height: 360)),
+          let filters = render(TimelineFilterPicker(model: model, presented: .constant(true)),
+                               size: CGSize(width: 380, height: 300)) else {
+        failures.append("timeline discovery panels did not render")
+        return
+    }
+    write(calls, to: shots, name: "meetings")
+    write(filters, to: shots, name: "filters")
+    expect(stats(calls).nonBackgroundRatio > 0.01, "meeting actions are visible")
+    expect(stats(filters).nonBackgroundRatio > 0.01, "filter controls are visible")
+}
+
+@MainActor
 private func testTranscriptPanel(shots: String) {
     let model = populatedModel()
     // Park the playhead on the audio run so the panel has something to show.
@@ -1150,6 +1172,7 @@ struct TimelineRenderTests {
 
         MainActor.assumeIsolated {
             let groups: [(String, () -> Void)] = [
+                ("discovery panels", { testDiscoveryPanels(shots: shots) }),
                 ("states render", { testStatesRender(shots: shots) }),
                 ("frame image fits embedded viewport", testFrameImageFitsEmbeddedViewport),
                 ("scrubber renders", { testScrubberRenders(shots: shots) }),
