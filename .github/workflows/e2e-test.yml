@@ -15,24 +15,25 @@ on:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
-      timeline_only:
-        description: Run only the native Mac timeline suite
-        type: boolean
-        default: false
+      suite:
+        description: Desktop suites to run
+        type: choice
+        options: [all, timeline, windows, windows-and-timeline]
+        default: all
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.timeline_only || false }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.suite || 'all' }}
   # Only the newest push or PR revision can describe the current tree.
   # Keep scheduled/manual runs separate via event_name.
   cancel-in-progress: true
 
 jobs:
   changes:
-    if: inputs.timeline_only != true
+    if: (inputs.suite || 'all') == 'all'
     name: Route desktop E2E
     runs-on: ubuntu-latest
     outputs:
@@ -69,7 +70,7 @@ jobs:
   windows-e2e-test:
     name: Windows E2E Tests (advisory)
     if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.timeline_only != true) ||
+      (github.event_name == 'workflow_dispatch' && inputs.suite != 'timeline') ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: windows-2022
     continue-on-error: true
@@ -205,13 +206,18 @@ jobs:
         if (Test-Path $ortDir) { Remove-Item $ortDir -Recurse -Force }
         Copy-Item -Path $tauriDir -Destination $ortDir -Recurse -Force
 
-    # No ORT_STRATEGY/ORT_LIB_LOCATION: link ONNX Runtime via ort's
-    # download-binaries (pyke prebuilt), same as the green release-app and the
-    # ci.yml/windows-integration/release-cli workflows. Setting ORT_LIB_LOCATION
-    # forces ort-sys into system static-linking, which needs onnxruntime_common.lib
-    # + the static _deps tree the dynamic MS prebuilt doesn't ship -> "ort-sys
-    # could not link" (the e2e Windows Build failure). The MS zip downloaded above
-    # is still staged below for the runtime DLL.
+        # Match Windows CI and link the import library from this exact
+        # runtime. ort-sys's automatic copy assumes an older Cargo layout.
+        $libDir = (Resolve-Path "$ortDir/lib").Path
+        foreach ($name in @("onnxruntime.dll", "onnxruntime.lib")) {
+          $file = Join-Path $libDir $name
+          if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+            throw "Missing or empty ONNX Runtime file $file"
+          }
+        }
+        "ORT_LIB_LOCATION=$libDir" >> $env:GITHUB_ENV
+        "ORT_PREFER_DYNAMIC_LINK=1" >> $env:GITHUB_ENV
+        "SCREENPIPE_SKIP_ONNX_DOWNLOAD=1" >> $env:GITHUB_ENV
 
     - name: Cache Next.js build
       uses: actions/cache@v4
@@ -234,14 +240,7 @@ jobs:
         projectPath: "./apps/screenpipe-app-tauri"
         tauriScript: bunx tauri -v
 
-    # ort links via download-binaries but the audio crate's Windows ort
-    # features omit copy-dylibs, so onnxruntime.dll is NOT copied next to the
-    # test binary automatically. Without a copy here the
-    # Windows DLL loader fails to find onnxruntime.dll at runtime and the
-    # screenpipe-server thread panics with "Failed to initialize ORT API"
-    # on the very first ort::api() call. Tauri's bundle step does this for
-    # release builds (see tauri.windows.conf.json resourcesMap), but
-    # `--no-bundle` skips it.
+    # The unbundled app needs the runtime DLL next to the executable.
     - name: Stage ONNX Runtime DLLs next to test binary
       shell: pwsh
       run: |
@@ -337,7 +336,7 @@ jobs:
   linux-e2e-test:
     name: Linux E2E Tests (advisory)
     if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.timeline_only != true) ||
+      (github.event_name == 'workflow_dispatch' && (inputs.suite || 'all') == 'all') ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')
     # Pinned to ubuntu-24.04: the Ubuntu 26 base removed the package this
     # suite needs (`webkit2gtk-driver`, renamed upstream to
@@ -830,7 +829,7 @@ jobs:
   # during a requested native pass, independently of the full Tauri build.
   macos-native-timeline:
     name: Native Mac timeline
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.suite != 'windows'
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -849,7 +848,7 @@ jobs:
   macos-e2e-test:
     name: macOS E2E Tests (advisory)
     if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.timeline_only != true) ||
+      (github.event_name == 'workflow_dispatch' && (inputs.suite || 'all') == 'all') ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')
     # Keep this pinned off macos-latest until GitHub's latest image has a
     # complete clang runtime again. macos-14 is too old for permission-flow's
@@ -1006,7 +1005,7 @@ jobs:
     needs: [changes, linux-wayland-e2e-test]
     # A superseding main push cancels the old workflow. Keep that required
     # check skipped instead of manufacturing a failure from "cancelled".
-    if: ${{ always() && !cancelled() && inputs.timeline_only != true }}
+    if: ${{ always() && !cancelled() && (inputs.suite || 'all') == 'all' }}
     runs-on: ubuntu-latest
     steps:
       - name: Verify routed check
