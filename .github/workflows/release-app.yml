@@ -1310,7 +1310,6 @@ jobs:
           GGML_AVX512_VNNI: "OFF"
           GGML_AVX512_BF16: "OFF"
           CMAKE_ARGS: ${{ matrix.target == 'x86_64-pc-windows-msvc' && '-DGGML_NATIVE=OFF -DGGML_AVX512=OFF -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF' || '-DGGML_NATIVE=OFF' }}
-          OPENBLAS_PATH: ${{ github.workspace }}/apps/screenpipe-app-tauri/src-tauri/openblas
           # ORT link strategy is set in the "Download ONNX Runtime" step via
           # $GITHUB_ENV for BOTH Windows arches: ORT_STRATEGY=system +
           # ORT_LIB_LOCATION + ORT_PREFER_DYNAMIC_LINK=1 → import-table link
@@ -2210,11 +2209,6 @@ jobs:
           "$libDir"                    | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           Write-Host "x64: ORT_LIB_LOCATION=$libDir (dynamic import link)"
           Get-ChildItem "$extractDir/lib"
-
-      - name: Set OpenBLAS env vars
-        shell: bash
-        run: |
-          echo "OPENBLAS_PATH=${{ github.workspace }}/apps/screenpipe-app-tauri/src-tauri/openblas" >> $GITHUB_ENV
 
       - name: Install and stage Vulkan for Whisper
         shell: pwsh

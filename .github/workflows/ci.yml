@@ -149,7 +149,7 @@ jobs:
     # toolchain.
     runs-on: windows-2022
     # A hung test otherwise burns the 6-hour GitHub default; cold Windows
-    # builds (ORT/OpenBLAS) are slow but finish well under this.
+    # builds (ORT) are slow but finish well under this.
     timeout-minutes: 120
     env:
       ONNXRUNTIME_VERSION: "1.24.2"
@@ -281,10 +281,7 @@ jobs:
           mkdir -p target/debug/deps || true
           cp crates/screenpipe-screen/tests/testing_OCR.png target/debug/deps/
 
-      # Windows test binaries dynamically link both ONNX Runtime and OpenBLAS.
-      # Cargo does not copy either runtime next to the test executable, so the
-      # loader exits with STATUS_DLL_NOT_FOUND (0xc0000135) before the test
-      # harness starts. Stage both runtimes once for all release-dev tests.
+      # Cargo does not stage ONNX Runtime next to the test executable.
       - name: Stage Windows runtime DLLs next to test binary
         shell: pwsh
         run: |
@@ -298,20 +295,6 @@ jobs:
           # once cached, every subsequent test binary fails ORT load.
           # See e2e-test.yml for the same fix in the e2e-windows job.
           Get-ChildItem -Path $src -Filter "onnxruntime*.dll" | ForEach-Object {
-            $dest = Join-Path $dst $_.Name
-            if (Test-Path $dest) { Remove-Item -Path $dest -Force }
-            [System.IO.File]::Copy($_.FullName, $dest, $true)
-          }
-          # screenpipe-engine enables qwen3-asr by default. antirez-asr-sys
-          # links libopenblas dynamically, so its test executable cannot even
-          # enter main unless the OpenBLAS DLL is in the loader search path.
-          # The narrower screenpipe-screen/core tests above do not expose this.
-          $openblasBin = Join-Path $env:OPENBLAS_PATH "bin"
-          $openblasDlls = @(Get-ChildItem -Path $openblasBin -Filter "*.dll")
-          if ($openblasDlls.Count -eq 0) {
-            throw "No OpenBLAS runtime DLL found in $openblasBin"
-          }
-          $openblasDlls | ForEach-Object {
             $dest = Join-Path $dst $_.Name
             if (Test-Path $dest) { Remove-Item -Path $dest -Force }
             [System.IO.File]::Copy($_.FullName, $dest, $true)
@@ -341,30 +324,19 @@ jobs:
               Write-Host "WARNING: $crt not in System32 — runner image may have changed"
             }
           }
-          Get-ChildItem -Path $dst -Filter "*.dll" | Where-Object { $_.Name -match "(onnxruntime|openblas|vcruntime|msvcp)" } | ForEach-Object {
+          Get-ChildItem -Path $dst -Filter "*.dll" | Where-Object { $_.Name -match "(onnxruntime|vcruntime|msvcp)" } | ForEach-Object {
             if ($_.Length -eq 0) {
               throw "Staged DLL is 0 bytes: $($_.Name) — source likely corrupt"
             }
             Write-Host "$($_.Name)  $($_.Length) bytes"
           }
 
-      # Add native DLL dirs to PATH for ALL cargo-test steps below.
-      # screenpipe-engine directly imports both onnxruntime.dll and
-      # libopenblas.dll. pre_build.js sets OPENBLAS_PATH to the package
-      # root, but the Windows loader needs its bin/ directory on PATH.
-      - name: Add native DLL dirs to PATH for cargo tests
+      - name: Add ONNX Runtime to PATH for cargo tests
         shell: pwsh
         run: |
           $ortLib = $env:ORT_LIB_LOCATION
-          $openblasBin = Join-Path $env:OPENBLAS_PATH "bin"
-          $openblasDll = Join-Path $openblasBin "libopenblas.dll"
-          if (-not (Test-Path $openblasDll)) {
-            throw "Required OpenBLAS runtime DLL not found: $openblasDll"
-          }
           echo $ortLib | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          echo $openblasBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           Write-Host "PATH appended: $ortLib"
-          Write-Host "PATH appended: $openblasBin"
 
       - name: Validate complete local API router on Windows
         env:

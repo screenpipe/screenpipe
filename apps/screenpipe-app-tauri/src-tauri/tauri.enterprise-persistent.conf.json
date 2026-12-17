@@ -13,7 +13,6 @@
       "ffmpeg\\lib\\*": "./",
       "onnxruntime*\\lib\\*.dll": "./",
       "wer\\*.dll": "./",
-      "openblas\\bin\\*.dll": "./",
       "vcredist\\*.dll": "./",
       "target\\x86_64-pc-windows-msvc\\release\\screenpipe-persistence-supervisor.exe": "./",
       "target\\x86_64-pc-windows-msvc\\release\\remove-screenpipe-persistence.exe": "./"

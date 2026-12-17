@@ -218,7 +218,6 @@ jobs:
     - name: Build
       uses: tauri-apps/tauri-action@v0.5.17
       env:
-        OPENBLAS_PATH: ${{ github.workspace }}/apps/screenpipe-app-tauri/src-tauri/openblas
         # Bypass the billing gate in the e2e build so the suite exercises real
         # features; the dedicated gate spec re-enables it at runtime.
         NEXT_PUBLIC_SCREENPIPE_E2E: "true"

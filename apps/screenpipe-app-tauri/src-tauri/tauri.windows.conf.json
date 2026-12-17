@@ -24,7 +24,6 @@
             "onnxruntime*\\lib\\*.dll": "./",
             "VulkanRT-License.txt": "./",
             "wer\\*.dll": "./",
-            "openblas\\bin\\*.dll": "./",
             "vcredist\\*.dll": "./",
             "assets/*": "./assets/"
         }
