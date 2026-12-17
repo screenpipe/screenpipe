@@ -161,20 +161,25 @@ struct TimelineTranscriptPanel: View {
     @ObservedObject private var uiLocalization = UILocalization.shared
     @ObservedObject var model: TimelineViewModel
     @State private var origin = CGSize(width: 0, height: 0)
+    @State private var query = ""
     @State private var dragOrigin = CGSize(width: 0, height: 0)
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            TextField(uiText("Find a phrase or speaker"), text: $query)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 12).padding(.bottom, 10)
             Divider().overlay(TimelineTheme.border)
             content
         }
-        .frame(width: 360, height: 500)
+        .frame(maxWidth: 380, maxHeight: 500)
         // A transcript exists to be quoted. The webview let you drag across
         // it; SwiftUI text is inert until asked, so ask.
         .textSelection(.enabled)
-        .background(Rectangle().fill(Color.black.opacity(0.9)))
-        .overlay(Rectangle().stroke(TimelineTheme.border, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.10).opacity(0.97)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(TimelineTheme.border))
+        .environment(\.colorScheme, .dark)
         .offset(x: origin.width, y: origin.height)
         .gesture(
             DragGesture()
@@ -223,12 +228,15 @@ struct TimelineTranscriptPanel: View {
 
     @ViewBuilder
     private var content: some View {
-        if entries.isEmpty {
+        let visible = query.isEmpty ? entries : entries.filter {
+            $0.speaker.localizedCaseInsensitiveContains(query) || $0.text.localizedCaseInsensitiveContains(query)
+        }
+        if visible.isEmpty {
             VStack(spacing: 6) {
                 Image(systemName: "waveform.slash")
                     .font(.system(size: 18))
                     .foregroundStyle(TimelineTheme.trace)
-                Text(uiText("no speech near this moment"))
+                Text(query.isEmpty ? uiText("no speech near this moment") : uiText("No matching speech"))
                     .font(TimelineTheme.captionFont)
                     .foregroundStyle(TimelineTheme.trace)
             }
@@ -236,7 +244,7 @@ struct TimelineTranscriptPanel: View {
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(entries) { entry in
+                    ForEach(visible) { entry in
                         bubble(entry)
                     }
                 }
@@ -436,5 +444,141 @@ struct TimelineAppContextPopover: View {
                 .count
         }
         return count
+    }
+}
+
+struct TimelineFilterPicker: View {
+    @ObservedObject var model: TimelineViewModel
+    @Binding var presented: Bool
+
+    var body: some View {
+        let facets = model.viewportFacetValues
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(uiText("Filters")).font(.headline)
+                Spacer()
+                Button(uiText("Clear filters")) { model.resetFilters() }
+                    .disabled(!model.filters.isActive)
+            }
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
+                GridRow {
+                    facet(uiText("App"), facets.apps, \.appName)
+                    facet(uiText("Display"), facets.devices, \.deviceId)
+                }
+                GridRow {
+                    facet(uiText("Website"), facets.domains, \.domain)
+                    facet(uiText("Speaker"), facets.speakers, \.speaker)
+                }
+                GridRow {
+                    facet(uiText("Tag"), model.viewportTags, \.tag)
+                    facet(uiText("Meeting"), model.meetings.map(\.id), \.meetingId)
+                }
+            }
+            Toggle(uiText("Show captions"), isOn: $model.showSubtitles)
+            HStack {
+                Text("\(model.matchingIndices?.count ?? model.frames.count) " + uiText("moments"))
+                    .foregroundStyle(.secondary).monospacedDigit()
+                Spacer()
+                Button(uiText("Done")) { presented = false }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(16).frame(width: 380)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func facet(_ label: String, _ values: [String], _ key: WritableKeyPath<TimelineFilters, String?>) -> some View {
+        let current = model.filters[keyPath: key]
+        let options = values + (current.map { values.contains($0) ? [] : [$0] } ?? [])
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Picker(label, selection: Binding<String?>(
+                get: { model.filters[keyPath: key] },
+                set: { value in
+                    guard current != value, let toggled = value ?? current else { return }
+                    model.applyFilter(key, toggled)
+                }
+            )) {
+                Text(uiText("All")).tag(nil as String?)
+                ForEach(options, id: \.self) { value in
+                    if key == \.meetingId, let meeting = model.meetings.first(where: { $0.id == value }) {
+                        Text(TimelineTheme.clockFormatter.string(from: meeting.start)).tag(Optional(value))
+                    } else {
+                        Text(value).tag(Optional(value))
+                    }
+                }
+            }
+            .labelsHidden().frame(maxWidth: .infinity).disabled(options.isEmpty)
+        }
+    }
+}
+
+struct TimelineMeetingBrowser: View {
+    @ObservedObject var model: TimelineViewModel
+    @Binding var presented: Bool
+    @State private var query = ""
+
+    var body: some View {
+        let day = model.currentTimestamp ?? model.currentDate
+        let calls = model.meetings.filter {
+            Calendar.current.isDate($0.start, inSameDayAs: day)
+                || Calendar.current.isDate($0.end, inSameDayAs: day)
+        }
+        let results = calls.filter { $0.matches(query, in: model.frames) }
+        VStack(spacing: 12) {
+            HStack {
+                Text(uiText("Meetings")).font(.headline)
+                Spacer()
+                Button { presented = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel(uiText("Close"))
+            }
+            HStack {
+                Button { model.jumpDay(-1) } label: { Image(systemName: "chevron.left") }
+                    .disabled(model.isNavigating || model.isAtEarliest).help(uiText("Previous day"))
+                Spacer()
+                Text(day, style: .date).font(.subheadline)
+                Spacer()
+                Button { model.jumpDay(1) } label: { Image(systemName: "chevron.right") }
+                    .disabled(model.isAtToday).help(uiText("Next day"))
+            }
+            TextField(uiText("Search speakers or transcripts"), text: $query)
+                .textFieldStyle(.roundedBorder)
+            if let selected = model.filters.meetingId {
+                Button(uiText("Clear meeting filter")) { model.applyFilter(\.meetingId, selected) }
+            }
+            if results.isEmpty {
+                Text(calls.isEmpty ? uiText("No meetings detected on this day") : uiText("No matching meetings"))
+                    .foregroundStyle(.secondary).padding(.vertical, 30)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(results) { call in
+                            Divider()
+                            HStack(alignment: .top, spacing: 14) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(TimelineTheme.clockFormatter.string(from: call.start)).monospacedDigit()
+                                    Text("\(call.durationMinutes) " + uiText("min")).font(.caption).foregroundStyle(.secondary)
+                                }
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(call.speakers.joined(separator: ", ")).fontWeight(.medium).lineLimit(2)
+                                    HStack {
+                                        Button(uiText("Show in timeline")) { jump(call, transcript: false) }
+                                        Button(uiText("Transcript")) { jump(call, transcript: true) }
+                                    }.controlSize(.small)
+                                }
+                            }
+                        }
+                    }
+                }.frame(height: min(320, CGFloat(results.count) * 84))
+            }
+        }.padding(16).frame(width: 380)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func jump(_ call: TimelineMeeting, transcript: Bool) {
+        // Frames are newest first. The upper bound is the start of the call.
+        model.filters.meetingId = call.id
+        model.setIndex(call.frameIndexRange.upperBound)
+        model.showAudioTranscript = transcript
+        presented = false
     }
 }

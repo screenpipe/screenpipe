@@ -85,15 +85,17 @@ enum TimelineTheme {
 /// The square-cornered bordered pill every timeline control uses.
 struct TimelineControlStyle: ButtonStyle {
     var isActive = false
+    var grouped = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(TimelineTheme.labelFont)
             .padding(.horizontal, 8)
-            .frame(height: 28)
+            .frame(height: grouped ? 32 : 28)
+            .contentShape(Rectangle())
             .background(isActive ? TimelineTheme.foreground : Color.clear)
             .foregroundStyle(isActive ? TimelineTheme.ink : TimelineTheme.foreground)
-            .overlay(Rectangle().stroke(TimelineTheme.border, lineWidth: 1))
+            .overlay(Rectangle().stroke(grouped ? Color.clear : TimelineTheme.border, lineWidth: 1))
             .opacity(configuration.isPressed ? 0.7 : 1)
             .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
             .timelinePointerCursor()
