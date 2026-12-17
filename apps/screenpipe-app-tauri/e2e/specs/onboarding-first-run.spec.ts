@@ -64,6 +64,13 @@ const waitForBodyText = async (needle: string, timeout = 10_000) => {
   });
 };
 
+// The Windows driver can lose async IPC callbacks when a webview is
+// recreated under the same label. Use the long-lived Home handle for
+// native commands and the onboarding webview for user actions.
+const useCommandWindow = async () => {
+  if (process.platform === "win32") await browser.switchToWindow("home");
+};
+
 /**
  * Drive the setup flow to a specific slide without a real login round-trip.
  *
@@ -76,7 +83,9 @@ const gotoSlide = async (step: string, prepare?: () => Promise<void>) => {
   // Destroy and recreate rather than just showing: showWindow on a live
   // window only focuses it, so the mount-time restore effect never re-runs
   // and the flow stays on whatever slide it was already displaying.
-  await showWindow({ Home: { page: null } });
+  if (process.platform !== "win32") {
+    await showWindow({ Home: { page: null } });
+  }
   await waitForWindowHandle("home", t(20_000));
   await browser.switchToWindow("home");
   await closeWindow("Onboarding");
@@ -285,13 +294,16 @@ const seedSubscriber = async () => {
 // Windows and Linux advance through permissions automatically. Observe the
 // native step as well as the UI so a fast transition cannot be missed.
 const waitForAcquisitionExit = async () => {
+  await browser.waitUntil(
+    () => browser.execute(() => !document.querySelector('[data-testid="onboarding-acquisition"]')),
+    { timeout: t(20_000), timeoutMsg: "acquisition stayed visible" },
+  );
+  await useCommandWindow();
   await browser.waitUntil(async () => {
     const { currentStep } = await invokeOrThrow<{ currentStep: string | null }>("get_onboarding_status");
-    if (
-      !currentStep ||
-      !["permissions", "timeline", "engine", "recommended-setup"].includes(currentStep)
-    ) return false;
-    return browser.execute(() => !document.querySelector('[data-testid="onboarding-acquisition"]'));
+    return !!currentStep && [
+      "permissions", "timeline", "engine", "recommended-setup",
+    ].includes(currentStep);
   }, { timeout: t(20_000), timeoutMsg: "acquisition did not advance to recording setup" });
 };
 
@@ -364,6 +376,7 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
   });
 
   after(async () => {
+    await useCommandWindow();
     await clearOnboardingUser().catch(() => {});
   });
 
@@ -454,6 +467,7 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
     await option.scrollIntoView({ block: "center" });
     await option.waitForClickable({ timeout: t(10_000) });
     await option.click();
+    await waitForAcquisitionExit();
 
     // Read back from store.bin, so this proves the value survived to disk
     // rather than that a component held it in React state.
@@ -464,8 +478,6 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
         timeoutMsg: "acquisitionSource was never persisted to the store",
       },
     );
-
-    await waitForAcquisitionExit();
   });
 
   it("keeps recommended setup final for an authenticated install with no goal picker", async () => {
@@ -494,6 +506,7 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
   });
 
   it("keeps lifetime ownership out of mandatory checkout", async () => {
+    await useCommandWindow();
     // The preceding scenarios install a different synthetic token. Clear
     // it first so changing fixtures exercises a clean account transition.
     await clearOnboardingUser();
