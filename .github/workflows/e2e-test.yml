@@ -141,7 +141,9 @@ jobs:
     - name: Set up Rust
       uses: actions-rust-lang/setup-rust-toolchain@v1
       with:
-        toolchain: stable
+        # Follow rust-toolchain.toml. Tauri resolves sidecars relative to
+        # OUT_DIR and expects the workspace toolchain's artifact layout.
+        toolchain: 1.94.0
         override: true
         rustflags: ""
         target: x86_64-pc-windows-msvc
@@ -564,7 +566,9 @@ jobs:
     - name: Set up Rust
       uses: actions-rust-lang/setup-rust-toolchain@v1
       with:
-        toolchain: stable
+        # Follow rust-toolchain.toml. Tauri resolves sidecars relative to
+        # OUT_DIR and expects the workspace toolchain's artifact layout.
+        toolchain: 1.94.0
         override: true
         rustflags: ""
         target: x86_64-unknown-linux-gnu
@@ -869,7 +873,9 @@ jobs:
     - name: Set up Rust
       uses: actions-rust-lang/setup-rust-toolchain@v1
       with:
-        toolchain: stable
+        # Follow rust-toolchain.toml. Tauri resolves sidecars relative to
+        # OUT_DIR and expects the workspace toolchain's artifact layout.
+        toolchain: 1.94.0
         override: true
         rustflags: ""
         target: aarch64-apple-darwin
