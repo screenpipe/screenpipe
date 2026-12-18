@@ -50,16 +50,18 @@ test("enterprise installer quotes executable paths", () => {
   }
 });
 
-test("ordinary all-users choice owns machine servicing without enabling persistence", () => {
+test("system-level install owns dormant on-demand ScreenpipeUpdater without enabling persistence", () => {
   const hooks = readFileSync(join(windowsDir, "hooks.nsh"), "utf8");
   const installer = readFileSync(join(windowsDir, "enterprise-installer.nsi"), "utf8");
   expect(hooks).toContain('$InstallScope == "all"');
-  expect(hooks).toContain('install-machine-update');
-  expect(hooks.match(/install-machine-update/g)).toHaveLength(1);
+  expect(hooks).toContain('"$INSTDIR\\screenpipe-updater.exe" install');
+  expect(hooks).toContain('"$INSTDIR\\screenpipe-updater.exe" remove');
+  expect(hooks).not.toContain("install-machine-update");
+  expect(hooks).not.toContain("machine-update-enabled");
   expect(hooks).toContain("!ifdef SCREENPIPE_PERSISTENT_INSTALLER");
   expect(installer).toMatch(/Function SelectAllUsersScope[\s\S]*Call SetAllUsersScope[\s\S]*FunctionEnd/);
   expect(installer).toMatch(
-    /Function DetectExplicitAllUsersChoice[\s\S]*StrCase[\s\S]*StrLoc} \$1 \$0 " \/ARGS"[\s\S]*StrCpy \$0 \$0 \$1[\s\S]*StrLoc} \$1 \$0 " \/SPALLUSERS "[\s\S]*FunctionEnd/,
+    /Function DetectExplicitAllUsersChoice[\s\S]*StrCase[\s\S]*StrLoc} \$1 \$0 " \/ARGS"[\s\S]*StrCpy \$0 \$0 \$1[\s\S]*StrLoc} \$1 \$0 " \/SPALLUSERS "[\s\S]*CreateWellKnownSid\(i 22[\s\S]*CheckTokenMembership[\s\S]*FunctionEnd/,
   );
   expect(installer.indexOf("Call SetAllUsersScope")).toBeLessThan(installer.indexOf("Call DetectExistingInstall"));
   expect(installer).toMatch(

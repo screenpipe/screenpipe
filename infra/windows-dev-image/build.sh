@@ -7,7 +7,7 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 subscription_id="${AZURE_SUBSCRIPTION_ID:-$(az account show --query id --output tsv)}"
-location="${AZURE_LOCATION:-westus2}"
+gallery_location="${AZURE_GALLERY_LOCATION:-westus2}"
 gallery_group="${AZURE_GALLERY_RESOURCE_GROUP:-rg-screenpipe-win-dev-images}"
 build_group="${AZURE_BUILD_RESOURCE_GROUP:-rg-screenpipe-win-dev-image-build}"
 gallery_name="${AZURE_GALLERY_NAME:-screenpipeDevGallery}"
@@ -39,8 +39,8 @@ if [[ "$build_group_exists" == 'true' ]]; then
   fi
 fi
 
-az group create --name "$gallery_group" --location "$location" --tags project=screenpipe-windows-dev-image environment=shared managed-by=screenpipe-repo --output none
-az sig create --resource-group "$gallery_group" --gallery-name "$gallery_name" --location "$location" --description 'Screenpipe Windows development images' --output none
+az group create --name "$gallery_group" --location "$gallery_location" --tags project=screenpipe-windows-dev-image environment=shared managed-by=screenpipe-repo --output none
+az sig create --resource-group "$gallery_group" --gallery-name "$gallery_name" --location "$gallery_location" --description 'Screenpipe Windows development images' --output none
 if ! az sig image-definition show --resource-group "$gallery_group" --gallery-name "$gallery_name" --gallery-image-definition "$definition_name" --output none 2>/dev/null; then
   az sig image-definition create \
     --resource-group "$gallery_group" \
@@ -76,14 +76,15 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ "$build_group_exists" != 'true' ]]; then
-  az group create --name "$build_group" --location "$location" --tags project=screenpipe-windows-dev-image environment=ephemeral managed-by=screenpipe-repo --output none
+  read -r build_location vm_size < <(bash "$script_dir/select-vm-placement.sh")
+  az group create --name "$build_group" --location "$build_location" --tags project=screenpipe-windows-dev-image environment=ephemeral managed-by=screenpipe-repo --output none
   password="Sp!$(openssl rand -hex 24)aA9"
   az vm create \
     --resource-group "$build_group" \
     --name "$vm_name" \
-    --location "$location" \
+    --location "$build_location" \
     --image MicrosoftWindowsDesktop:windows-11:win11-24h2-pro:latest \
-    --size "${AZURE_VM_SIZE:-Standard_D16s_v5}" \
+    --size "$vm_size" \
     --security-type TrustedLaunch \
     --enable-secure-boot true \
     --enable-vtpm true \
@@ -96,12 +97,14 @@ if [[ "$build_group_exists" != 'true' ]]; then
     --tags project=screenpipe-windows-dev-image environment=build image-version="$image_version" \
     --output none
   unset password
+else
+  build_location="$(az vm show --resource-group "$build_group" --name "$vm_name" --query location --output tsv)"
 fi
 
 {
   sed -n '1,4p' "$script_dir/provision.ps1"
   printf '\n$RuntimeScriptPayloads = @{\n'
-  for runtime_script in autonomous-bootstrap.ps1 autonomous-worker.ps1 dispatch-autonomous.sh github-app-token.mjs; do
+  for runtime_script in autonomous-bootstrap.ps1 autonomous-worker.ps1 record-acceptance-demo.ps1 dispatch-autonomous.sh select-vm-placement.sh github-app-token.mjs; do
     printf "  '%s' = '%s'\n" "$runtime_script" "$(base64 <"$script_dir/$runtime_script" | tr -d '\r\n')"
   done
   printf '}\n'
@@ -145,13 +148,21 @@ az vm deallocate --resource-group "$build_group" --name "$vm_name" --output none
 az vm generalize --resource-group "$build_group" --name "$vm_name"
 vm_id="$(az vm show --resource-group "$build_group" --name "$vm_name" --query id --output tsv)"
 
+target_regions=("$build_location=1=standard_lrs")
+for extra_region in westus2 westus northcentralus; do
+  if [[ "$extra_region" != "$build_location" ]]; then
+    target_regions+=("$extra_region=1=standard_lrs")
+  fi
+done
+
 az sig image-version create \
   --resource-group "$gallery_group" \
   --gallery-name "$gallery_name" \
   --gallery-image-definition "$definition_name" \
   --gallery-image-version "$image_version" \
+  --location "$build_location" \
   --virtual-machine "$vm_id" \
-  --target-regions "$location=1=standard_lrs" \
+  --target-regions "${target_regions[@]}" \
   --tags validated=false provisioning-commit="$(git -C "$script_dir/../.." rev-parse HEAD)" \
   --output none
 

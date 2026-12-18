@@ -29,7 +29,7 @@ $bundleDir = Join-Path $releaseDir "bundle\nsis"
 $fixtureDir = Join-Path $ResultsDir "fixture"
 New-Item -ItemType Directory -Force -Path $fixtureDir, $releaseDir | Out-Null
 
-function Build-ProofPayload([string] $Label) {
+function Build-ProofPayload([string] $Label, [string] $Version) {
   $source = Join-Path $fixtureDir "proof-payload-$Label.cs"
   $output = Join-Path $fixtureDir "proof-payload-$Label.exe"
   $code = @"
@@ -38,10 +38,15 @@ function Build-ProofPayload([string] $Label) {
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Windows.Forms;
+
+[assembly: AssemblyProduct("screenpipe enterprise")]
+[assembly: AssemblyFileVersion("${Version}.0")]
+[assembly: AssemblyInformationalVersion("$Version")]
 
 static class ProofPayload {
   [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr h, int c, out int v, int n, out int r);
@@ -123,22 +128,39 @@ function Build-Fixture([string] $Label, [string] $Version, [string] $Payload, [b
 
 $installerA = Join-Path $fixtureDir "screenpipe-enterprise-A.exe"
 $installerB = Join-Path $fixtureDir "screenpipe-enterprise-B.exe"
+$installerBSig = Join-Path $fixtureDir "screenpipe-enterprise-B.exe.sig"
 $legacyInstallerA = Join-Path $fixtureDir "screenpipe-enterprise-legacy-machine-A.exe"
 $legacyInstallerB = Join-Path $fixtureDir "screenpipe-enterprise-legacy-machine-B.exe"
 if (-not $InstallOnly) {
   $releasePayload = Join-Path $releaseDir "screenpipe-app.exe"
   $savedPayload = Join-Path $fixtureDir ("original-payload-" + [Guid]::NewGuid() + ".exe")
   $hadPayload = Test-Path -LiteralPath $releasePayload
-  if ($hadPayload) { Copy-Item -LiteralPath $releasePayload -Destination $savedPayload }
+  if ($hadPayload) { Copy-Item -LiteralPath $releasePayload -Destination $savedPayload -Force }
+  $keyPath = Join-Path $fixtureDir "updater-e2e.key"
+  $pubPath = "$keyPath.pub"
+  $fixtureKeyPassword = "screenpipe-updater-e2e-fixture"
   Push-Location $appRoot
   try {
-    $payloadA = Build-ProofPayload "A"
-    $payloadB = Build-ProofPayload "B"
+    & bun tauri signer generate -w $keyPath --force --ci --password $fixtureKeyPassword | Out-Host
+    if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $pubPath)) { throw "disposable updater key generation failed" }
+    $rawPub = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((Get-Content -LiteralPath $pubPath -Raw).Trim()))
+    $env:SCREENPIPE_UPDATER_E2E = "1"
+    $env:SCREENPIPE_UPDATER_E2E_PUBLIC_KEY_RAW = $rawPub
+    $payloadA = Build-ProofPayload "A" "91.0.0"
+    $payloadB = Build-ProofPayload "B" "92.0.0"
     $installerA = Build-Fixture "A" "91.0.0" $payloadA
     $installerB = Build-Fixture "B" "92.0.0" $payloadB
+    $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -LiteralPath $keyPath -Raw).Trim()
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $fixtureKeyPassword
+    & bun tauri signer sign $installerB | Out-Host
+    if ($LASTEXITCODE -or -not (Test-Path -LiteralPath "$installerB.sig")) { throw "signing fixture B failed" }
     $legacyInstallerA = Build-Fixture "legacy-machine-A" "91.0.0" $payloadA $true
     $legacyInstallerB = Build-Fixture "legacy-machine-B" "92.0.0" $payloadB $true
   } finally {
+    Remove-Item Env:\SCREENPIPE_UPDATER_E2E -ErrorAction SilentlyContinue
+    Remove-Item Env:\SCREENPIPE_UPDATER_E2E_PUBLIC_KEY_RAW -ErrorAction SilentlyContinue
+    Remove-Item Env:\TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
+    Remove-Item Env:\TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
     Pop-Location
     if ($hadPayload) {
       Copy-Item -LiteralPath $savedPayload -Destination $releasePayload -Force
@@ -182,6 +204,15 @@ function Invoke-Uninstaller([string] $Path) {
   if (-not (Test-Path -LiteralPath $sentinel)) { throw "uninstall removed actual app-data sentinel" }
 }
 
+function Get-RelativePath([string] $BasePath, [string] $TargetPath) {
+  # Windows PowerShell 5.1 runs on .NET Framework, which predates
+  # System.IO.Path.GetRelativePath. Uri.MakeRelativeUri is equivalent here.
+  $baseFull = [IO.Path]::GetFullPath($BasePath).TrimEnd('\') + '\'
+  $targetFull = [IO.Path]::GetFullPath($TargetPath)
+  $relative = ([Uri]$baseFull).MakeRelativeUri([Uri]$targetFull).ToString()
+  return [Uri]::UnescapeDataString($relative).Replace('/', '\')
+}
+
 if ($Matrix -ne "claim-failures") {
 $firstInstaller = if ($Matrix -in @("legacy-machine", "custom-missing-removal", "missing-main-binary-name")) { $legacyInstallerA } else { $installerA }
 $scopeArgs = if ($Matrix -eq "current") { @() } elseif ($Matrix -eq "machine") { @("/SPALLUSERS") } else { @() }
@@ -197,32 +228,147 @@ $initialBinaryName = if ($Matrix -eq "current") { $userBinaryName } else { "scre
 $hashA = (Get-FileHash (Join-Path $installDir $initialBinaryName) -Algorithm SHA256).Hash
 $machineVersion = $registeredA.DisplayVersion
 $machineLocation = $registeredA.InstallLocation
-$machineUpdateMarker = Join-Path $env:ProgramData "screenpipe\persistence\machine-update-enabled"
+$machineUpdateMarker = Join-Path $env:ProgramData "screenpipe\updater\enabled"
+if ($Matrix -eq "current") {
+  if (Get-Service -Name "ScreenpipeUpdater" -ErrorAction SilentlyContinue) {
+    throw "per-user install registered ScreenpipeUpdater service"
+  }
+  if (Test-Path -LiteralPath $machineUpdateMarker) {
+    throw "per-user install created ProgramData updater marker"
+  }
+  if (Test-Path -LiteralPath (Join-Path $installDir "screenpipe-updater.exe")) {
+    throw "per-user install extracted screenpipe-updater.exe"
+  }
+}
 if ($Matrix -eq "machine") {
-  # NSIS can return from the launcher while its temporary elevated child is
-  # still finishing post-install hooks. Observe the durable registration, not
-  # the lifetime of the short-lived launcher process.
   for ($i = 0; $i -lt 300 -and -not (Test-Path -LiteralPath $machineUpdateMarker); $i++) {
     Start-Sleep -Milliseconds 100
   }
   if ((Get-Content -LiteralPath $machineUpdateMarker -Raw -Encoding UTF8).Trim() -ne (Join-Path $installDir "screenpipe-app.exe")) {
-    throw "explicit /SPALLUSERS did not bind protected machine update ownership"
+    throw "explicit /SPALLUSERS did not bind ProgramData\screenpipe\updater\enabled"
   }
   if (Test-Path (Join-Path $env:ProgramData "screenpipe\persistence\enabled")) {
     throw "ordinary all-users install enabled persistence enforcement"
   }
-  Invoke-Installer $installerB @("/S", "/P", "/UPDATE", "/SPALLUSERS")
-  Invoke-Installer $installerB @("/S", "/P", "/UPDATE", "/SPALLUSERS")
-  $updated = Get-ItemProperty $uninstallKey
-  if ($updated.DisplayVersion -ne "92.0.0" -or $updated.InstallLocation.Trim('"') -ne $installDir) {
-    throw "sticky machine update changed scope or path"
+  if (Test-Path (Join-Path $env:ProgramData "screenpipe\persistence\machine-update-enabled")) {
+    throw "ordinary all-users install wrote legacy persistence machine-update marker"
   }
+  if (Get-Service -Name "ScreenpipeEnterprisePersistence" -ErrorAction SilentlyContinue) {
+    throw "ordinary all-users install registered ScreenpipeEnterprisePersistence"
+  }
+  $svc = Get-Service -Name "ScreenpipeUpdater" -ErrorAction Stop
+  if ($svc.StartType -ne [System.ServiceProcess.ServiceStartMode]::Manual) {
+    throw "ScreenpipeUpdater must be Manual (OnDemand), got $($svc.StartType)"
+  }
+  if ($svc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+    throw "ScreenpipeUpdater must be Stopped while idle, got $($svc.Status)"
+  }
+  if (Get-Process -Name "screenpipe-updater" -ErrorAction SilentlyContinue) {
+    throw "screenpipe-updater.exe must not run 24x7 while idle"
+  }
+
+  # Prove a standard non-admin user can wake ScreenpipeUpdater to upgrade
+  # Program Files in-place, while being denied service deletion/reconfig.
+  $stdUser = "spnonadm"
+  $stdPassPlain = "Sp!NonAdm" + [Guid]::NewGuid().ToString("N").Substring(0, 12) + "9a"
+  $stdPass = ConvertTo-SecureString $stdPassPlain -AsPlainText -Force
+  Remove-LocalUser -Name $stdUser -ErrorAction SilentlyContinue
+  New-LocalUser -Name $stdUser -Password $stdPass -FullName "Screenpipe NonAdmin Fixture" -PasswordNeverExpires | Out-Null
+  Add-LocalGroupMember -Group "Users" -Member $stdUser -ErrorAction SilentlyContinue
+  try {
+    $cred = New-Object System.Management.Automation.PSCredential($stdUser, $stdPass)
+    $nonAdminScript = Join-Path $fixtureDir "nonadmin-update.ps1"
+    $nonAdminOut = Join-Path $fixtureDir "nonadmin-out.txt"
+    @"
+`$ErrorActionPreference = 'Stop'
+`$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (`$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'fixture user is unexpectedly admin' }
+`$stage = Join-Path `$env:USERPROFILE '.screenpipe\machine-update'
+New-Item -ItemType Directory -Force -Path `$stage | Out-Null
+Copy-Item -LiteralPath '$installerB' -Destination (Join-Path `$stage 'screenpipe-machine-update.exe') -Force
+Copy-Item -LiteralPath '$installerBSig' -Destination (Join-Path `$stage 'screenpipe-machine-update.exe.sig') -Force
+`$json = @{ version = '92.0.0'; package = 'screenpipe-machine-update.exe'; signature = 'screenpipe-machine-update.exe.sig'; relaunch = `$false } | ConvertTo-Json -Compress
+[IO.File]::WriteAllText((Join-Path `$stage 'request.json'), `$json, [Text.UTF8Encoding]::new(`$false))
+& sc.exe delete ScreenpipeUpdater 2>&1 | Out-Null
+if (`$LASTEXITCODE -eq 0) { throw 'non-admin user was allowed to delete ScreenpipeUpdater' }
+Start-Service -Name 'ScreenpipeUpdater'
+'ok' | Set-Content -LiteralPath '$nonAdminOut' -Encoding utf8
+"@ | Set-Content -LiteralPath $nonAdminScript -Encoding UTF8
+
+    $nonAdminProc = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
+      -Credential $cred -LoadUserProfile `
+      -ArgumentList @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", $nonAdminScript) `
+      -WorkingDirectory $fixtureDir -Wait -PassThru
+    if ($nonAdminProc.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $nonAdminOut)) {
+      throw "non-admin wake of ScreenpipeUpdater failed (exit=$($nonAdminProc.ExitCode))"
+    }
+
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    do {
+      Start-Sleep -Milliseconds 500
+      $svcNow = Get-Service -Name "ScreenpipeUpdater"
+      $verNow = (Get-ItemProperty $uninstallKey).DisplayVersion
+    } while (($svcNow.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped -or $verNow -ne "92.0.0") -and [DateTime]::UtcNow -lt $deadline)
+
+    $updated = Get-ItemProperty $uninstallKey
+    $hashUpdated = (Get-FileHash (Join-Path $installDir "screenpipe-app.exe") -Algorithm SHA256).Hash
+    if ($updated.DisplayVersion -ne "92.0.0" -or $updated.InstallLocation.Trim('"') -ne $installDir -or $hashUpdated -eq $hashA) {
+      throw "non-admin ScreenpipeUpdater run did not upgrade Program Files in-place (version=$($updated.DisplayVersion))"
+    }
+    if ((Get-Service -Name "ScreenpipeUpdater").Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+      throw "ScreenpipeUpdater did not return to Stopped state after applying update"
+    }
+  } finally {
+    Remove-LocalUser -Name $stdUser -ErrorAction SilentlyContinue
+  }
+
   Invoke-Uninstaller (Join-Path $installDir "uninstall.exe")
   if (Test-Path -LiteralPath $machineUpdateMarker) {
-    throw "machine uninstall retained protected update registration"
+    throw "machine uninstall retained ProgramData\screenpipe\updater\enabled"
   }
-  [pscustomobject]@{ Matrix = $Matrix; Version = $updated.DisplayVersion; InstallPath = $installDir; Repeated = $true } |
-    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $ResultsDir "$Matrix-native-result.json") -Encoding utf8
+  if (Get-Service -Name "ScreenpipeUpdater" -ErrorAction SilentlyContinue) {
+    throw "machine uninstall retained ScreenpipeUpdater service"
+  }
+
+  # Prove a silent NT AUTHORITY\SYSTEM run WITHOUT /SPALLUSERS selects all-users
+  # Program Files scope and registers dormant ScreenpipeUpdater.
+  $sysTaskName = "ScreenpipeLocalSystemInstallProof"
+  Unregister-ScheduledTask -TaskName $sysTaskName -Confirm:$false -ErrorAction SilentlyContinue
+  # NSIS consumes the entire remainder of the command line for its mandatory
+  # final /D argument, so quoting the /D token itself makes it unrecognizable.
+  $sysAction = New-ScheduledTaskAction -Execute $installerA -Argument "/S /D=$installDir"
+  $sysPrincipal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+  Register-ScheduledTask -TaskName $sysTaskName -Action $sysAction -Principal $sysPrincipal -Force | Out-Null
+  try {
+    Start-ScheduledTask -TaskName $sysTaskName
+    $sysDeadline = [DateTime]::UtcNow.AddSeconds(60)
+    do {
+      Start-Sleep -Milliseconds 500
+      $info = Get-ScheduledTaskInfo -TaskName $sysTaskName
+    } while ((Get-ScheduledTask -TaskName $sysTaskName).State -eq "Running" -and [DateTime]::UtcNow -lt $sysDeadline)
+    if ($info.LastTaskResult -ne 0) {
+      throw "LocalSystem silent install without /SPALLUSERS exited $($info.LastTaskResult)"
+    }
+    $sysReg = Get-ItemProperty $uninstallKey
+    $sysSvc = Get-Service -Name "ScreenpipeUpdater" -ErrorAction Stop
+    if ($sysReg.DisplayVersion -ne "91.0.0" -or $sysSvc.StartType -ne [System.ServiceProcess.ServiceStartMode]::Manual -or $sysSvc.Status -ne [System.ServiceProcess.ServiceControllerStatus]::Stopped) {
+      throw "LocalSystem install did not register Manual/Stopped ScreenpipeUpdater"
+    }
+    Invoke-Uninstaller (Join-Path $installDir "uninstall.exe")
+  } finally {
+    Unregister-ScheduledTask -TaskName $sysTaskName -Confirm:$false -ErrorAction SilentlyContinue
+  }
+
+  [pscustomobject]@{
+    Matrix = $Matrix
+    Version = $updated.DisplayVersion
+    InstallPath = $installDir
+    ServiceName = "ScreenpipeUpdater"
+    StartType = "Manual"
+    IdleStatus = "Stopped"
+    NonAdminUpgradeSucceeded = $true
+    LocalSystemScopeAutoDetected = $true
+  } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $ResultsDir "$Matrix-native-result.json") -Encoding utf8
   return
 }
 $renamedUserShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "Renamed Screenpipe fixture.lnk"
@@ -396,7 +542,7 @@ if ($Matrix -ne "current") {
   }
 
   $machineExecutable = Join-Path $installDir "screenpipe-app.exe"
-  $relativeMachineExecutable = [IO.Path]::GetRelativePath($migratedInstallDir, $machineExecutable)
+  $relativeMachineExecutable = Get-RelativePath $migratedInstallDir $machineExecutable
   $relativeStartup = '"' + $relativeMachineExecutable + '" --relative-owner-must-remain'
   Set-ItemProperty $startupKey -Name "screenpipe enterprise" -Value $relativeStartup
   Push-Location $migratedInstallDir

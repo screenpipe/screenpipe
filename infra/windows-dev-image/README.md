@@ -62,10 +62,16 @@ disposable VM has a Standard public IP for Azure-supported outbound access and
 an NSG with zero custom inbound rules. Dispatch verifies both properties before
 bootstrap; it never opens RDP or any other inbound port.
 
-Defaults target West US 2 and `Standard_D16s_v5`. Override
-`AZURE_SUBSCRIPTION_ID`, `AZURE_LOCATION`, `AZURE_VM_SIZE`,
-`AZURE_GALLERY_RESOURCE_GROUP`, `AZURE_BUILD_RESOURCE_GROUP`,
-`AZURE_GALLERY_NAME`, or `AZURE_IMAGE_DEFINITION` when necessary.
+Defaults evaluate replicated regions (`westus2`, `westus`, `northcentralus`) and
+available x64 16-vCPU Premium-SSD SKUs (`Standard_D16s_v5`, `Standard_D16s_v6`,
+`Standard_D16as_v5`, etc.) automatically via `select-vm-placement.sh` before
+uploading task blobs or creating resource groups, and attach a `Premium_LRS` OS
+disk explicitly. Override `AZURE_SUBSCRIPTION_ID`, `AZURE_LOCATION`,
+`AZURE_VM_SIZE`, `AZURE_GALLERY_RESOURCE_GROUP`, `AZURE_BUILD_RESOURCE_GROUP`,
+`AZURE_GALLERY_NAME`, or `AZURE_IMAGE_DEFINITION` when necessary. When
+`dispatch-autonomous.sh` warns that `provisioning-commit` has drifted by `>250`
+commits, run `./infra/windows-dev-image/build.sh` to refresh `C:\spdev` and
+`sccache` so guest Rust builds remain ~1–2 minutes rather than cold compiles.
 
 ## GitHub delivery identity
 

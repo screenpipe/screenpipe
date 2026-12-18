@@ -11956,6 +11956,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "screenpipe-updater"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "minisign-verify",
+ "semver",
+ "serde",
+ "serde_json",
+ "windows 0.58.0",
+ "windows-service",
+]
+
+[[package]]
 name = "screenpipe-vault"
 version = "0.4.60"
 dependencies = [
