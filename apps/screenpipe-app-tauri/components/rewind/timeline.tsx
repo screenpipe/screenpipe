@@ -132,6 +132,8 @@ export default function Timeline({ embedded = false, onDismiss }: {
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const navBarRef = useRef<HTMLDivElement | null>(null);
 	const [captionsVisible, setCaptionsVisible] = useState(true);
+  const [zoomHost, setZoomHost] = useState<HTMLDivElement | null>(null);
+  const [frameHost, setFrameHost] = useState<HTMLDivElement | null>(null);
   const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null);
 	const filtersRef = useRef<HTMLDivElement | null>(null);
 	const scrubberRef = useRef<HTMLDivElement | null>(null);
@@ -268,6 +270,7 @@ export default function Timeline({ embedded = false, onDismiss }: {
 		selectedTag,
 		selectedMeeting,
 		matchingIndices,
+		momentCount,
 		resetFilters,
 		allDeviceIds,
 		frameMatchesDevice,
@@ -1410,6 +1413,8 @@ export default function Timeline({ embedded = false, onDismiss }: {
 				<div ref={navBarRef} className={`absolute top-0 left-0 right-0 z-40 px-4 pb-4 ${embedded ? "pt-2" : "pt-[calc(env(safe-area-inset-top)+16px)]"}`}>
 					<TimelineControls
             toolsRef={setToolsHost}
+            zoomRef={setZoomHost}
+            frameRef={setFrameHost}
             captionsVisible={captionsVisible}
             onToggleCaptions={() => setCaptionsVisible(value => !value)}
             onCopyFrame={visualFrame ? async image => {
@@ -1672,6 +1677,9 @@ export default function Timeline({ embedded = false, onDismiss }: {
 					{frames.length > 0 ? (
 						<TimelineSlider
               toolsHost={toolsHost}
+              zoomHost={zoomHost}
+              frameHost={frameHost}
+              momentCount={momentCount}
 							frames={frames}
 							currentIndex={currentIndex}
 							onFrameChange={(index) => {

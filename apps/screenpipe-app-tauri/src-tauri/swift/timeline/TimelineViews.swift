@@ -575,12 +575,13 @@ struct TimelineControlBar: View {
         }
     }
 
-    private func tool(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+    private func tool(_ title: String, _ symbol: String, hint: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: symbol).frame(width: 18)
                 Text(title)
                 Spacer()
+                if let hint { Text(hint).font(.caption.monospaced()).foregroundStyle(.secondary) }
             }
             .padding(.horizontal, 8)
             .frame(height: 32)
@@ -624,49 +625,84 @@ struct TimelineControlBar: View {
         .timelinePanelSurface()
     }
 
+    private func quickAction(_ label: String, _ symbol: String, active: Bool = false,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 32, height: 32)
+                .background(active ? Color.primary.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(TimelinePlainButtonStyle())
+        .accessibilityLabel(label)
+        .help(label)
+    }
+
     private var tools: some View {
-        VStack(spacing: 2) {
-            HStack {
-                Text(uiText("Timeline")).font(.headline)
+        VStack(spacing: 4) {
+            HStack(spacing: 2) {
+                Text(uiText("Timeline")).font(.headline).padding(.leading, 8)
                 Spacer()
-                Button { filtersOpen = false } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).accessibilityLabel(uiText("Close timeline tools"))
-            }.padding(8)
-            if model.hasAudioNearby { playbackGroup }
-            tool(uiText("Filters"), "slider.horizontal.3") { showFacets = true }
-            TimelineZoomRow(model: model)
-            Divider()
-            tool(uiText("Jump to now"), "clock") { model.jumpToNow() }
-            tool(model.showSubtitles ? uiText("Hide captions") : uiText("Show captions"), "captions.bubble") {
-                model.showSubtitles.toggle()
+                quickAction(uiText("Keyboard shortcuts"), "keyboard") { route("open_shortcuts") }
+                quickAction(uiText("Settings"), "gearshape") { route("open_settings") }
+                quickAction(uiText("Close timeline tools"), "xmark") { filtersOpen = false }
             }
-            .accessibilityLabel(model.showSubtitles ? uiText("hide captions") : uiText("show captions"))
-            if let device = model.displayFrame?.devices.first {
-                tool(uiText("Copy frame text"), "doc.on.doc") { route("copy_text") }
-                    .disabled(device.metadata.text.isEmpty)
-                tool(uiText("Copy frame image"), "photo") { route("copy_frame:\(device.frameId)") }
+            HStack(spacing: 2) {
+                if model.hasAudioNearby { playbackGroup; Spacer(minLength: 0) }
+                quickAction(uiText("Jump to now"), "clock") { model.jumpToNow() }
+                quickAction(model.showSubtitles ? uiText("Hide captions") : uiText("Show captions"),
+                            "captions.bubble", active: model.showSubtitles) { model.showSubtitles.toggle() }
+                    .accessibilityLabel(model.showSubtitles ? uiText("hide captions") : uiText("show captions"))
+                if !model.hasAudioNearby { Spacer(minLength: 0) }
+                Divider().frame(height: 16).padding(.horizontal, 6)
+                TimelineZoomRow(model: model).frame(width: 118)
             }
-            if model.frames.count > 1 {
-                tool(uiText("Select range"), "tag") {
-                    let anchor = model.currentIndex
-                    model.extendSelection(anchor: anchor, to: anchor > 0 ? max(0, anchor - 5) : min(5, model.frames.count - 1))
-                    filtersOpen = false
+            .padding(4)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+            if model.isPlaying && model.nearbyAudioDevices.count > 1 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(model.nearbyAudioDevices, id: \.self) { device in
+                            TimelineMuteButton(device: device,
+                                isInput: model.nearbyAudioInputByDevice[device] ?? true,
+                                isMuted: model.mutedDevices.contains(device)) { model.toggleMute(device: device) }
+                        }
+                    }
                 }
             }
+            if model.displayFrame?.devices.first != nil || model.frames.count > 1 {
+                HStack(spacing: 4) {
+                    Text(uiText("Frame")).foregroundStyle(.secondary).padding(.leading, 8)
+                    Spacer()
+                    if let device = model.displayFrame?.devices.first {
+                        quickAction(uiText("Copy frame text"), "doc.on.doc") { route("copy_text") }
+                            .disabled(device.metadata.text.isEmpty)
+                        quickAction(uiText("Copy frame image"), "photo") { route("copy_frame:\(device.frameId)") }
+                    }
+                    if model.frames.count > 1 {
+                        quickAction(uiText("Select range"), "selection.pin.in.out") {
+                            let anchor = model.currentIndex
+                            model.extendSelection(anchor: anchor, to: anchor > 0 ? max(0, anchor - 5) : min(5, model.frames.count - 1))
+                            filtersOpen = false
+                        }
+                    }
+                }
+            }
+            Divider().padding(.vertical, 2)
+            tool(uiText("Filters"), "slider.horizontal.3", hint: "F") { showFacets = true }
             tool(uiText("Daily summary"), "book") {
                 let date = model.currentTimestamp ?? model.currentDate
                 model.emitAction("open_daily_summary:\(TimelineDateNavigation.dayKey(date))")
             }.accessibilityLabel(uiText("daily summary"))
-            tool(uiText("Keyboard shortcuts"), "keyboard") { route("open_shortcuts") }
             if embedded && !model.navigationSections.isEmpty {
-                tool(uiText("Navigation"), "arrow.triangle.branch") { showingNavigation = true }
+                tool(uiText("Navigation"), "arrow.triangle.branch", hint: "⌘B") { showingNavigation = true }
             } else {
                 tool(uiText("Chat"), "bubble.left") { route("open_chat") }
             }
-            tool(uiText("Settings"), "gearshape") { route("open_settings") }
         }
         .font(.system(size: 13, weight: .medium))
-        .padding(10).frame(width: 296)
+        .padding(10).frame(width: 312)
         .timelinePanelSurface()
     }
 
@@ -721,38 +757,15 @@ struct TimelineControlBar: View {
 
     private var playbackGroup: some View {
         HStack(spacing: 2) {
-            Button { model.togglePlayback() } label: {
-                Label(model.isPlaying ? uiText("Pause") : uiText("Play"),
-                      systemImage: model.isPlaying ? "pause.fill" : "play.fill")
-            }
-            .buttonStyle(TimelineControlStyle(grouped: true, foreground: .primary))
-            .accessibilityLabel(model.isPlaying ? uiText("Pause") : uiText("Play"))
-            .help(model.isPlaying ? uiText("Pause (Space)") : uiText("Play (Space)"))
-
+            quickAction(model.isPlaying ? uiText("Pause") : uiText("Play"),
+                        model.isPlaying ? "pause.fill" : "play.fill") { model.togglePlayback() }
             Button { model.cycleSpeed() } label: {
-                Text("\(formattedSpeed)x").font(.system(size: 12, weight: .medium))
+                Text("\(formattedSpeed)x").font(.system(size: 12, weight: .medium)).frame(width: 40, height: 32)
             }
-            .buttonStyle(TimelineControlStyle(grouped: true, foreground: .primary))
+            .buttonStyle(TimelinePlainButtonStyle())
             .accessibilityLabel(uiText("Playback speed"))
             .help(uiText("Playback speed"))
 
-            // Per-device mute only earns its space once more than one device is
-            // audible, which is when muting is actually a decision.
-            let devices = model.nearbyAudioDevices
-            if model.isPlaying, devices.count > 1 {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.12))
-                    .frame(width: 1, height: 20)
-                ForEach(devices, id: \.self) { device in
-                    TimelineMuteButton(
-                        device: device,
-                        isInput: model.nearbyAudioInputByDevice[device] ?? true,
-                        isMuted: model.mutedDevices.contains(device)
-                    ) {
-                        model.toggleMute(device: device)
-                    }
-                }
-            }
         }
     }
 
