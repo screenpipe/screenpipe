@@ -550,13 +550,11 @@ pub(crate) fn executable_product_name(path: &Path) -> Result<Option<String>, Str
     if product_len == 0 || product.is_null() {
         return Ok(None);
     }
-    let product = unsafe {
-        std::slice::from_raw_parts(
-            product.cast::<u16>(),
-            product_len.saturating_sub(1) as usize,
-        )
+    let raw = unsafe {
+        std::slice::from_raw_parts(product.cast::<u16>(), product_len as usize)
     };
-    String::from_utf16(product)
+    let nul_pos = raw.iter().position(|&unit| unit == 0).unwrap_or(raw.len());
+    String::from_utf16(&raw[..nul_pos])
         .map(Some)
         .map_err(|error| format!("{} has an invalid ProductName: {error}", path.display()))
 }

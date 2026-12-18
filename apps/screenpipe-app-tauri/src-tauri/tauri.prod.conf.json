@@ -47,7 +47,15 @@
       "hardenedRuntime": true
     },
     "windows": {
-      "signCommand": "powershell -ExecutionPolicy Bypass -File sign-ssl.ps1 %1"
+      "signCommand": "powershell -ExecutionPolicy Bypass -File sign-ssl.ps1 %1",
+      "nsis": {
+        "headerImage": "assets/nsis-header.bmp",
+        "installMode": "both",
+        "installerHooks": "windows/hooks.nsh",
+        "installerIcon": "icons/icon.ico",
+        "sidebarImage": "assets/nsis-sidebar.bmp",
+        "template": "windows/enterprise-installer.nsi"
+      }
     }
   },
   "plugins": {
