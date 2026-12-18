@@ -824,13 +824,17 @@ pub(crate) fn installed_recording_status_text() -> Result<Option<String>> {
     let Some(menu) = menu else {
         return Ok(None);
     };
-    let Some(item) = menu.get("recording_status") else {
-        return Ok(None);
-    };
-    let Some(item) = item.as_menuitem() else {
-        return Ok(None);
-    };
-    Ok(Some(item.text()?))
+    if let Some(item) = menu.get("toggle_recording") {
+        if let Some(toggle) = item.as_check_menuitem() {
+            return Ok(Some(toggle.text()?));
+        }
+    }
+    if let Some(item) = menu.get("recording_status") {
+        if let Some(status) = item.as_menuitem() {
+            return Ok(Some(status.text()?));
+        }
+    }
+    Ok(None)
 }
 
 fn clear_pending_tray_menu() {
@@ -1497,6 +1501,27 @@ fn recording_status_text(
     }
 }
 
+fn recording_control_label(
+    status: RecordingStatus,
+    all_capture_disabled: bool,
+    audio: Option<AudioCaptureStatus>,
+) -> String {
+    if all_capture_disabled {
+        return ui_text("Stopped — no devices enabled");
+    }
+    match status {
+        // The checkmark already indicates recording. Keep any audio detail.
+        RecordingStatus::Recording => recording_status_text(status, false, audio)
+            .trim_start_matches("● ")
+            .to_owned(),
+        RecordingStatus::Paused => ui_text("Paused — click to resume"),
+        RecordingStatus::ScheduledPause => ui_text("Outside work hours — paused by schedule"),
+        RecordingStatus::Starting => ui_text("Starting…"),
+        RecordingStatus::Error => ui_text("Error — click to retry"),
+        RecordingStatus::Stopped => ui_text("Stopped — click to record"),
+    }
+}
+
 fn create_dynamic_menu(
     app: &AppHandle,
     _state: &MenuState,
@@ -1565,20 +1590,23 @@ fn create_dynamic_menu(
     let all_capture_disabled = data.all_capture_disabled;
     let effective_status = get_effective_recording_status();
     let info = get_recording_info();
-    let status_text = recording_status_text(
-        effective_status,
-        all_capture_disabled,
-        info.audio_capture_status,
-    );
-    menu_builder = menu_builder.item(&PredefinedMenuItem::separator(app)?);
+    let show_controls = !is_tray_item_hidden("tray_recording_controls");
+    let fix_permissions = effective_status == RecordingStatus::Error && data.has_permission_issue;
+    let show_devices = !all_capture_disabled && !info.devices.is_empty();
+    if !show_controls || show_devices || fix_permissions {
+        menu_builder = menu_builder.item(&PredefinedMenuItem::separator(app)?);
+    }
+    // Managed installs can hide the toggle. Only then keep a read-only status.
+    if !show_controls {
+        let status = recording_status_text(effective_status, all_capture_disabled, info.audio_capture_status);
+        menu_builder = menu_builder.item(
+            &MenuItemBuilder::with_id("recording_status", status)
+                .enabled(false)
+                .build(app)?,
+        );
+    }
 
-    menu_builder = menu_builder.item(
-        &MenuItemBuilder::with_id("recording_status", status_text)
-            .enabled(false)
-            .build(app)?,
-    );
-
-    if !all_capture_disabled {
+    if show_devices {
         // Monitors: CheckMenuItem when the sidecar reports a numeric id (per-display
         // pause via /vision/device/*). Older sidecars stay display-only.
         let vision_status = get_vision_device_status();
@@ -1652,7 +1680,7 @@ fn create_dynamic_menu(
     }
 
     // Show "fix permissions" when recording is in error state
-    if effective_status == RecordingStatus::Error && data.has_permission_issue {
+    if fix_permissions {
         menu_builder = menu_builder
             .item(&MenuItemBuilder::with_id("fix_permissions", ui_text("⚠ Fix permissions")).build(app)?);
     }
@@ -1702,22 +1730,11 @@ fn create_dynamic_menu(
     );
 
     // --- Recording controls ---
-    if !is_tray_item_hidden("tray_recording_controls") {
+    if show_controls {
         menu_builder = menu_builder.item(&PredefinedMenuItem::separator(app)?);
 
         let is_recording = effective_status == RecordingStatus::Recording && !all_capture_disabled;
-        let label = if all_capture_disabled {
-            ui_text("Stopped — no devices enabled")
-        } else {
-            match effective_status {
-                RecordingStatus::Recording => ui_text("Recording"),
-                RecordingStatus::Paused => ui_text("Paused — click to resume"),
-                RecordingStatus::ScheduledPause => ui_text("Outside work hours — paused by schedule"),
-                RecordingStatus::Starting => ui_text("Starting…"),
-                RecordingStatus::Error => ui_text("Error — click to retry"),
-                _ => ui_text("Stopped — click to record"),
-            }
-        };
+        let label = recording_control_label(effective_status, all_capture_disabled, info.audio_capture_status);
         let toggle = CheckMenuItemBuilder::with_id("toggle_recording", label)
             .checked(is_recording)
             .enabled(!all_capture_disabled)
@@ -2716,6 +2733,30 @@ mod tests {
                 notification,
             ),
             notification
+        );
+    }
+
+    #[test]
+    fn recording_toggle_carries_status_and_audio_detail_without_a_second_indicator() {
+        use RecordingStatus::*;
+        for (state, label) in [
+            (Recording, "Recording"),
+            (Starting, "Starting…"),
+            (Paused, "Paused — click to resume"),
+            (Error, "Error — click to retry"),
+            (Stopped, "Stopped — click to record"),
+            (ScheduledPause, "Outside work hours — paused by schedule"),
+        ] {
+            assert_eq!(recording_control_label(state, false, None), label);
+        }
+        assert_eq!(recording_control_label(Recording, true, None), "Stopped — no devices enabled");
+        assert_eq!(
+            recording_control_label(Recording, false, Some(AudioCaptureStatus::WaitingForMeeting)),
+            "Screen recording · audio waiting for meeting"
+        );
+        assert_eq!(
+            recording_control_label(Recording, false, Some(AudioCaptureStatus::MeetingDetectorUnavailable)),
+            "Screen recording · meeting detection unavailable"
         );
     }
 
