@@ -588,7 +588,8 @@ async fn capture_streaming_cpu(
             }
             DynamicImage::ImageRgba8(rgba)
         } else {
-            candidate.image
+            // The decoded frame cache retains the original for unchanged frames.
+            candidate.image.clone()
         };
         Ok::<_, anyhow::Error>(pixels(
             image,
