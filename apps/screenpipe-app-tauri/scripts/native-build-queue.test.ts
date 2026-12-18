@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, win32 } from "node:path";
 import {
   formatDuration,
+  localSccacheEnvironment,
   stabilizeWindowsOrtRuntimeLinks,
   mergeConfig,
   nativeTestCommand,
@@ -177,5 +178,18 @@ describe("native build queue helpers", () => {
       "--profile", "debug-dev",
       "--features", "e2e", "staged_update::",
     ]);
+  });
+
+  test("preserves GitHub Actions compiler cache settings without requiring local sccache", () => {
+    const ciEnv = localSccacheEnvironment({
+      GITHUB_ACTIONS: "true",
+      PATH: "/nonexistent",
+      SCCACHE_BUCKET: "screenpipe-sccache",
+    });
+    expect(ciEnv).toEqual({
+      GITHUB_ACTIONS: "true",
+      PATH: "/nonexistent",
+      SCCACHE_BUCKET: "screenpipe-sccache",
+    });
   });
 });

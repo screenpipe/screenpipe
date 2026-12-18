@@ -291,8 +291,17 @@ function activeScreenpipeWorktrees(): string[] {
   }))].sort();
 }
 
-function localSccacheEnvironment(): Record<string, string> {
-  const env = { ...process.env } as Record<string, string>;
+export function localSccacheEnvironment(
+  baseEnv: Record<string, string | undefined> = process.env,
+): Record<string, string> {
+  const env = { ...baseEnv } as Record<string, string>;
+  // GitHub Actions configures sccache (R2 or persistent runner SSD) in prior
+  // workflow steps, or intentionally leaves RUSTC_WRAPPER unset on runners
+  // without a prebuilt sccache binary (such as windows-11-arm). Never stop or
+  // replace CI's cache server with local multi-worktree settings.
+  if (env.GITHUB_ACTIONS === "true") {
+    return env;
+  }
   const sccache = findExecutable("sccache");
   if (!sccache) {
     if (process.platform === "darwin" || process.platform === "win32") {

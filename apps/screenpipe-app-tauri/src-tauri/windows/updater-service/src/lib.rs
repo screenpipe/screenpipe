@@ -57,8 +57,22 @@ pub fn validate_update_request(
     Ok(())
 }
 
+pub fn decode_nul_terminated_utf16(raw: &[u16]) -> Option<String> {
+    let nul_pos = raw.iter().position(|&unit| unit == 0).unwrap_or(raw.len());
+    let text = String::from_utf16(&raw[..nul_pos]).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 pub fn parse_pe_or_semver(raw: &str) -> Option<semver::Version> {
-    let trimmed = raw.trim().split('+').next().unwrap_or_default().trim();
+    let trimmed = raw
+        .trim_matches('\0')
+        .trim()
+        .split('+')
+        .next()
+        .unwrap_or_default()
+        .trim_matches('\0')
+        .trim();
     if let Ok(v) = semver::Version::parse(trimmed) {
         return Some(v);
     }
@@ -232,5 +246,22 @@ mod tests {
         )
         .is_ok());
         assert!(verify_minisign_bytes(b"tampered\n", signature, raw_pubkey).is_err());
+    }
+
+    #[test]
+    fn decodes_double_nul_rcedit_version_strings() {
+        // rcedit word-aligns StringFileInfo values with a second trailing NUL
+        // code unit (e.g. "2.7.220\0\0", vLen=9).
+        let units: Vec<u16> = "2.7.220".encode_utf16().chain([0, 0]).collect();
+        let decoded = decode_nul_terminated_utf16(&units).expect("valid version");
+        assert_eq!(decoded, "2.7.220");
+        assert_eq!(
+            parse_pe_or_semver(&decoded),
+            Some(semver::Version::new(2, 7, 220))
+        );
+        assert_eq!(
+            parse_pe_or_semver("2.7.218\0"),
+            Some(semver::Version::new(2, 7, 218))
+        );
     }
 }
