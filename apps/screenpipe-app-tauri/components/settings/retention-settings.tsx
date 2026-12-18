@@ -8,25 +8,14 @@ import { formatUiRelativeTime as formatRelativeTime } from "@/lib/i18n/format";
 import React, { useEffect, useState, useCallback } from "react";
 import { useInterval } from "@/lib/hooks/use-interval";
 import { useSettings } from "@/lib/hooks/use-settings";
-import { RetentionModePreview } from "./setting-previews";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
 import {
-  Trash2,
   Loader2,
   Play,
   AlertTriangle,
   Clock,
-  Film,
-  FileText,
 } from "lucide-react";
 import {
   AlertDialog,
@@ -111,6 +100,7 @@ export function RetentionSettings({
 
   const enabled = settings.localRetentionEnabled ?? false;
   const retentionDays = settings.localRetentionDays ?? 14;
+  const [draftDays, setDraftDays] = useState(retentionDays);
   const mode: RetentionMode =
     (settings.localRetentionMode as RetentionMode | undefined) ?? "media";
   const effective: EffectiveMode = enabled ? mode : "off";
@@ -147,7 +137,7 @@ export function RetentionSettings({
     };
   }, []);
 
-  // Pull a fresh disk-preview whenever a confirmation opens or retentionDays
+  // Pull a fresh disk-preview whenever a confirmation opens or draftDays
   // changes while pending. Cheap query, no debounce needed at human pace.
   useEffect(() => {
     if (pendingMode === null) {
@@ -159,7 +149,7 @@ export function RetentionSettings({
     (async () => {
       try {
         const res = await localFetch(
-          `/data/storage-preview?older_than_days=${retentionDays}`,
+          `/data/storage-preview?older_than_days=${draftDays}`,
         );
         if (!res.ok) throw new Error(`status ${res.status}`);
         const data = await res.json();
@@ -173,7 +163,7 @@ export function RetentionSettings({
     return () => {
       cancelled = true;
     };
-  }, [pendingMode, retentionDays]);
+  }, [pendingMode, draftDays]);
 
   const applyConfig = async (next: {
     enabled: boolean;
@@ -213,6 +203,7 @@ export function RetentionSettings({
       return;
     }
     // Enabling or switching mode → confirm
+    setDraftDays(retentionDays);
     setPendingMode(next);
   };
 
@@ -224,19 +215,20 @@ export function RetentionSettings({
       await applyConfig({
         enabled: true,
         mode: nextMode,
-        retention_days: retentionDays,
+        retention_days: draftDays,
       });
       await updateSettings({
         localRetentionEnabled: true,
         localRetentionMode: nextMode,
+        localRetentionDays: draftDays,
       });
       toast({
         title:
           nextMode === "media"
-            ? ui("Media eviction enabled ({value1}d)", { value1: retentionDays })
+            ? ui("Media cleanup enabled ({value1}d)", { value1: draftDays })
             : nextMode === "lean"
-              ? ui("Lean cleanup enabled ({value1}d)", { value1: retentionDays })
-              : ui("Auto-delete enabled ({value1}d)", { value1: retentionDays }),
+              ? ui("Storage cleanup enabled ({value1}d)", { value1: draftDays })
+              : ui("Auto-delete enabled ({value1}d)", { value1: draftDays }),
       });
       fetchStatus();
     } catch (e: any) {
@@ -248,17 +240,19 @@ export function RetentionSettings({
     }
   };
 
-  const handleRetentionChange = async (value: string) => {
-    const days = parseInt(value, 10);
-    await updateSettings({ localRetentionDays: days });
-    if (enabled) {
-      try {
-        await applyConfig({ enabled: true, retention_days: days });
-      } catch {
-        // non-critical
-      }
-    }
-  };
+  const cutoff = (days: number, onChange: (days: number) => void) => (
+    <label className="flex flex-wrap items-center justify-between gap-2 text-sm">
+      {ui("Older than")}
+      <select className="h-8 rounded-md bg-muted px-2 text-sm" value={days}
+        onChange={event => onChange(Number(event.target.value))}>
+        {!RETENTION_OPTIONS.some(opt => Number(opt.value) === days) &&
+          <option value={days}>{ui("{days} days", { days })}</option>}
+        {localizeDefinitions(RETENTION_OPTIONS, uiMessages).map(opt => (
+          <option key={opt.value} value={opt.value}>{opt.label}</option>
+        ))}
+      </select>
+    </label>
+  );
 
   const confirmDeleteRecent = async () => {
     if (pendingRecent === null) return;
@@ -392,135 +386,40 @@ export function RetentionSettings({
         </div>
 
         </>}
-        {/* Card 3 — ongoing retention policy (distinct from the manual purge above) */}
-        <div className="space-y-3 rounded border border-border p-3">
-          <div className="flex items-center gap-2">
-            <Trash2 className="h-4 w-4 text-muted-foreground" />
-            <div>
-              <p className="text-sm font-medium">Storage policy</p>
-              <p className="text-xs text-muted-foreground">
-                What happens to recordings as they age
-              </p>
-            </div>
-          </div>
-
-          {/* Current state spelled out so "recommended" never reads as "active" */}
-          <p className="text-xs text-muted-foreground pl-6">
-            {effective === "off"
-              ? ui("Currently: keeping everything forever.")
-              : effective === "media"
-                ? ui("Currently: dropping video + audio older than {value1} days, text stays searchable.", { value1: retentionDays })
-                : effective === "lean"
-                  ? ui("Currently: dropping video + audio and the bulky OCR/accessibility detail older than {value1} days, text + memories stay searchable.", { value1: retentionDays })
-                  : ui("Currently: deleting everything older than {value1} days.", { value1: retentionDays })}
-          </p>
-
-          <div className="space-y-2 pl-6">
-            <ModeRow
-              testId="retention-mode-off"
-              checked={effective === "off"}
-              title={ui("Keep everything")}
-              body="Disk keeps growing. You monitor space yourself."
-              onClick={() => handleSelectMode("off")}
-            />
-            <ModeRow
-              testId="retention-mode-media"
-              checked={effective === "media"}
-              recommended
-              icon={<Film className="h-4 w-4" />}
-              title={ui("Drop video + audio, keep text")}
-              body="Reclaims mp4/wav/jpeg files. Transcripts, OCR, and app history stay searchable. You won't be able to replay clips past the cutoff."
-              onClick={() => handleSelectMode("media")}
-            />
-            <ModeRow
-              testId="retention-mode-lean"
-              checked={effective === "lean"}
-              icon={<FileText className="h-4 w-4" />}
-              title={ui("Trim heavy UI data, keep text + memories")}
-              body="Everything media mode does, plus drops the bulky per-element OCR + accessibility detail (the biggest part of the database) older than the cutoff. Text search, transcripts, timeline, and memories still work — only the on-screen element geometry is dropped. Stops the database from ballooning and frees that space for reuse."
-              onClick={() => handleSelectMode("lean")}
-            />
-            <ModeRow
-              testId="retention-mode-all"
-              checked={effective === "all"}
-              icon={<Trash2 className="h-4 w-4" />}
-              title={ui("Delete everything")}
-              body="Permanently deletes all data past the cutoff. Search won't find anything from that period."
-              onClick={() => handleSelectMode("all")}
-            />
-          </div>
-
-          {/* Cutoff stays visible (disabled when off) so "the cutoff" always has a referent */}
-          <div className="flex flex-wrap items-center gap-3 pl-6">
-            <span className="text-sm text-muted-foreground">
-              {effective === "off"
-                ? ui("Cutoff (applies once a policy is on)")
-                : effective === "media"
-                  ? ui("Evict media older than")
-                  : effective === "lean"
-                    ? ui("Clean up data older than")
-                    : ui("Delete data older than")}
-            </span>
-            <Select
-              value={retentionDays.toString()}
-              onValueChange={handleRetentionChange}
-              disabled={effective === "off"}
+        <div className="space-y-3">
+          <label className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            {ui("Auto-delete")}
+            <select
+              data-testid="retention-policy"
+              className="h-8 max-w-full rounded-md bg-muted px-2 text-sm"
+              value={effective}
+              onChange={event => void handleSelectMode(event.target.value as EffectiveMode)}
             >
-              <SelectTrigger className="w-[120px] h-8">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {localizeDefinitions(RETENTION_OPTIONS, uiMessages).map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {effective !== "off" && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="h-8 text-xs"
-                onClick={handleRunNow}
-                disabled={running}
-              >
-                {running ? (
-                  <Loader2 className="h-3 w-3 mr-1.5 animate-spin" />
-                ) : (
-                  <Play className="h-3 w-3 mr-1.5" />
-                )}
-                Clean up now
+              <option value="off">{ui("Keep everything")}</option>
+              <option value="media">{ui("Delete media")}</option>
+              <option value="lean">{ui("Delete media and screen details")}</option>
+              <option value="all">{ui("Delete all data")}</option>
+            </select>
+          </label>
+          {effective !== "off" && <>
+            {cutoff(retentionDays, days => {
+              if (days === retentionDays) return;
+              setDraftDays(days);
+              setPendingMode(effective);
+            })}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">
+                {status?.last_cleanup && ui("Last cleanup {time}", { time: formatRelativeTime(status.last_cleanup, uiLocale) })}
+              </span>
+              <Button variant="outline" size="sm" className="h-8 text-xs" onClick={handleRunNow} disabled={running}>
+                {running ? <Loader2 className="mr-1.5 size-3 animate-spin" /> : <Play className="mr-1.5 size-3" />}
+                {ui("Clean up now")}
               </Button>
-            )}
-          </div>
-
-          {effective !== "off" && <RetentionModePreview mode={effective} />}
-
-          {effective !== "off" && status && (
-            <div className="text-xs text-muted-foreground space-y-1 pl-6">
-              {status.last_cleanup && (
-                <p>Last cleanup: {formatRelativeTime(status.last_cleanup, uiLocale)}</p>
-              )}
-              {status.total_deleted > 0 && (
-                <p>
-                  Total{" "}
-                  {effective === "media"
-                    ? ui("files evicted")
-                    : effective === "lean"
-                      ? ui("items cleaned")
-                      : ui("records deleted")}
-                  : {status.total_deleted.toLocaleString(uiLocale)}
-                </p>
-              )}
-              {status.last_error && (
-                <p className="text-destructive flex items-center gap-1">
-                  <AlertTriangle className="h-3 w-3" />
-                  {status.last_error}
-                </p>
-              )}
             </div>
-          )}
+            {status?.last_error && <p role="alert" className="flex items-center gap-1 text-xs text-destructive">
+              <AlertTriangle className="size-3" />{status.last_error}
+            </p>}
+          </>}
         </div>
       </div>
 
@@ -563,37 +462,13 @@ export function RetentionSettings({
       >
         <AlertDialogContent data-testid="retention-mode-confirm-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {pendingMode === "media"
-                ? ui("Enable media eviction?")
-                : pendingMode === "lean"
-                  ? ui("Enable lean cleanup?")
-                  : ui("Delete everything past the cutoff?")}
-            </AlertDialogTitle>
+            <AlertDialogTitle>{enabled ? ui("Change auto-delete?") : ui("Enable auto-delete?")}</AlertDialogTitle>
             <AlertDialogDescription>
-              {pendingMode === "media" ? (
-                <>
-                  Every day, screenpipe will delete video and audio files older
-                  than {retentionDays} days. Transcripts, OCR text, and your
-                  app/window timeline stay searchable.
-                </>
-              ) : pendingMode === "lean" ? (
-                <>
-                  Every day, screenpipe will reclaim video and audio files and
-                  drop the bulky per-element OCR + accessibility detail older
-                  than {retentionDays} days — the part that makes the database
-                  grow. Your text search, transcripts, timeline, and memories
-                  stay intact. Clip replay past the cutoff will not be
-                  available.
-                </>
-              ) : (
-                <>
-                  Every day, screenpipe will permanently delete <em>All</em>{" "}
-                  data older than {retentionDays} days — recordings,
-                  transcripts, OCR, UI events. Search will not find anything
-                  past that. This cannot be undone.
-                </>
-              )}
+              {pendingMode === "media"
+                ? ui("Permanently delete older videos, audio and screenshots each day. Text and transcripts stay searchable.")
+                : pendingMode === "lean"
+                  ? ui("Permanently delete older media and screen element details each day. Text, transcripts and memories stay searchable.")
+                  : ui("Permanently delete all older recordings and searchable history each day. This cannot be undone.")}
               <span className="block mt-3 text-xs">
                 {previewLoading ? (
                   <span className="inline-flex items-center gap-1">
@@ -602,43 +477,17 @@ export function RetentionSettings({
                   </span>
                 ) : preview && preview.bytes > 0 ? (
                   <>
-                    On your device this would currently free{" "}
-                    <strong>{formatBytes(preview.bytes)}</strong> across{" "}
-                    {preview.file_count.toLocaleString(uiLocale)} files.
+                    {ui("Estimated space freed: {size}", { size: formatBytes(preview.bytes) })}
                   </>
                 ) : preview ? (
                   <>
-                    Nothing past the cutoff right now — first cleanup will run
-                    when data ages in.
+                    {ui("Nothing to delete yet.")}
                   </>
                 ) : null}
               </span>
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="flex items-center gap-3 pt-2">
-            <span className="text-sm text-muted-foreground">
-              {pendingMode === "media"
-                ? ui("Evict media older than")
-                : pendingMode === "lean"
-                  ? ui("Clean up data older than")
-                  : ui("Delete data older than")}
-            </span>
-            <Select
-              value={retentionDays.toString()}
-              onValueChange={handleRetentionChange}
-            >
-              <SelectTrigger className="w-[120px] h-8">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {localizeDefinitions(RETENTION_OPTIONS, uiMessages).map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          {cutoff(draftDays, setDraftDays)}
           <AlertDialogFooter>
             <AlertDialogCancel data-testid="retention-mode-cancel">
               Cancel
@@ -652,69 +501,11 @@ export function RetentionSettings({
                   : undefined
               }
             >
-              {pendingMode === "media"
-                ? ui("Enable eviction")
-                : pendingMode === "lean"
-                  ? ui("Enable cleanup")
-                  : ui("Enable deletion")}
+              {enabled ? ui("Save changes") : ui("Enable auto-delete")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </>
-  );
-}
-
-function ModeRow({
-  checked,
-  title,
-  body,
-  recommended,
-  icon,
-  onClick,
-  testId,
-  disabled = false,
-}: {
-  checked: boolean;
-  title: string;
-  body: string;
-  recommended?: boolean;
-  icon?: React.ReactNode;
-  onClick: () => void;
-  testId?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      data-testid={testId}
-      onClick={onClick}
-      disabled={disabled}
-      className={`w-full text-left flex gap-3 rounded border p-2.5 transition-colors ${
-        checked
-          ? "border-foreground/40 bg-muted/40"
-          : "border-border hover:border-foreground/20 hover:bg-muted/20"
-      } ${disabled ? "cursor-not-allowed opacity-60" : ""}`}
-    >
-      <span
-        className={`mt-0.5 h-3.5 w-3.5 shrink-0 rounded-full border ${
-          checked
-            ? "border-foreground bg-foreground"
-            : "border-muted-foreground"
-        }`}
-      />
-      <div className="flex-1 space-y-0.5">
-        <div className="flex items-center gap-1.5 text-sm font-medium">
-          {icon}
-          <span>{title}</span>
-          {recommended && (
-            <span className="text-[10px] normal-case tracking-wider text-muted-foreground border border-border rounded px-1 py-px ml-1">
-              Recommended
-            </span>
-          )}
-        </div>
-        <p className="text-xs text-muted-foreground">{body}</p>
-      </div>
-    </button>
   );
 }
