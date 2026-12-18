@@ -405,6 +405,26 @@ private func testKeyboard() {
     expect(!handler.handle(TimelineKeyEvent(keyCode: 3, characters: "f", command: true)),
            "Find is not intercepted by the filter shortcut")
 
+    let captions = model.showSubtitles
+    expect(handler.handle(TimelineKeyEvent(keyCode: 8, characters: "c")), "C is consumed")
+    expect(model.showSubtitles != captions, "C toggles captions")
+    expect(!handler.handle(TimelineKeyEvent(keyCode: 8, characters: "c", control: true)), "Control-C passes through")
+    let zoom = model.zoom.target
+    _ = handler.handle(TimelineKeyEvent(keyCode: 24, characters: "="))
+    expect(model.zoom.target > zoom, "equals zooms in")
+    _ = handler.handle(TimelineKeyEvent(keyCode: 27, characters: "-"))
+    expectEqual(model.zoom.target, zoom, "minus zooms back out")
+    _ = handler.handle(TimelineKeyEvent(keyCode: 15, characters: "r"))
+    expect(model.selection != nil, "R selects a range")
+    model.clearSelection()
+    _ = TimelineActionBridge.shared.drainEmitted()
+    _ = handler.handle(TimelineKeyEvent(keyCode: 44, characters: "/", command: true))
+    _ = handler.handle(TimelineKeyEvent(keyCode: 43, characters: ",", command: true))
+    _ = handler.handle(TimelineKeyEvent(keyCode: 2, characters: "d"))
+    let tools = TimelineActionBridge.shared.drainEmitted()
+    expect(tools.contains("open_settings") && tools.contains("open_shortcuts"), "settings and shortcut keys route separately")
+    expect(tools.contains { $0.hasPrefix("open_daily_summary:") }, "D opens the daily summary")
+
     // `/` opens search and clears filters, matching the webview.
     model.applyFilter(\.appName, "Slack")
     _ = TimelineActionBridge.shared.drainEmitted()

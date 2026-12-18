@@ -6,9 +6,8 @@
 // webview used to do in JavaScript (keyboard, wheel, pinch), and the C ABI Rust
 // calls to open and close it.
 //
-// Input is handled with local `NSEvent` monitors rather than SwiftUI key
-// bindings so the shortcut table matches the webview's exactly, including the
-// modifier combinations SwiftUI has no direct expression for.
+// The timeline uses a local event monitor. Its tools popover has a separate
+// key window, so the buttons there bind the same keys through SwiftUI.
 
 import AppKit
 import SwiftUI
@@ -107,6 +106,57 @@ struct TimelineKeyEvent: Sendable, Equatable {
     }
 }
 
+/// The tools popover has a separate key window. Use the same shortcuts for
+/// its buttons and for the timeline's local event monitor.
+enum TimelineToolKey: CaseIterable {
+    case play, speed, now, captions, zoomOut, zoomIn, range, summary, filters
+    case copyText, copyImage, shortcuts, settings, navigation, close
+
+    var key: Character {
+        switch self {
+        case .play: return " "
+        case .speed: return "s"
+        case .now: return "n"
+        case .captions, .copyText, .copyImage: return "c"
+        case .zoomOut: return "-"
+        case .zoomIn: return "="
+        case .range: return "r"
+        case .summary: return "d"
+        case .filters: return "f"
+        case .shortcuts: return "/"
+        case .settings: return ","
+        case .navigation: return "b"
+        case .close: return KeyEquivalent.escape.character
+        }
+    }
+
+    var modifiers: EventModifiers {
+        switch self {
+        case .shortcuts, .settings, .copyText, .navigation: return .command
+        case .copyImage: return [.shift, .command]
+        default: return []
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .play: return uiText("Space")
+        case .close: return uiText("Esc")
+        default:
+            return (modifiers.contains(.shift) ? "⇧" : "")
+                + (modifiers.contains(.command) ? "⌘" : "") + String(key).uppercased()
+        }
+    }
+
+    func matches(_ event: TimelineKeyEvent) -> Bool {
+        guard !event.option, !event.control, event.command == modifiers.contains(.command) else { return false }
+        if self == .zoomIn && event.characters == "+" { return true }
+        guard event.shift == modifiers.contains(.shift) else { return false }
+        if self == .play { return event.keyCode == 49 }
+        return event.characters == String(key)
+    }
+}
+
 enum TimelineKeyFocusOwner {
     case timeline
     case attachedHost
@@ -180,9 +230,6 @@ struct TimelineKeyHandler {
                 model.step(-1)
             }
             return true
-        case 49: // space
-            model.togglePlayback()
-            return true
         case 53: // escape — cascading dismissal
             if model.searchReview != nil {
                 model.exitSearchReview()
@@ -199,10 +246,41 @@ struct TimelineKeyHandler {
             break
         }
 
-        switch event.characters {
-        case "f" where !command && !control && !option && !shift:
-            model.filterRequest &+= 1
+        if let tool = TimelineToolKey.allCases.first(where: { $0.matches(event) }) {
+            switch tool {
+            case .play: model.togglePlayback()
+            case .speed:
+                guard model.hasAudioNearby else { return false }
+                model.cycleSpeed()
+            case .now: model.jumpToNow()
+            case .captions: model.showSubtitles.toggle()
+            case .zoomOut: model.zoom.zoomOut()
+            case .zoomIn: model.zoom.zoomIn()
+            case .range:
+                guard model.frames.count > 1 else { return false }
+                model.selectDefaultRange()
+            case .summary: model.openDailySummary()
+            case .filters: model.filterRequest &+= 1
+            case .shortcuts: model.emitAction("open_shortcuts")
+            case .settings: model.emitAction("open_settings")
+            case .copyText:
+                if let text = model.displayFrame?.devices.first?.metadata.text, !text.isEmpty {
+                    model.emitAction("copy_text")
+                }
+            case .copyImage:
+                if let id = model.displayFrame?.devices.first?.frameId {
+                    model.emitAction("copy_frame:\(id)")
+                }
+            case .navigation:
+                guard embedded else { return false }
+                if model.navigationSections.isEmpty { model.emitAction("toggle_sidebar") }
+                else { model.navigationRequest &+= 1 }
+            case .close: return false // Escape has its own dismissal order above.
+            }
             return true
+        }
+
+        switch event.characters {
         case "/" where !command:
             model.resetFilters()
             model.emitAction("open_search")
@@ -212,19 +290,6 @@ struct TimelineKeyHandler {
             return true
         case "g" where command:
             model.stepSearchResult(-1)
-            return true
-        case "c" where command && shift:
-            if let id = model.displayFrame?.devices.first?.frameId {
-                model.emitAction("copy_frame:\(id)")
-            }
-            return true
-        case "c" where command:
-            if let text = model.displayFrame?.devices.first?.metadata.text, !text.isEmpty {
-                model.emitAction("copy_text")
-            }
-            return true
-        case "b" where command && !shift && !option && !control && embedded:
-            model.emitAction("toggle_sidebar")
             return true
         case "l" where control && command:
             if let action = model.askAISelectionAction() {

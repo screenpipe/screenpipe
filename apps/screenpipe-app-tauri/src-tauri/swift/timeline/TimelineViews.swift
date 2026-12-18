@@ -470,24 +470,31 @@ struct TimelineNoFrameCard: View {
 
 // MARK: - Control bar
 
+private extension View {
+    func toolShortcut(_ tool: TimelineToolKey, _ label: String) -> some View {
+        self.keyboardShortcut(KeyEquivalent(tool.key), modifiers: tool.modifiers)
+            .help(label + "  (" + tool.hint + ")")
+    }
+}
+
 struct TimelineZoomRow: View {
     @ObservedObject var model: TimelineViewModel
 
     var body: some View {
         HStack(spacing: 0) {
-            control("minus", uiText("Zoom out"), enabled: model.zoom.target > TimelineGeometry.minZoom) {
+            control("minus", uiText("Zoom out"), .zoomOut, enabled: model.zoom.target > TimelineGeometry.minZoom) {
                 model.zoom.zoomOut()
             }
             Text("\(Int((model.zoom.target * 100).rounded()))%")
                 .font(.system(size: 13, weight: .medium).monospacedDigit())
                 .frame(maxWidth: .infinity)
-            control("plus", uiText("Zoom in"), enabled: model.zoom.target < TimelineGeometry.maxZoom) {
+            control("plus", uiText("Zoom in"), .zoomIn, enabled: model.zoom.target < TimelineGeometry.maxZoom) {
                 model.zoom.zoomIn()
             }
         }
     }
 
-    private func control(_ symbol: String, _ label: String, enabled: Bool,
+    private func control(_ symbol: String, _ label: String, _ key: TimelineToolKey, enabled: Bool,
                          action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
@@ -498,7 +505,7 @@ struct TimelineZoomRow: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .accessibilityLabel(label)
-        .help(label)
+        .toolShortcut(key, label)
         .timelinePointerCursor()
     }
 }
@@ -523,7 +530,13 @@ struct TimelineControlBar: View {
         .overlay(TimelineTheme.panelShape.strokeBorder(TimelineTheme.border))
         .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
         .padding(.horizontal, 12)
+        .onChange(of: model.navigationRequest) { _ in
+            showFacets = false
+            showingNavigation = true
+            filtersOpen = true
+        }
         .onChange(of: model.filterRequest) { _ in
+            showingNavigation = false
             showFacets = true
             filtersOpen = true
         }
@@ -628,7 +641,7 @@ struct TimelineControlBar: View {
         .timelinePanelSurface()
     }
 
-    private func quickAction(_ label: String, _ symbol: String, active: Bool = false,
+    private func quickAction(_ label: String, _ symbol: String, _ key: TimelineToolKey, active: Bool = false,
                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
@@ -639,7 +652,7 @@ struct TimelineControlBar: View {
         }
         .buttonStyle(TimelinePlainButtonStyle())
         .accessibilityLabel(label)
-        .help(label)
+        .toolShortcut(key, label)
     }
 
     private var tools: some View {
@@ -647,15 +660,15 @@ struct TimelineControlBar: View {
             HStack(spacing: 2) {
                 Text(uiText("Timeline")).font(.headline).padding(.leading, 8)
                 Spacer()
-                quickAction(uiText("Keyboard shortcuts"), "keyboard") { route("open_shortcuts") }
-                quickAction(uiText("Settings"), "gearshape") { route("open_settings") }
-                quickAction(uiText("Close timeline tools"), "xmark") { filtersOpen = false }
+                quickAction(uiText("Keyboard shortcuts"), "keyboard", .shortcuts) { route("open_shortcuts") }
+                quickAction(uiText("Settings"), "gearshape", .settings) { route("open_settings") }
+                quickAction(uiText("Close timeline tools"), "xmark", .close) { filtersOpen = false }
             }
             HStack(spacing: 2) {
                 if model.hasAudioNearby { playbackGroup; Spacer(minLength: 0) }
-                quickAction(uiText("Jump to now"), "clock") { model.jumpToNow() }
+                quickAction(uiText("Jump to now"), "clock", .now) { model.jumpToNow() }
                 quickAction(model.showSubtitles ? uiText("Hide captions") : uiText("Show captions"),
-                            "captions.bubble", active: model.showSubtitles) { model.showSubtitles.toggle() }
+                            "captions.bubble", .captions, active: model.showSubtitles) { model.showSubtitles.toggle() }
                     .accessibilityLabel(model.showSubtitles ? uiText("hide captions") : uiText("show captions"))
                 if !model.hasAudioNearby { Spacer(minLength: 0) }
                 Divider().frame(height: 16).padding(.horizontal, 6)
@@ -679,27 +692,27 @@ struct TimelineControlBar: View {
                     Text(uiText("Frame")).foregroundStyle(.secondary).padding(.leading, 8)
                     Spacer()
                     if let device = model.displayFrame?.devices.first {
-                        quickAction(uiText("Copy frame text"), "doc.on.doc") { route("copy_text") }
+                        quickAction(uiText("Copy frame text"), "doc.on.doc", .copyText) { route("copy_text") }
                             .disabled(device.metadata.text.isEmpty)
-                        quickAction(uiText("Copy frame image"), "photo") { route("copy_frame:\(device.frameId)") }
+                        quickAction(uiText("Copy frame image"), "photo", .copyImage) { route("copy_frame:\(device.frameId)") }
                     }
                     if model.frames.count > 1 {
-                        quickAction(uiText("Select range"), "selection.pin.in.out") {
-                            let anchor = model.currentIndex
-                            model.extendSelection(anchor: anchor, to: anchor > 0 ? max(0, anchor - 5) : min(5, model.frames.count - 1))
+                        quickAction(uiText("Select range"), "selection.pin.in.out", .range) {
+                            model.selectDefaultRange()
                             filtersOpen = false
                         }
                     }
                 }
             }
             Divider().padding(.vertical, 2)
-            tool(uiText("Filters"), "slider.horizontal.3", hint: "F") { showFacets = true }
-            tool(uiText("Daily summary"), "book") {
-                let date = model.currentTimestamp ?? model.currentDate
-                model.emitAction("open_daily_summary:\(TimelineDateNavigation.dayKey(date))")
-            }.accessibilityLabel(uiText("daily summary"))
+            tool(uiText("Filters"), "slider.horizontal.3", hint: TimelineToolKey.filters.hint) { showFacets = true }
+                .toolShortcut(.filters, uiText("Filters"))
+            tool(uiText("Daily summary"), "book", hint: TimelineToolKey.summary.hint) { model.openDailySummary() }
+                .accessibilityLabel(uiText("daily summary"))
+                .toolShortcut(.summary, uiText("Daily summary"))
             if embedded && !model.navigationSections.isEmpty {
-                tool(uiText("Navigation"), "arrow.triangle.branch", hint: "⌘B") { showingNavigation = true }
+                tool(uiText("Navigation"), "arrow.triangle.branch", hint: TimelineToolKey.navigation.hint) { showingNavigation = true }
+                    .toolShortcut(.navigation, uiText("Navigation"))
             } else {
                 tool(uiText("Chat"), "bubble.left") { route("open_chat") }
             }
@@ -761,13 +774,13 @@ struct TimelineControlBar: View {
     private var playbackGroup: some View {
         HStack(spacing: 2) {
             quickAction(model.isPlaying ? uiText("Pause") : uiText("Play"),
-                        model.isPlaying ? "pause.fill" : "play.fill") { model.togglePlayback() }
+                        model.isPlaying ? "pause.fill" : "play.fill", .play) { model.togglePlayback() }
             Button { model.cycleSpeed() } label: {
                 Text("\(formattedSpeed)x").font(.system(size: 12, weight: .medium)).frame(width: 40, height: 32)
             }
             .buttonStyle(TimelinePlainButtonStyle())
             .accessibilityLabel(uiText("Playback speed"))
-            .help(uiText("Playback speed"))
+            .toolShortcut(.speed, uiText("Playback speed"))
 
         }
     }
