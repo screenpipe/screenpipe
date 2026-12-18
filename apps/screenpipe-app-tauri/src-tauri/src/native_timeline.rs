@@ -195,6 +195,7 @@ pub enum TimelineAction {
     OpenDailySummary { date: String },
     OpenChat,
     ToggleSidebar,
+    OpenSection { section: String },
     OpenSettings,
     OpenShortcuts,
     TimelineWindow,
@@ -258,6 +259,9 @@ impl TimelineAction {
                 date: date.to_string(),
             },
             ("open_chat", _) => Self::OpenChat,
+            ("open_section", Some(section)) => Self::OpenSection {
+                section: section.to_string(),
+            },
             ("toggle_sidebar", _) => Self::ToggleSidebar,
             ("open_settings", _) => Self::OpenSettings,
             ("open_shortcuts", _) => Self::OpenShortcuts,

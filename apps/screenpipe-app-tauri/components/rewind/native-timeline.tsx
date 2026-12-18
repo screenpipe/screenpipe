@@ -169,12 +169,16 @@ export function shouldClearActivityReturn(
 export function NativeTimelineBridge({
   onReturnToActivity,
   onToggleSidebar,
+  onOpenSection,
 }: {
   onReturnToActivity?: () => void;
   onToggleSidebar?: () => void;
+  onOpenSection?: (id: string) => void;
 } = {}) {
 
   const ui = useGT();
+  const openSectionRef = useRef(onOpenSection);
+  openSectionRef.current = onOpenSection;
   const [dailySummaryRequest, setDailySummaryRequest] = useState<{
     date: Date;
     id: number;
@@ -201,6 +205,9 @@ export function NativeTimelineBridge({
       listen("timeline-switch-window", async () => {
         await commands.showWindow({ Home: { page: "timeline" } });
         await commands.closeWindow("Main");
+      }),
+      listen<string>("timeline-open-section", ({ payload }) => {
+        openSectionRef.current?.(payload);
       }),
       listen("timeline-toggle-sidebar", () => {
         onToggleSidebar?.();
@@ -370,14 +377,18 @@ export function NativeTimeline({
   transparentHost = false,
   closeOnEscape = false,
   showActivityReturn = false,
+  navigationSections = [],
   waitingForRecorder = false,
 }: {
   fallback: React.ReactNode;
   transparentHost?: boolean;
   closeOnEscape?: boolean;
   showActivityReturn?: boolean;
+  navigationSections?: string[];
   waitingForRecorder?: boolean;
 }) {
+  // Keep the attach effect stable across unrelated Home renders.
+  const navigationKey = navigationSections.join(",");
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [available, setAvailable] = useState<boolean | null>(null);
   // `getApiPort()` is intentionally synchronous, but its value starts at the
@@ -548,6 +559,7 @@ export function NativeTimeline({
         closeOnEscape,
         showActivityReturn: showActivityReturnRef.current,
         showNavigationLoading: showNavigationLoadingRef.current,
+        navigationSections: navigationKey ? navigationKey.split(",") : [],
         underlay,
         rect: {
           x: Math.round(box.left),
@@ -606,7 +618,7 @@ export function NativeTimeline({
       // whatever the user navigated to.
       void emit("native-timeline-detach", detachPayload);
     };
-  }, [apiReady, available, closeOnEscape, transparentHost]);
+  }, [apiReady, available, closeOnEscape, transparentHost, navigationKey]);
 
   if (showStartup) return <TimelineLoading waitingForRecorder />;
 

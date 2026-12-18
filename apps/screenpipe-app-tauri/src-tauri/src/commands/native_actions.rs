@@ -240,6 +240,9 @@ fn native_timeline_action_callback_inner(action_ptr: *const std::os::raw::c_char
         TimelineAction::TimelineWindow => {
             emit_timeline_event(&app, target.as_deref(), "timeline-switch-window", ());
         }
+        TimelineAction::OpenSection { section } => {
+            emit_timeline_event(&app, target.as_deref(), "timeline-open-section", section);
+        }
         TimelineAction::ToggleSidebar => {
             emit_timeline_event(&app, target.as_deref(), "timeline-toggle-sidebar", ());
         }
