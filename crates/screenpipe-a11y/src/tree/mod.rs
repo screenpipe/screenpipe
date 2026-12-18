@@ -884,14 +884,11 @@ pub enum FocusedWindowFilterResult {
 }
 
 impl FocusedWindowFilterResult {
-    /// Whether metadata alone permits a screenshot while tree extraction is
-    /// deferred. URL policies and ignored browser-extension popups require
-    /// fresh tree data; fail closed without it.
-    pub fn permits_deferred_capture(&self, config: &TreeWalkerConfig) -> bool {
-        config.ignored_windows.is_empty()
-            && config.ignored_urls.is_empty()
-            && config.included_urls.is_empty()
-            && matches!(self, Self::Allowed { .. })
+    /// Whether metadata permits saving a screenshot while tree extraction is
+    /// deferred. Only confirmed exclusions (`Self::Skipped`) block capture;
+    /// allowed and unconfirmed metadata (`Self::NotFound`) keep the screenshot.
+    pub fn permits_deferred_capture(&self, _config: &TreeWalkerConfig) -> bool {
+        !matches!(self, Self::Skipped(_))
     }
 }
 
@@ -900,17 +897,16 @@ mod deferred_capture_tests {
     use super::*;
 
     #[test]
-    fn backoff_preserves_privacy_and_requires_known_window_metadata() {
+    fn backoff_blocks_only_confirmed_exclusions() {
         let mut config = TreeWalkerConfig::default();
         let allowed = FocusedWindowFilterResult::Allowed {
             app_name: "msedge.exe".into(),
             window_name: "CPU list".into(),
         };
         assert!(allowed.permits_deferred_capture(&config));
-        assert!(!FocusedWindowFilterResult::NotFound.permits_deferred_capture(&config));
+        assert!(FocusedWindowFilterResult::NotFound.permits_deferred_capture(&config));
         config.ignored_windows.push("Private extension".into());
-        assert!(!allowed.permits_deferred_capture(&config));
-        config.ignored_windows.clear();
+        assert!(allowed.permits_deferred_capture(&config));
         for reason in [
             SkipReason::Incognito,
             SkipReason::ExcludedApp,
@@ -921,10 +917,10 @@ mod deferred_capture_tests {
             assert!(!FocusedWindowFilterResult::Skipped(reason).permits_deferred_capture(&config));
         }
         config.ignored_urls = serde_json::from_str(r#"["private.example"]"#).unwrap();
-        assert!(!allowed.permits_deferred_capture(&config));
+        assert!(allowed.permits_deferred_capture(&config));
         config.ignored_urls.clear();
         config.included_urls = serde_json::from_str(r#"[{"domain":"work.example"}]"#).unwrap();
-        assert!(!allowed.permits_deferred_capture(&config));
+        assert!(allowed.permits_deferred_capture(&config));
     }
 }
 
@@ -1253,7 +1249,7 @@ mod tests {
     }
 
     #[test]
-    fn test_url_filtered_walker_rejects_browser_without_url() {
+    fn test_url_filtered_walker_allows_browser_without_confirmed_url() {
         let walker = UrlFilteredWalker::new(
             Box::new(FakeWalker(None)),
             vec![UrlRule::Legacy("chase.com".into())],
@@ -1261,7 +1257,7 @@ mod tests {
         );
         assert!(matches!(
             walker.walk_focused_window().unwrap(),
-            TreeWalkResult::Skipped(SkipReason::BlockedUrl)
+            TreeWalkResult::Found(_)
         ));
     }
 
@@ -1288,7 +1284,7 @@ mod tests {
     }
 
     #[test]
-    fn url_allowlist_passes_only_matching_detected_browser_urls() {
+    fn url_allowlist_blocks_confirmed_non_matching_urls_and_allows_unconfirmed() {
         let allowed = UrlFilteredWalker::new(
             Box::new(FakeWalker(Some(
                 "https://docs.google.com/document/1".into(),
@@ -1308,7 +1304,7 @@ mod tests {
         );
         assert!(matches!(
             missing_browser_url.walk_focused_window().unwrap(),
-            TreeWalkResult::Skipped(SkipReason::BlockedUrl)
+            TreeWalkResult::Found(_)
         ));
 
         let other = UrlFilteredWalker::new(

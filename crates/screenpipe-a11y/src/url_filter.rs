@@ -36,9 +36,10 @@ struct CompiledDomainRule {
 
 /// Compiled browser URL policy shared by every screen-derived capture path.
 ///
-/// Legacy ignored strings retain their historical matching behavior. New
-/// structured rules are strict hostname rules. A malformed structured policy
-/// fails closed rather than silently widening capture.
+/// Legacy ignored strings retain their historical matching behavior. Structured
+/// rules match confirmed hostnames. Privacy rules block only confirmed
+/// disallowed URLs: missing, browser-internal, or unparseable URLs are allowed,
+/// and malformed rule entries are ignored rather than disabling capture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UrlPolicy {
     legacy_ignored: Vec<String>,
@@ -53,25 +54,19 @@ impl UrlPolicy {
             &ignored_rules
                 .iter()
                 .filter_map(|rule| match rule {
-                    UrlRule::Legacy(value) => Some(value.clone()),
-                    UrlRule::Structured(_) => None,
+                    UrlRule::Legacy(value) if !value.trim().is_empty() => Some(value.clone()),
+                    UrlRule::Legacy(_) | UrlRule::Structured(_) => None,
                 })
                 .collect::<Vec<_>>(),
         );
-        let ignored_rules = compile_block_rules(ignored_rules);
-        let included_rules = compile_rules(included_rules);
-
-        let invalid_reason = ignored_rules
-            .as_ref()
-            .err()
-            .or_else(|| included_rules.as_ref().err())
-            .cloned();
+        let (ignored_rules, invalid_ignored) = compile_block_rules(ignored_rules);
+        let (included_rules, invalid_included) = compile_rules(included_rules);
 
         Self {
             legacy_ignored,
-            ignored_rules: ignored_rules.unwrap_or_default(),
-            included_rules: included_rules.unwrap_or_default(),
-            invalid_reason,
+            ignored_rules,
+            included_rules,
+            invalid_reason: invalid_ignored.or(invalid_included),
         }
     }
 
@@ -79,64 +74,44 @@ impl UrlPolicy {
         !self.legacy_ignored.is_empty()
             || !self.ignored_rules.is_empty()
             || !self.included_rules.is_empty()
-            || self.invalid_reason.is_some()
     }
 
     pub fn has_allowlist(&self) -> bool {
-        !self.included_rules.is_empty() || self.invalid_reason.is_some()
+        !self.included_rules.is_empty()
     }
 
     pub fn invalid_reason(&self) -> Option<&str> {
         self.invalid_reason.as_deref()
     }
 
-    /// Apply URL rules to browsers, leaving native app admission to app/window
-    /// filters. An observed URL is also evidence of browser content, including
-    /// for an unlisted browser. Unknown app identity cannot bypass URL rules.
-    /// Browsers with an active policy require a usable URL even for blocklists:
-    /// title-only events must not leak a blocked page's title.
-    pub fn should_capture_window(&self, app_name: Option<&str>, url: Option<&str>) -> bool {
-        if self.invalid_reason.is_some() {
-            return false;
-        }
+    /// Apply URL rules when a browser URL is confirmed, leaving native apps and
+    /// unconfirmed windows or events to app/window filters.
+    pub fn should_capture_window(&self, _app_name: Option<&str>, url: Option<&str>) -> bool {
+        self.should_capture(url)
+    }
+
+    /// Return false only when a confirmed URL is blocked by `ignored_urls` or
+    /// confirmed to be on a website hostname outside `included_urls`. Missing,
+    /// browser-internal, and unparseable URLs are allowed.
+    pub fn should_capture(&self, detected_url: Option<&str>) -> bool {
         if !self.is_active() {
             return true;
         }
-        let browser_or_unknown = app_name
-            .filter(|name| !name.trim().is_empty())
-            .is_none_or(is_known_browser);
-        if !browser_or_unknown && url.is_none() {
+
+        let Some(url) = detected_url.map(str::trim).filter(|url| !url.is_empty()) else {
             return true;
-        }
-        self.evaluate_url(url, true)
-    }
+        };
 
-    /// Return true only when the detected URL satisfies the complete policy.
-    /// Missing/unsupported URLs are allowed for blocklist-only configurations
-    /// and denied whenever an allowlist is active.
-    pub fn should_capture(&self, detected_url: Option<&str>) -> bool {
-        self.evaluate_url(detected_url, false)
-    }
-
-    fn evaluate_url(&self, detected_url: Option<&str>, require_url: bool) -> bool {
-        if self.invalid_reason.is_some() {
+        if is_url_blocked_by_normalized_patterns(url, &self.legacy_ignored) {
             return false;
         }
 
-        if let Some(url) = detected_url {
-            if is_url_blocked_by_normalized_patterns(url, &self.legacy_ignored) {
-                return false;
-            }
-        }
-
-        let needs_strict_host =
-            require_url || !self.ignored_rules.is_empty() || !self.included_rules.is_empty();
-        if !needs_strict_host {
+        if self.ignored_rules.is_empty() && self.included_rules.is_empty() {
             return true;
         }
 
-        let Some(host) = detected_url.and_then(parse_detected_hostname) else {
-            return !require_url && self.included_rules.is_empty();
+        let Some(host) = parse_confirmed_domain_hostname(url) else {
+            return true;
         };
 
         if self.ignored_rules.iter().any(|rule| rule.matches(&host)) {
@@ -161,19 +136,33 @@ impl CompiledDomainRule {
     }
 }
 
-fn compile_rules(rules: &[DomainRule]) -> Result<Vec<CompiledDomainRule>, String> {
-    rules.iter().map(compile_rule).collect()
+fn compile_rules(rules: &[DomainRule]) -> (Vec<CompiledDomainRule>, Option<String>) {
+    let mut compiled = Vec::with_capacity(rules.len());
+    let mut first_error = None;
+    for rule in rules {
+        match compile_rule(rule) {
+            Ok(valid) => compiled.push(valid),
+            Err(err) if first_error.is_none() => first_error = Some(err),
+            Err(_) => {}
+        }
+    }
+    (compiled, first_error)
 }
 
-fn compile_block_rules(rules: &[UrlRule]) -> Result<Vec<CompiledDomainRule>, String> {
-    rules
-        .iter()
-        .filter_map(|rule| match rule {
-            UrlRule::Legacy(_) => None,
-            UrlRule::Structured(rule) => Some(rule),
-        })
-        .map(compile_rule)
-        .collect()
+fn compile_block_rules(rules: &[UrlRule]) -> (Vec<CompiledDomainRule>, Option<String>) {
+    let mut compiled = Vec::new();
+    let mut first_error = None;
+    for rule in rules {
+        let UrlRule::Structured(rule) = rule else {
+            continue;
+        };
+        match compile_rule(rule) {
+            Ok(valid) => compiled.push(valid),
+            Err(err) if first_error.is_none() => first_error = Some(err),
+            Err(_) => {}
+        }
+    }
+    (compiled, first_error)
 }
 
 fn compile_rule(rule: &DomainRule) -> Result<CompiledDomainRule, String> {
@@ -235,7 +224,33 @@ fn parse_detected_hostname(input: &str) -> Option<String> {
         host => host.to_string(),
     };
     host.truncate(host.trim_end_matches('.').len());
-    Some(host)
+    (!host.is_empty()).then_some(host)
+}
+
+fn parse_confirmed_domain_hostname(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    let parsed = parse_domain_url(trimmed).ok()?;
+    let mut host = match url::Host::parse(parsed.host_str()?).ok()? {
+        url::Host::Domain(domain) => domain,
+        host => host.to_string(),
+    };
+    host.truncate(host.trim_end_matches('.').len());
+    if host.is_empty() {
+        return None;
+    }
+    if host.contains('.') || host.contains(':') || host == "localhost" {
+        return Some(host);
+    }
+    // Single-word inputs without a dot (e.g. `chrome://settings`, `edge://newtab`,
+    // or omnibox text) are browser UI or unconfirmed text unless an explicit
+    // network scheme was supplied.
+    let explicit_network_scheme = trimmed.split_once("://").is_some_and(|(scheme, _)| {
+        matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "http" | "https" | "ws" | "wss" | "ftp"
+        )
+    });
+    explicit_network_scheme.then_some(host)
 }
 
 /// Parse domain-policy input without restricting its scheme. Address bars can
@@ -457,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn window_url_policy_preserves_native_apps_and_rejects_unverified_browsers() {
+    fn window_url_policy_preserves_native_apps_and_allows_unconfirmed_browsers() {
         for policy in [
             UrlPolicy::new(&[], &[rule("en.wikipedia.org", false, &[])]),
             UrlPolicy::new(&[legacy("de.wikipedia.org")], &[]),
@@ -476,20 +491,28 @@ mod tests {
                 .map(Some)
                 .chain([None, Some("")])
             {
-                for url in [None, Some(""), Some("about:blank"), Some("invalid url")] {
-                    assert!(!policy.should_capture_window(app, url), "{app:?} {url:?}");
+                for url in [
+                    None,
+                    Some(""),
+                    Some("about:blank"),
+                    Some("chrome://settings"),
+                    Some("edge://newtab"),
+                    Some("invalid url"),
+                ] {
+                    assert!(policy.should_capture_window(app, url), "{app:?} {url:?}");
                 }
                 assert!(policy.should_capture_window(app, Some("https://en.wikipedia.org")));
                 assert!(!policy.should_capture_window(app, Some("https://de.wikipedia.org")));
             }
-            // A URL extracted from an unlisted app must still be filtered.
+            // A confirmed URL extracted from an unlisted app is still filtered.
             assert!(!policy
                 .should_capture_window(Some("New Browser"), Some("https://de.wikipedia.org")));
         }
         let inactive = UrlPolicy::new(&[], &[]);
         assert!(inactive.should_capture_window(Some("Chrome"), None));
         let malformed = UrlPolicy::new(&[], &[rule("", false, &[])]);
-        assert!(!malformed.should_capture_window(Some("Notepad"), None));
+        assert!(malformed.should_capture_window(Some("Notepad"), None));
+        assert!(malformed.should_capture_window(Some("Chrome"), None));
     }
 
     #[test]
@@ -502,7 +525,7 @@ mod tests {
         assert!(!policy.should_capture(Some("https://abc.worktrace.ai")));
         assert!(!policy.should_capture(Some("https://deep.abc.worktrace.ai")));
         assert!(!policy.should_capture(Some("https://notworktrace.ai")));
-        assert!(!policy.should_capture(None));
+        assert!(policy.should_capture(None));
     }
 
     #[test]
@@ -616,6 +639,10 @@ mod tests {
             "https://worktrace.ai@evil.example/path",
             "custom://evil.example/worktrace.ai",
             "https://evil.example/?next=https://worktrace.ai",
+        ] {
+            assert!(!allow.should_capture(Some(url)), "{url}");
+        }
+        for url in [
             "mailto:person@worktrace.ai",
             "data:text/plain,worktrace.ai",
             "blob:https://worktrace.ai/id",
@@ -623,8 +650,9 @@ mod tests {
             "about:blank",
             "",
             "not a url",
+            "worktrace.ai:invalid/path",
         ] {
-            assert!(!allow.should_capture(Some(url)), "{url}");
+            assert!(allow.should_capture(Some(url)), "{url}");
         }
         for url in [
             "mailto:person@worktrace.ai",
@@ -637,12 +665,13 @@ mod tests {
             "",
         ] {
             assert!(
-                !block.should_capture_window(Some("Firefox"), Some(url)),
+                block.should_capture_window(Some("Firefox"), Some(url)),
                 "{url}"
             );
         }
-        assert!(!block.should_capture_window(Some("Firefox"), None));
-        assert!(!allow.should_capture(Some("worktrace.ai:invalid/path")));
+        assert!(!block
+            .should_capture_window(Some("Firefox"), Some("mailto:person@private.worktrace.ai")));
+        assert!(block.should_capture_window(Some("Firefox"), None));
     }
 
     #[test]
@@ -667,24 +696,45 @@ mod tests {
     }
 
     #[test]
-    fn allowlist_rejects_native_internal_missing_and_malformed_urls() {
+    fn allowlist_allows_internal_missing_and_unparseable_urls() {
         let policy = UrlPolicy::new(&[], &[rule("worktrace.ai", true, &[])]);
-        assert!(!policy.should_capture(None));
-        assert!(!policy.should_capture(Some("chrome://settings")));
-        assert!(!policy.should_capture(Some("about:blank")));
-        assert!(!policy.should_capture(Some("not a url")));
+        assert!(policy.should_capture(None));
+        assert!(policy.should_capture(Some("chrome://settings")));
+        assert!(policy.should_capture(Some("edge://newtab")));
+        assert!(policy.should_capture(Some("about:blank")));
+        assert!(policy.should_capture(Some("not a url")));
+        assert!(policy.should_capture(Some("dashboard")));
+        assert!(!policy.should_capture(Some("http://localhost:3000")));
     }
 
     #[test]
-    fn malformed_structured_rules_fail_closed() {
+    fn malformed_structured_rules_are_ignored_while_preserving_valid_rules() {
         let bare = UrlPolicy::new(&[], &[rule("worktrace", true, &[])]);
         assert!(bare.invalid_reason().is_some());
-        assert!(!bare.should_capture(Some("https://worktrace.com")));
+        assert!(!bare.is_active());
+        assert!(!bare.has_allowlist());
+        assert!(bare.should_capture(Some("https://worktrace.com")));
 
         let unrelated_exception =
             UrlPolicy::new(&[], &[rule("worktrace.ai", true, &["example.com"])]);
         assert!(unrelated_exception.invalid_reason().is_some());
-        assert!(!unrelated_exception.should_capture(Some("https://worktrace.ai")));
+        assert!(unrelated_exception.should_capture(Some("https://worktrace.ai")));
+
+        let mixed = UrlPolicy::new(
+            &[structured("", false, &[]), legacy("chase.com")],
+            &[
+                rule("", false, &[]),
+                rule("worktrace.ai", true, &["abc.worktrace.ai"]),
+            ],
+        );
+        assert!(mixed.invalid_reason().is_some());
+        assert!(mixed.is_active());
+        assert!(mixed.has_allowlist());
+        assert!(mixed.should_capture(Some("https://app.worktrace.ai")));
+        assert!(!mixed.should_capture(Some("https://abc.worktrace.ai")));
+        assert!(!mixed.should_capture(Some("https://chase.com")));
+        assert!(!mixed.should_capture(Some("https://notworktrace.ai")));
+        assert!(mixed.should_capture(None));
     }
 
     #[test]

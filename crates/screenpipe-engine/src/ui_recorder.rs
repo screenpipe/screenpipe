@@ -2462,15 +2462,21 @@ mod capture_trigger_kind_tests {
         excepted.browser_url = Some("https://deep.private.worktrace.ai".to_string());
         assert!(ui_event_is_ignored(&excepted, &[], &policy));
 
+        let mut unrelated = evt(UiEventType::Click);
+        unrelated.browser_url = Some("https://notworktrace.ai".to_string());
+        assert!(ui_event_is_ignored(&unrelated, &[], &policy));
+
         let mut native = evt(UiEventType::Click);
         native.app_name = Some("Notepad".into());
         assert!(!ui_event_is_ignored(&native, &[], &policy));
+        // Browser events without a confirmed URL (e.g. WindowFocus/Key on Windows)
+        // must not be dropped or suppress capture triggers.
         native.app_name = Some("Microsoft Edge".into());
-        assert!(ui_event_is_ignored(&native, &[], &policy));
+        assert!(!ui_event_is_ignored(&native, &[], &policy));
     }
 
     #[test]
-    fn url_blocklist_rejects_title_only_browser_events_but_keeps_native_events() {
+    fn url_blocklist_allows_unconfirmed_browser_events_and_blocks_confirmed_urls() {
         let policy = screenpipe_a11y::url_filter::UrlPolicy::new(
             &[UrlRule::Legacy("de.wikipedia.org".into())],
             &[],
@@ -2478,7 +2484,7 @@ mod capture_trigger_kind_tests {
         let mut event = evt(UiEventType::WindowFocus);
         event.app_name = Some("Microsoft Edge".into());
         event.window_title = Some("Berlin - Wikipedia".into());
-        assert!(ui_event_is_ignored(&event, &[], &policy));
+        assert!(!ui_event_is_ignored(&event, &[], &policy));
         event.browser_url = Some("https://de.wikipedia.org/wiki/Berlin".into());
         assert!(ui_event_is_ignored(&event, &[], &policy));
         event.browser_url = Some("https://en.wikipedia.org/wiki/Berlin".into());
