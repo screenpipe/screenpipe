@@ -243,7 +243,6 @@ final class TimelineViewModel: ObservableObject {
     @Published var filters = TimelineFilters()
     @Published var navigationSections: [String] = []
     @Published var filterRequest = 0
-    @Published var navigationRequest = 0
     @Published var selection: TimelineSelection?
     /// True while `POST /data/delete-range` is in flight for the selection.
     @Published private(set) var isDeletingSelection = false

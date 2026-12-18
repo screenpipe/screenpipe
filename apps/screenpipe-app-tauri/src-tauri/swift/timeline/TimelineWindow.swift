@@ -110,7 +110,7 @@ struct TimelineKeyEvent: Sendable, Equatable {
 /// its buttons and for the timeline's local event monitor.
 enum TimelineToolKey: CaseIterable {
     case play, speed, now, captions, zoomOut, zoomIn, range, summary, filters
-    case copyText, copyImage, shortcuts, settings, navigation, close
+    case copyText, copyImage, shortcuts, settings, starred, close
 
     var key: Character {
         switch self {
@@ -125,14 +125,14 @@ enum TimelineToolKey: CaseIterable {
         case .filters: return "f"
         case .shortcuts: return "/"
         case .settings: return ","
-        case .navigation: return "b"
+        case .starred: return "b"
         case .close: return KeyEquivalent.escape.character
         }
     }
 
     var modifiers: EventModifiers {
         switch self {
-        case .shortcuts, .settings, .copyText, .navigation: return .command
+        case .shortcuts, .settings, .copyText, .starred: return .command
         case .copyImage: return [.shift, .command]
         default: return []
         }
@@ -271,10 +271,9 @@ struct TimelineKeyHandler {
                 if let id = model.displayFrame?.devices.first?.frameId {
                     model.emitAction("copy_frame:\(id)")
                 }
-            case .navigation:
-                guard embedded else { return false }
-                if model.navigationSections.isEmpty { model.emitAction("toggle_sidebar") }
-                else { model.navigationRequest &+= 1 }
+            case .starred:
+                guard embedded, model.navigationSections.contains("starred") else { return false }
+                model.emitAction("open_section:starred")
             case .close: return false // Escape has its own dismissal order above.
             }
             return true
