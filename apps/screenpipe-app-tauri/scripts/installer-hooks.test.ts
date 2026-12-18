@@ -60,8 +60,9 @@ test("system-level install owns dormant on-demand ScreenpipeUpdater without enab
   expect(hooks).not.toContain("machine-update-enabled");
   expect(hooks).toContain("!ifdef SCREENPIPE_PERSISTENT_INSTALLER");
   expect(installer).toMatch(/Function SelectAllUsersScope[\s\S]*Call SetAllUsersScope[\s\S]*FunctionEnd/);
+  expect(installer).toMatch(/Function SetAllUsersScope[\s\S]*ReadEnvStr \$AllUsersDefaultDir "ProgramW6432"[\s\S]*FunctionEnd/);
   expect(installer).toMatch(
-    /Function DetectExplicitAllUsersChoice[\s\S]*StrCase[\s\S]*StrLoc} \$1 \$0 " \/ARGS"[\s\S]*StrCpy \$0 \$0 \$1[\s\S]*StrLoc} \$1 \$0 " \/SPALLUSERS "[\s\S]*CreateWellKnownSid\(i 22[\s\S]*CheckTokenMembership[\s\S]*FunctionEnd/,
+    /Function DetectExplicitAllUsersChoice[\s\S]*StrCase[\s\S]*StrLoc} \$1 \$0 " \/ARGS"[\s\S]*StrCpy \$0 \$0 \$1[\s\S]*StrLoc} \$1 \$0 " \/SPCURRENTUSER "[\s\S]*StrLoc} \$1 \$0 " \/SPALLUSERS "[\s\S]*ProgramW6432[\s\S]*CreateWellKnownSid\(i 22[\s\S]*CheckTokenMembership[\s\S]*FunctionEnd/,
   );
   expect(installer.indexOf("Call SetAllUsersScope")).toBeLessThan(installer.indexOf("Call DetectExistingInstall"));
   expect(installer).toMatch(

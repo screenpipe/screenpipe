@@ -1262,7 +1262,8 @@ jobs:
           ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
           ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
         run: |
-          bun run build:updater-service --target ${{ matrix.target }}
+          cargo build --manifest-path src-tauri/Cargo.toml --release -p screenpipe-updater --bins --target ${{ matrix.target }}
+          if ($LASTEXITCODE -ne 0) { throw "Could not build on-demand updater helper for ${{ matrix.target }}" }
           $updater = "src-tauri\target\${{ matrix.target }}\release\screenpipe-updater.exe"
           if (-not (Test-Path -LiteralPath $updater)) {
             throw "Missing Windows updater helper build output: $updater"
@@ -1395,7 +1396,7 @@ jobs:
           }
 
           Remove-Item $installDir -Recurse -Force -ErrorAction SilentlyContinue
-          $install = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', '/SPCURRENTUSER', "/D=$installDir") -Wait -PassThru
           if ($install.ExitCode -ne 0) {
             throw "Silent NSIS install failed with exit code $($install.ExitCode)"
           }
@@ -1412,10 +1413,11 @@ jobs:
             throw "Uninstaller Authenticode signature is $($uninstallerSignature.Status): $uninstaller"
           }
 
-          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList @('/S', "_?=$installDir") -Wait -PassThru
           if ($uninstall.ExitCode -ne 0) {
             throw "Silent NSIS uninstall failed with exit code $($uninstall.ExitCode)"
           }
+          Remove-Item $installDir -Recurse -Force -ErrorAction SilentlyContinue
 
       - name: Build (with codesign retry)
         if: matrix.os_type == 'macos'

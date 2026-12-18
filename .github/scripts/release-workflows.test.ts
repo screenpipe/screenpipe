@@ -475,3 +475,20 @@ test("new Screenpipe releases reuse native artifacts for legacy Enterprise packa
     expect(step.run.indexOf("unified-installer.json")).toBeLessThan(step.run.indexOf('"\${BUNDLE_DIR}"'));
   }
 });
+
+test("unified Windows release builds and signs ScreenpipeUpdater before bundling without requiring local sccache", () => {
+  const steps = app.jobs["publish-tauri"].steps;
+  const refreshIndex = steps.findIndex((step: any) => step.name === "Refresh Windows signing trust");
+  const helperIndex = steps.findIndex((step: any) => step.name === "Build and sign Windows on-demand updater helper");
+  const buildIndex = steps.findIndex((step: any) => step.name === "Build (Windows)");
+  expect(helperIndex).toBeGreaterThan(refreshIndex);
+  expect(helperIndex).toBeLessThan(buildIndex);
+  const helper = steps[helperIndex];
+  expect(helper.if).toBe("matrix.os_type == 'windows'");
+  expect(helper.run).toContain("cargo build --manifest-path src-tauri/Cargo.toml --release -p screenpipe-updater --bins --target ${{ matrix.target }}");
+  expect(helper.run).not.toContain("native-build-queue");
+  expect(helper.run).toContain("sign-ssl.ps1 $updater");
+  const probe = steps.find((step: any) => step.name === "Verify installed NSIS uninstaller signature (Windows)");
+  expect(probe.run).toContain("'/SPCURRENTUSER'");
+  expect(probe.run).toContain('"_?=$installDir"');
+});
