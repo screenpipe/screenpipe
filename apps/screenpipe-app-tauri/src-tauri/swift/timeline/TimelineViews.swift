@@ -452,6 +452,39 @@ struct TimelineNoFrameCard: View {
 
 // MARK: - Control bar
 
+struct TimelineZoomRow: View {
+    @ObservedObject var model: TimelineViewModel
+
+    var body: some View {
+        HStack(spacing: 0) {
+            control("minus", uiText("Zoom out"), enabled: model.zoom.target > TimelineGeometry.minZoom) {
+                model.zoom.zoomOut()
+            }
+            Text("\(Int((model.zoom.target * 100).rounded()))%")
+                .font(.system(size: 13, weight: .medium).monospacedDigit())
+                .frame(maxWidth: .infinity)
+            control("plus", uiText("Zoom in"), enabled: model.zoom.target < TimelineGeometry.maxZoom) {
+                model.zoom.zoomIn()
+            }
+        }
+    }
+
+    private func control(_ symbol: String, _ label: String, enabled: Bool,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(label)
+        .help(label)
+        .timelinePointerCursor()
+    }
+}
+
 struct TimelineControlBar: View {
     @ObservedObject private var uiLocalization = UILocalization.shared
     @ObservedObject var model: TimelineViewModel
@@ -551,15 +584,8 @@ struct TimelineControlBar: View {
             }.padding(8)
             if model.hasAudioNearby { playbackGroup }
             tool(uiText("Filters"), "slider.horizontal.3") { showFacets = true }
-            HStack {
-                Button { model.zoom.zoomOut() } label: { Image(systemName: "minus") }
-                    .accessibilityLabel(uiText("Zoom out"))
-                Spacer()
-                Text("\(Int((model.zoom.target * 100).rounded()))%").monospacedDigit()
-                Spacer()
-                Button { model.zoom.zoomIn() } label: { Image(systemName: "plus") }
-                    .accessibilityLabel(uiText("Zoom in"))
-            }.padding(.horizontal, 8).frame(height: 32)
+            TimelineZoomRow(model: model)
+            Divider()
             tool(uiText("Jump to now"), "clock") { model.jumpToNow() }
             tool(model.showSubtitles ? uiText("Hide captions") : uiText("Show captions"), "captions.bubble") {
                 model.showSubtitles.toggle()
