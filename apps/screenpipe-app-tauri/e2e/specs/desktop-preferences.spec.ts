@@ -46,7 +46,8 @@ if (recording) {
     expect(await platform.getAttribute("role")).toBe("switch");
     const panel = await $('[data-testid="settings-panel"]');
     expect((await panel.$$("h3")).length).toBe(2);
-    expect((await panel.$$("[data-preference-row]")).length).toBe(12);
+    expect((await panel.$$("[data-preference-row]")).length).toBe(11);
+    expect(await $('[data-testid="settings-advanced"]').isExisting()).toBe(false);
     expect(await $('[data-testid="settings-nav-general"]').isExisting()).toBe(false);
     expect(await $('[data-testid="nav-timeline"]').isExisting()).toBe(false);
     await capture(3200);
