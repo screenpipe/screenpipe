@@ -98,8 +98,8 @@ struct TimelineHoverPreview: View {
         .foregroundStyle(TimelineTheme.foreground)
         .padding(8)
         .frame(width: 272, alignment: .leading)
-        .background(Rectangle().fill(Color.black.opacity(0.88)))
-        .overlay(Rectangle().stroke(TimelineTheme.border, lineWidth: 1))
+        .background(TimelineTheme.panelShape.fill(TimelineTheme.charcoal.opacity(0.97)))
+        .overlay(TimelineTheme.panelShape.strokeBorder(TimelineTheme.border))
     }
 
     @ViewBuilder
@@ -170,16 +170,14 @@ struct TimelineTranscriptPanel: View {
             TextField(uiText("Find a phrase or speaker"), text: $query)
                 .textFieldStyle(.roundedBorder)
                 .padding(.horizontal, 12).padding(.bottom, 10)
-            Divider().overlay(TimelineTheme.border)
+            Divider()
             content
         }
         .frame(maxWidth: 380, maxHeight: 500)
         // A transcript exists to be quoted. The webview let you drag across
         // it; SwiftUI text is inert until asked, so ask.
         .textSelection(.enabled)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.10).opacity(0.97)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(TimelineTheme.border))
-        .environment(\.colorScheme, .dark)
+        .timelinePanelSurface()
         .offset(x: origin.width, y: origin.height)
         .gesture(
             DragGesture()
@@ -198,7 +196,7 @@ struct TimelineTranscriptPanel: View {
             Image(systemName: activeMeeting == nil ? "waveform" : "phone")
                 .font(.system(size: 11))
             Text(headerTitle)
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
             Spacer()
             Button {
                 model.emitAction("copy_transcript")
@@ -221,7 +219,7 @@ struct TimelineTranscriptPanel: View {
             .buttonStyle(TimelinePlainButtonStyle())
             .help(uiText("close"))
         }
-        .foregroundStyle(TimelineTheme.foreground)
+        .foregroundStyle(Color.primary)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
     }
@@ -235,10 +233,10 @@ struct TimelineTranscriptPanel: View {
             VStack(spacing: 6) {
                 Image(systemName: "waveform.slash")
                     .font(.system(size: 18))
-                    .foregroundStyle(TimelineTheme.trace)
+                    .foregroundStyle(Color.secondary)
                 Text(query.isEmpty ? uiText("no speech near this moment") : uiText("No matching speech"))
                     .font(TimelineTheme.captionFont)
-                    .foregroundStyle(TimelineTheme.trace)
+                    .foregroundStyle(Color.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -260,7 +258,7 @@ struct TimelineTranscriptPanel: View {
                 HStack(spacing: 6) {
                     Text(entry.speaker)
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(TimelineTheme.foreground)
+                        .foregroundStyle(Color.primary)
                     let time = TimelineTheme.playheadFormatter.string(from: entry.date)
                     Button { model.setIndex(entry.frameIndex) } label: {
                         Text(time)
@@ -274,16 +272,16 @@ struct TimelineTranscriptPanel: View {
                     .help(uiText("Show in timeline"))
                 }
                 Text(entry.text)
-                    .font(.system(size: 12))
-                    .foregroundStyle(TimelineTheme.foreground)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.primary)
                     .multilineTextAlignment(entry.isInput ? .trailing : .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(8)
             .background(
                 RoundedRectangle(cornerRadius: 8).fill(entry.isInput
-                    ? TimelineTheme.foreground.opacity(0.10)
-                    : TimelineTheme.foreground.opacity(0.04))
+                    ? Color.primary.opacity(0.10)
+                    : Color.primary.opacity(0.04))
             )
             .onTapGesture { model.setIndex(entry.frameIndex) }
             .timelinePointerCursor()
@@ -408,9 +406,9 @@ struct TimelineAppContextPopover: View {
         .foregroundStyle(TimelineTheme.foreground)
         .padding(10)
         .frame(width: 288, alignment: .leading)
-        .background(Rectangle().fill(Color.black.opacity(0.9)))
+        .background(TimelineTheme.panelShape.fill(TimelineTheme.charcoal.opacity(0.97)))
         .textSelection(.enabled)
-        .overlay(Rectangle().stroke(TimelineTheme.border, lineWidth: 1))
+        .overlay(TimelineTheme.panelShape.strokeBorder(TimelineTheme.border))
     }
 
     private func row(_ icon: String, _ text: String) -> some View {
@@ -494,7 +492,7 @@ struct TimelineFilterPicker: View {
             }
         }
         .padding(16).frame(width: 380)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .timelinePanelSurface()
     }
 
     private func facet(_ label: String, _ values: [String], _ key: WritableKeyPath<TimelineFilters, String?>) -> some View {
@@ -582,7 +580,7 @@ struct TimelineMeetingBrowser: View {
                 }.frame(height: min(320, CGFloat(results.count) * 84))
             }
         }.padding(16).frame(width: 380)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .timelinePanelSurface()
     }
 
     private func jump(_ call: TimelineMeeting, transcript: Bool) {

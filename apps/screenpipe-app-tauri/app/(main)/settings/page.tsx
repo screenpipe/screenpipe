@@ -417,22 +417,21 @@ function SettingsContent() {
 
   }
 
-  const toggleClass = "data-[state=checked]:bg-[#c6ff37] data-[state=checked]:border-transparent [&>span]:bg-white [&>span[data-state=checked]]:bg-black data-[state=unchecked]:bg-zinc-600";
   const disabled = !isSettingsLoaded || saving;
   const rules = (settings.ignoredWindows?.length ?? 0) + (settings.ignoredUrls?.length ?? 0) + Number(!!settings.ignoreIncognitoWindows);
   const launch = isMac ? gt("Launch at login") : gt("Launch at startup");
   const icon = isWindows ? gt("Show on taskbar") : gt("Show in Dock");
   const mode = settings.overlayMode === "window" ? "window" : "fullscreen";
-  const heading = (label: string) => <h3 className="mt-4 mb-1 [@media(max-height:740px)]:mt-2 text-xs font-medium text-zinc-400">{label}</h3>;
+  const heading = (label: string) => <h3 className="mt-4 mb-1 [@media(max-height:740px)]:mt-2 text-xs font-medium text-muted-foreground">{label}</h3>;
   function row(Icon: React.ElementType, label: string, value?: string, action?: () => void, control?: React.ReactNode, test?: string) {
     const content = <>
-      <Icon className="size-4 shrink-0 text-zinc-400" />
+      <Icon className="size-4 shrink-0 text-muted-foreground" />
       <span className="flex-1 text-left font-medium">{label}</span>
-      {value && <span className="max-w-[42%] truncate text-xs text-zinc-400">{value}</span>}
-      {action && <ChevronLeft className="size-3.5 rotate-180 text-zinc-400" />}
+      {value && <span className="max-w-[42%] truncate text-xs text-muted-foreground">{value}</span>}
+      {action && <ChevronLeft className="size-3.5 rotate-180 text-muted-foreground" />}
     </>;
-    return <div key={label} data-preference-row="" className="flex min-h-10 [@media(max-height:740px)]:min-h-9 items-center gap-3 border-b border-white/[.075] text-sm">
-      {action ? <button data-testid={test} onClick={action} className="flex min-h-10 [@media(max-height:740px)]:min-h-9 min-w-0 flex-1 items-center gap-2.5 rounded px-1 hover:bg-white/5">{content}</button>
+    return <div key={label} data-preference-row="" className="flex min-h-10 [@media(max-height:740px)]:min-h-9 items-center gap-3 border-b border-border/70 text-sm">
+      {action ? <button data-testid={test} onClick={action} className="flex min-h-10 [@media(max-height:740px)]:min-h-9 min-w-0 flex-1 items-center gap-2.5 rounded px-1 hover:bg-accent">{content}</button>
         : <div className="flex flex-1 items-center gap-2.5 px-1">{content}</div>}
       {control}
     </div>;
@@ -440,16 +439,16 @@ function SettingsContent() {
   const compact = (change: (patch: { disableAudio?: boolean; disableVision?: boolean }) => void, pending: boolean) => <>
     {heading(gt("Desktop"))}
     {!isSettingsSectionHidden("general") && row(Power, launch, undefined, undefined,
-      <ManagedSwitch className={toggleClass} aria-label={launch} settingKey="autoStartEnabled" checked={!!settings.autoStartEnabled}
+      <ManagedSwitch aria-label={launch} settingKey="autoStartEnabled" checked={!!settings.autoStartEnabled}
         disabled={disabled} onCheckedChange={checked => save(async () => {
           await commands.setAutostart(checked);
           await updateSettings({ autoStartEnabled: checked });
         })} />)}
     {!isSettingsSectionHidden("display") && !settings.disableTimeline && row(Layout, gt("Timeline mode"), undefined, undefined,
-      <div role="group" aria-label={gt("Timeline mode")} className="flex rounded-lg border border-white/10 bg-black/60 p-0.5">
+      <div role="group" aria-label={gt("Timeline mode")} className="flex rounded-lg border border-border bg-muted p-0.5">
         {(["fullscreen", "window"] as const).map(value => <button key={value} aria-pressed={mode === value}
           disabled={disabled || getManagedValue("overlayMode") !== undefined}
-          className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs hover:bg-white/10 aria-pressed:bg-zinc-800"
+          className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground aria-pressed:bg-popover aria-pressed:text-foreground aria-pressed:shadow-sm aria-pressed:ring-1 aria-pressed:ring-border"
           onClick={() => save(async () => {
             if (value === mode) return;
             await updateSettings({ overlayMode: value });
@@ -461,7 +460,7 @@ function SettingsContent() {
       </div>)}
     {!isSettingsSectionHidden("shortcuts") && row(Keyboard, gt("Keyboard shortcuts"), preferenceValues.shortcuts, () => visit("shortcuts"), null, "settings-nav-shortcuts")}
     {(isMac || isWindows) && !isSettingsSectionHidden("display") && row(Dock, icon, undefined, undefined,
-      <Switch className={toggleClass} data-testid="settings-platform-link" aria-label={icon}
+      <Switch data-testid="settings-platform-link" aria-label={icon}
         disabled={disabled || getManagedValue(isWindows ? "minimizeToTrayOnClose" : "hideDockIcon") !== undefined}
         checked={isWindows ? !settings.minimizeToTrayOnClose : !settings.hideDockIcon}
         onCheckedChange={checked => save(async () => {
@@ -478,10 +477,10 @@ function SettingsContent() {
     {(!isSettingsSectionHidden("recording") || !isSettingsSectionHidden("storage") || !isSettingsSectionHidden("privacy")) && heading(gt("Capture & privacy"))}
     {!isSettingsSectionHidden("recording") && <>
       {row(Monitor, gt("Screen recording"), settings.disableVision ? gt("Off") : settings.disableScreenshots ? gt("Text only") : settings.useAllMonitors ? gt("All displays") : settings.monitorIds?.includes("default") ? gt("Main display") : gt("Selected displays"),
-        () => setDetail("screen"), <ManagedSwitch className={toggleClass} aria-label={gt("Screen recording")} settingKey="disableVision"
+        () => setDetail("screen"), <ManagedSwitch aria-label={gt("Screen recording")} settingKey="disableVision"
           checked={!settings.disableVision} disabled={disabled} onCheckedChange={on => change({ disableVision: !on })}/>, "settings-nav-recording")}
       {row(Mic, gt("Audio recording"), settings.disableAudio ? gt("Off") : settings.useSystemDefaultAudio ? gt("System default") : settings.audioDevices?.join(", ") || gt("System default"),
-        () => setDetail("audio"), <ManagedSwitch className={toggleClass} aria-label={gt("Audio recording")} settingKey="disableAudio"
+        () => setDetail("audio"), <ManagedSwitch aria-label={gt("Audio recording")} settingKey="disableAudio"
           checked={!settings.disableAudio} disabled={disabled} onCheckedChange={on => change({ disableAudio: !on })}/>, "settings-nav-audio")}
       {row(Languages, gt("Languages"), settings.languages?.join(", ") || gt("Automatic"), () => {
         setDetail("languages");
@@ -495,21 +494,21 @@ function SettingsContent() {
       {row(SlidersHorizontal, gt("Advanced"), undefined, () => visit("advanced"), null, "settings-advanced")}
       {row(User, gt("Account"), undefined, () => visit("account"), null, "settings-nav-account")}
     </div>
-    {pending && <p className="my-2 text-xs text-zinc-400">{gt("Restart to apply recording changes.")}</p>}
+    {pending && <p className="my-2 text-xs text-muted-foreground">{gt("Restart to apply recording changes.")}</p>}
   </>;
   return <div className="flex h-full min-w-0 flex-1 items-center justify-center bg-black/45 p-3 pt-7 backdrop-blur-xl">
     <section aria-label={gt("Settings")} data-testid="settings-panel" className={cn(
-      "flex max-h-full w-full flex-col overflow-hidden rounded-lg border shadow-2xl",
-      root ? "max-w-[560px] border-white/15 bg-[#131416]/95 text-zinc-50" : "max-w-2xl bg-background text-foreground"
+      "flex max-h-full w-full flex-col overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-xl",
+      root || advanced ? "max-w-[560px]" : "max-w-2xl"
     )}>
-      <header className={cn("flex h-12 shrink-0 items-center gap-2 border-b px-5", root && "border-white/10")}>
-        {(!root || detail) && <button aria-label={gt("Back")} data-testid="settings-back" className="rounded p-1 hover:bg-foreground/10" onClick={() => detail ? setDetail(undefined) : setSection(advanced ? "overview" : returnPage)}><ChevronLeft className="size-4"/></button>}
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b px-5">
+        {(!root || detail) && <button aria-label={gt("Back")} data-testid="settings-back" className="rounded-md p-1.5 hover:bg-accent" onClick={() => detail ? setDetail(undefined) : setSection(advanced ? "overview" : returnPage)}><ChevronLeft className="size-4"/></button>}
         <h2 className="flex-1 text-sm font-semibold">{root && detail ? titles[detail] : root ? gt("Settings") : advanced ? gt("Advanced") : currentLabel}</h2>
-        <button data-testid="settings-back-to-app" aria-label={gt("Close settings")} onClick={close} className="rounded p-1 hover:bg-white/10"><X className="size-4"/></button>
+        <button data-testid="settings-back-to-app" aria-label={gt("Close settings")} onClick={close} className="rounded-md p-1.5 hover:bg-accent"><X className="size-4"/></button>
       </header>
       <div key={section} className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">
-        {root ? detail === "exclusions" ? (!isSettingsSectionHidden("privacy") && <div className="dark pt-4"><PrivacySection exclusionsOnly/></div>)
-          : detail === "retention" ? (!isSettingsSectionHidden("storage") && <div className="dark pt-4"><DiskUsageSection compact/></div>)
+        {root ? detail === "exclusions" ? (!isSettingsSectionHidden("privacy") && <div className="pt-4"><PrivacySection exclusionsOnly/></div>)
+          : detail === "retention" ? (!isSettingsSectionHidden("storage") && <div className="pt-4"><DiskUsageSection compact/></div>)
           : isSettingsSectionHidden("recording") ? compact(() => {}, false)
           : <RecordingSettings section="screen" overview={compact} detail={detail}
               onDetail={isSettingsSectionHidden("privacy") && detail === "screen" ? undefined : setDetail}/>
@@ -552,7 +551,7 @@ function SettingsContent() {
           {navGroups.map(group => group.items.length > 0 && <div key={group.label}>
             {heading(group.label)}
             {group.items.map(item => <button key={item.id} data-testid={`settings-nav-${item.id}`} onClick={() => visit(item.id)}
-              className="flex w-full items-center gap-3 border-b py-2.5 text-sm hover:bg-muted">{item.icon}{item.label}<ChevronLeft className="ml-auto size-4 rotate-180"/></button>)}
+              className="flex w-full items-center gap-2.5 rounded-md border-b border-border/70 px-1 py-2.5 text-sm font-medium hover:bg-accent [&_svg]:text-muted-foreground">{item.icon}{item.label}<ChevronLeft className="ml-auto size-4 rotate-180"/></button>)}
           </div>)}
         </> : !hidden && <div className="pt-4">{renderSection()}</div>}
       </div>

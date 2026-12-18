@@ -236,14 +236,14 @@ export function TimelineControls({
 
 
 			{/* Center section - Timeline controls */}
-			<div className={`flex max-w-full items-center justify-center rounded-lg border border-white/20 bg-zinc-950/80 p-1 text-white shadow-lg backdrop-blur-xl [&_button]:text-white [&_button:hover]:bg-white/10 [&>button]:border-l [&>button]:border-white/10 [&>button]:rounded-none [&>button]:px-2.5 ${embedded ? "mt-1" : "mt-8"}`}>
+			<div className={`dark flex max-w-full items-center justify-center rounded-lg border border-white/15 bg-popover/90 p-1 text-foreground shadow-lg backdrop-blur-xl [&_button:hover]:bg-white/10 [&_button[aria-expanded=true]]:bg-white/10 [&>button]:border-l [&>button]:border-white/10 [&>button]:rounded-none [&>button]:px-2.5 ${embedded ? "mt-1" : "mt-8"}`}>
 				<div className="flex items-center h-8">
 					<Button
 						variant="ghost"
 						size="icon"
 						aria-label={ui("Previous day")}
 						onClick={() => jumpDay(-1)}
-						className="h-8 w-8 text-white rounded-md hover:bg-foreground/10 transition-colors duration-150"
+						className="h-8 w-8 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
 						disabled={isAtEarliestDate || isNavigating}
 					>
 						<ChevronLeft className="h-4 w-4" />
@@ -253,7 +253,7 @@ export function TimelineControls({
 						<PopoverTrigger asChild>
 							<button
 								type="button"
-								className="px-2 h-8 text-xs font-medium text-white text-center rounded-md hover:bg-foreground/10 transition-colors duration-150 flex items-center justify-center gap-2"
+								className="px-2 h-8 text-xs font-medium text-foreground text-center rounded-md hover:bg-foreground/10 transition-colors duration-150 flex items-center justify-center gap-2"
 							>
 								{isNavigating ? (
 									<Loader2 className="h-3 w-3 animate-spin" />
@@ -314,7 +314,7 @@ export function TimelineControls({
 						size="icon"
 						aria-label={ui("Next day")}
 						onClick={() => jumpDay(1)}
-						className="h-8 w-8 text-white rounded-md hover:bg-foreground/10 transition-colors duration-150"
+						className="h-8 w-8 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
 						disabled={isAtToday || isNavigating}
 					>
 						<ChevronRight className="h-4 w-4" />
@@ -345,7 +345,7 @@ export function TimelineControls({
             </button>
           </PopoverTrigger>
           <PopoverContent align="end" collisionPadding={10} onWheel={e => e.stopPropagation()}
-            className="dark [&:has(details[open])>button]:hidden [&:has(details[open])_details~*]:hidden z-[200] max-h-[var(--radix-popover-content-available-height)] w-[min(320px,calc(100vw-20px))] overflow-auto rounded-lg border-white/15 bg-[#151618]/95 p-2 text-sm text-white shadow-xl backdrop-blur-xl [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-2 [&>button]:rounded-md [&>button]:px-2 [&>button]:py-2 [&>button:hover]:bg-white/10">
+            className="[&:has(details[open])>button]:hidden [&:has(details[open])_details~*]:hidden z-[200] max-h-[var(--radix-popover-content-available-height)] w-[min(320px,calc(100vw-20px))] overflow-auto rounded-lg p-2 text-sm shadow-xl [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-2 [&>button]:rounded-md [&>button]:px-2 [&>button]:py-2 [&>button:hover]:bg-accent">
             <div className="flex items-center justify-between p-2 font-semibold">{ui("Timeline")}
               <button onClick={() => setToolsOpen(false)} aria-label={ui("Close timeline tools")}><X className="size-4"/></button>
             </div>
