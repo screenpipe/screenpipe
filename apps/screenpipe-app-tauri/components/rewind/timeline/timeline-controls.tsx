@@ -6,7 +6,7 @@
 
 import { commands } from "@/lib/utils/tauri";
 import { Button } from "@/components/ui/button";
-import { ChevronLeft, ChevronRight, Ellipsis, X, Minimize2, Settings, MessageCircle, RefreshCw, CalendarIcon, Search, Play, Pause, Loader2, Mic, Volume2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, ImageIcon, BookOpen, Captions, Keyboard, Ellipsis, X, Minimize2, Settings, MessageCircle, RefreshCw, CalendarIcon, Search, Play, Pause, Loader2, Mic, Volume2 } from "lucide-react";
 import {
 	format,
 	isAfter,
@@ -77,7 +77,10 @@ interface TimelineControlsProps {
 	currentTime?: Date | null;
 	onDateChange: (date: Date) => Promise<any>;
 	onJumpToday: () => void;
-	toolsRef?: (node: HTMLDivElement | null) => void;
+	captionsVisible?: boolean;
+  onToggleCaptions?: () => void;
+  onCopyFrame?: (image: boolean) => void;
+  toolsRef?: (node: HTMLDivElement | null) => void;
 	meetingPicker?: MeetingPickerProps;
 	onSearchClick?: () => void;
 	onChatClick?: () => void;
@@ -101,6 +104,7 @@ export function TimelineControls({
 	currentTime,
 	onDateChange,
 	onJumpToday,
+  captionsVisible, onToggleCaptions, onCopyFrame,
 	toolsRef,
 	meetingPicker,
 	onSearchClick,
@@ -121,7 +125,13 @@ export function TimelineControls({
   const ui = useGT();
 	const { isMac } = usePlatform();
 	const { settings } = useSettings();
-	const [toolsOpen, setToolsOpen] = useState(false);
+	const [summaryRequest, setSummaryRequest] = useState<number>();
+  const showSetting = (section: string) => {
+    setToolsOpen(false);
+    if (embedded) window.dispatchEvent(new CustomEvent("open-settings", { detail: { section } }));
+    else void commands.showWindow({ Home: { page: section } });
+  };
+  const [toolsOpen, setToolsOpen] = useState(false);
 	const [calendarOpen, setCalendarOpen] = useState(false);
 	const calendarBounds = useMemo(
 		() =>
@@ -307,6 +317,7 @@ export function TimelineControls({
 
 				{meetingPicker && <MeetingPicker {...meetingPicker} day={currentTime ?? currentDate} />}
 
+        <TimelineDailySummary currentDate={currentDate} embedded={embedded} hideTrigger openRequest={summaryRequest} />
         <Popover open={toolsOpen} onOpenChange={setToolsOpen}>
           <PopoverTrigger asChild>
             <button data-testid="timeline-tools" type="button" aria-label={ui("Timeline tools")} title={ui("Timeline tools")} className="grid h-8 place-items-center">
@@ -314,27 +325,17 @@ export function TimelineControls({
             </button>
           </PopoverTrigger>
           <PopoverContent align="end" collisionPadding={10} onWheel={e => e.stopPropagation()}
-            className="z-[200] max-h-[var(--radix-popover-content-available-height)] w-[min(336px,calc(100vw-20px))] space-y-3 overflow-auto rounded-lg">
-            <div className="flex flex-wrap items-center gap-1">
-					<Button
-						variant="ghost"
-						size="icon"
-						onClick={onJumpToday}
-						className="h-8 w-8 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
-						title={ui("Jump to now")}
-					>
-						<RefreshCw className="h-4 w-4" />
-					</Button>
-
-				<TimelineDailySummary currentDate={currentDate} embedded={embedded} />
-
-				{hasAudioNearby && onTogglePlayPause && (
-					<div className="flex items-center h-8 gap-0.5">
+            className="dark z-[200] max-h-[var(--radix-popover-content-available-height)] w-[min(320px,calc(100vw-20px))] overflow-auto rounded-lg border-white/15 bg-[#151618]/95 p-2 text-sm text-white shadow-xl backdrop-blur-xl [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-2 [&>button]:rounded-md [&>button]:px-2 [&>button]:py-2 [&>button:hover]:bg-white/10">
+            <div className="flex items-center justify-between p-2 font-semibold">{ui("Timeline")}
+              <button onClick={() => setToolsOpen(false)} aria-label={ui("Close timeline tools")}><X className="size-4"/></button>
+            </div>
+            {hasAudioNearby && onTogglePlayPause && (
+					<div className="flex w-full items-center gap-1">
 						<Button
 							variant="ghost"
-							size="icon"
-							onClick={onTogglePlayPause}
-							className="h-8 w-8 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
+							size="sm"
+							onClick={() => { onTogglePlayPause(); setToolsOpen(false); }}
+							className="h-8 flex-1 justify-start gap-2 px-2 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
 							title={isPlaying ? ui("Pause (Space)") : ui("Play (Space)")}
 						>
 							{isPlaying ? (
@@ -342,7 +343,8 @@ export function TimelineControls({
 							) : (
 								<Play className="h-4 w-4" />
 							)}
-						</Button>
+						  {isPlaying ? ui("Pause") : ui("Play")}<kbd className="ml-auto text-xs text-muted-foreground">Space</kbd>
+              </Button>
 						{onCycleSpeed && (
 							<button
 								type="button"
@@ -391,20 +393,24 @@ export function TimelineControls({
 					</div>
 				)}
 
-            </div>
+
             <div ref={toolsRef} />
-            <div className="flex justify-between gap-2 text-sm">
-              {embedded && <button data-testid="timeline-navigation" onClick={() => {
+            <button onClick={() => { onJumpToday(); setToolsOpen(false); }}><RefreshCw className="size-4"/>{ui("Jump to now")}</button>
+            {onToggleCaptions && <button onClick={() => { onToggleCaptions(); setToolsOpen(false); }}>
+              <Captions className="size-4"/>{captionsVisible ? ui("Hide captions") : ui("Show captions")}
+            </button>}
+            {onCopyFrame && <>
+              <button onClick={() => { onCopyFrame(false); setToolsOpen(false); }}><Copy className="size-4"/>{ui("Copy frame text")}</button>
+              <button onClick={() => { onCopyFrame(true); setToolsOpen(false); }}><ImageIcon className="size-4"/>{ui("Copy frame image")}</button>
+            </>}
+            <button onClick={() => { setToolsOpen(false); setSummaryRequest(Date.now()); }}><BookOpen className="size-4"/>{ui("Daily summary")}</button>
+            <button onClick={() => showSetting("shortcuts")}><Keyboard className="size-4"/>{ui("Keyboard shortcuts")}</button>
+            {embedded && <button data-testid="timeline-navigation" onClick={() => {
                 setToolsOpen(false);
                 requestAnimationFrame(() => window.dispatchEvent(new Event("desktop-menu")));
-              }}>{ui("Navigation")}</button>}
+              }}><Ellipsis className="size-4"/>{ui("Navigation")}</button>}
               {onChatClick && <button className="flex items-center gap-2" onClick={onChatClick}><MessageCircle className="size-4"/>{ui("Chat")}</button>}
-              <button data-testid="timeline-settings" className="flex items-center gap-2" onClick={() => {
-                setToolsOpen(false);
-                if (embedded) window.dispatchEvent(new CustomEvent("open-settings"));
-                else void commands.showWindow({ Home: { page: "general" } });
-              }}><Settings className="size-4"/>{ui("Settings")}</button>
-            </div>
+            <button data-testid="timeline-settings" onClick={() => showSetting("general")}><Settings className="size-4"/>{ui("Settings")}</button>
           </PopoverContent>
         </Popover>
         {!embedded && <>

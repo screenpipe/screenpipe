@@ -73,6 +73,7 @@ const RECENT_DELETE_OPTIONS = [
 ];
 
 interface RetentionSettingsProps {
+  policyOnly?: boolean;
   onStorageChanged?: () => void;
 }
 
@@ -86,6 +87,7 @@ function formatBytes(bytes: number): string {
 }
 
 export function RetentionSettings({
+  policyOnly = false,
   onStorageChanged,
 }: RetentionSettingsProps) {
   const uiLocale = useUiLocale();
@@ -329,6 +331,7 @@ export function RetentionSettings({
   return (
     <>
       <div className="space-y-4 pt-4 border-t border-border">
+        {!policyOnly && <>
         {/* Card 1 — one-time manual purge of just-captured activity */}
         <div className="space-y-2 rounded border border-border p-3">
           <div className="flex items-center gap-2">
@@ -388,6 +391,7 @@ export function RetentionSettings({
           </div>
         </div>
 
+        </>}
         {/* Card 3 — ongoing retention policy (distinct from the manual purge above) */}
         <div className="space-y-3 rounded border border-border p-3">
           <div className="flex items-center gap-2">

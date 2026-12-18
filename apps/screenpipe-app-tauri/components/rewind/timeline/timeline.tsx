@@ -6,7 +6,7 @@ import { useTimelineSelection } from "@/lib/hooks/use-timeline-selection";
 import { getStore, type ChatConversation } from "@/lib/hooks/use-settings";
 import { isAfter, subDays, addDays, startOfDay, format, formatDistanceToNow } from "date-fns";
 import { motion } from "framer-motion";
-import { ZoomIn, ZoomOut, Mic, Monitor, AppWindow, Globe, Hash, RotateCcw, Phone, PanelBottomClose, PanelBottomOpen, Clock } from "lucide-react";
+import { SlidersHorizontal, Tag, ZoomIn, ZoomOut, Mic, Monitor, AppWindow, Globe, Hash, RotateCcw, Phone, PanelBottomClose, PanelBottomOpen, Clock } from "lucide-react";
 import type { Meeting } from "@/lib/hooks/use-meetings";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -1053,8 +1053,13 @@ export const TimelineSlider = ({
 				return; // No movement yet, don't create selection
 			}
 
-			const start = Math.min(dragStartIndex, index);
-			const end = Math.max(dragStartIndex, index);
+      selectFrames(dragStartIndex, index);
+    }
+  };
+
+  const selectFrames = (anchor: number, index: number) => {
+			const start = Math.min(anchor, index);
+			const end = Math.max(anchor, index);
 			const newSelection = new Set<number>();
 
 			for (let i = start; i <= end; i++) {
@@ -1079,7 +1084,6 @@ export const TimelineSlider = ({
 				const selectedFrames = Array.from(newSelection).map((i) => frames[i]).filter(Boolean);
 				onSelectionChange(selectedFrames);
 			}
-		}
 	};
 
 	const handleDragEnd = () => {
@@ -1190,18 +1194,11 @@ export const TimelineSlider = ({
 	return (
 		<div className="relative w-full" dir="rtl">
       {toolsHost && createPortal(
-        <div ref={filtersRef} dir="ltr" className="space-y-4">
-          <div className="flex items-center justify-between border-y py-2 text-sm">
-            {onRefresh && <button className="flex items-center gap-2 rounded p-1 hover:bg-muted" onClick={onRefresh}>
-              <RotateCcw className="size-4"/>{ui("Refresh timeline")}
-            </button>}
-            <button aria-label={ui("Zoom out")} onClick={() => setTargetZoom(z => Math.max(MIN_ZOOM, z / 1.5))}><ZoomOut className="size-4"/></button>
-            <span className="text-xs tabular-nums">{Math.round(targetZoom * 100)}%</span>
-            <button aria-label={ui("Zoom in")} onClick={() => setTargetZoom(z => Math.min(MAX_ZOOM, z * 1.5))}><ZoomIn className="size-4"/></button>
-          </div>
-          {onClearFilters && <>
-          <div className="mb-4 flex items-center justify-between">
-								<h2 className="text-sm font-semibold">{ui("Filters")}</h2>
+        <div ref={filtersRef} dir="ltr" className="space-y-1">
+          {onClearFilters && <details className="px-2">
+            <summary className="flex cursor-pointer list-none items-center gap-2 py-2 hover:text-zinc-300"><SlidersHorizontal className="size-4"/>{ui("Filters")}</summary>
+          <div className="mb-2 flex justify-end">
+
 								<button type="button" className="text-xs underline underline-offset-4" onClick={onClearFilters}>
 									{ui("Clear filters")}
 								</button>
@@ -1229,7 +1226,19 @@ export const TimelineSlider = ({
 									</label>
 								))}
 							</div>
-						</>}
+						</details>}
+          <div className="flex items-center justify-between border-y py-2 text-sm">
+            {onRefresh && <button className="flex items-center gap-2 rounded p-1 hover:bg-muted" onClick={onRefresh}>
+              <RotateCcw className="size-4"/>{ui("Refresh timeline")}
+            </button>}
+            <button aria-label={ui("Zoom out")} onClick={() => setTargetZoom(z => Math.max(MIN_ZOOM, z / 1.5))}><ZoomOut className="size-4"/></button>
+            <span className="text-xs tabular-nums">{Math.round(targetZoom * 100)}%</span>
+            <button aria-label={ui("Zoom in")} onClick={() => setTargetZoom(z => Math.min(MAX_ZOOM, z * 1.5))}><ZoomIn className="size-4"/></button>
+          </div>
+          {frames.length > 1 && <button className="flex w-full items-center gap-2 rounded-md p-2 text-sm hover:bg-white/10" onClick={() => {
+            const anchor = Math.min(Math.max(0, currentIndex), frames.length - 1);
+            selectFrames(anchor, anchor > 0 ? Math.max(0, anchor - 5) : Math.min(5, frames.length - 1));
+          }}><Tag className="size-4"/>{ui("Select range")}</button>}
         </div>, toolsHost)}
 
 			<div
