@@ -1231,6 +1231,17 @@ private func testScrubberLayoutMatchesHitTest() {
     model.containerWidth = 1200
     let layout = ScrubberLayout(geometry: model.geometry, viewport: model.viewport)
 
+    let horizontal: NSCursor
+    if #available(macOS 15, *) { horizontal = .columnResize } else { horizontal = .resizeLeftRight }
+    expect(ScrubberCursor.resolve(frame: 0, overBadge: false, dragging: false) === horizontal,
+           "the scrubber advertises horizontal movement")
+    expect(ScrubberCursor.resolve(frame: 0, overBadge: true, dragging: false) === NSCursor.pointingHand,
+           "app badges remain clickable")
+    expect(ScrubberCursor.resolve(frame: 0, overBadge: true, dragging: true) === horizontal,
+           "dragging across a badge keeps the horizontal cursor")
+    expect(ScrubberCursor.resolve(frame: nil, overBadge: false, dragging: false) === NSCursor.arrow,
+           "blank space uses the default cursor")
+
     // Every drawn slot must hit-test back to the frame that drew it, or clicks
     // land on a neighbour.
     for index in stride(from: model.viewport.start, to: model.viewport.end, by: 7) {
