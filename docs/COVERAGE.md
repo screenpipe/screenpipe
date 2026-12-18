@@ -38,15 +38,15 @@ results and `cargo llvm-cov` data on top when judging release confidence.
 
 - Mapped suites: 37
 - Mapped Rust files: 421
-- Active test blocks: 4129
+- Active test blocks: 4130
 - Ignored/manual test blocks: 206
-- Weighted coverage points: 3399.6
+- Weighted coverage points: 3400.6
 
 | Platform | Suites | Active tests | Ignored tests | Weighted points | Layers | Flows | Critical score |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| windows | 33 | 3961 | 183 | 3324.5 | 21 | 11 | 100% |
-| macos | 32 | 4003 | 167 | 3317.9 | 22 | 11 | 100% |
-| linux | 29 | 3532 | 158 | 2936.9 | 20 | 11 | 100% |
+| windows | 33 | 3962 | 183 | 3325.5 | 21 | 11 | 100% |
+| macos | 32 | 4004 | 167 | 3318.9 | 22 | 11 | 100% |
+| linux | 29 | 3533 | 158 | 2937.9 | 20 | 11 | 100% |
 
 ## Refresh
 
