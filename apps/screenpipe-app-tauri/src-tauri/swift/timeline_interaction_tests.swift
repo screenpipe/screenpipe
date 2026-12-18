@@ -683,6 +683,51 @@ private func testScrubberIsReachable(window: NSWindow, model: TimelineViewModel)
     }
 }
 
+@MainActor
+private func testTranscriptScroll(window: NSWindow, model: TimelineViewModel) {
+    resetModel(model)
+    model.showAudioTranscript = true
+    defer { model.showAudioTranscript = false }
+    pump(0.5)
+    func transcriptScroll(_ view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, scroll.bounds.height > 100 { return scroll }
+        for child in view.subviews {
+            if let scroll = transcriptScroll(child) { return scroll }
+        }
+        return nil
+    }
+    guard let root = window.contentView, let scroll = transcriptScroll(root),
+          let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                           wheelCount: 1, wheel1: -80, wheel2: 0, wheel3: 0),
+          let wheel = NSEvent(cgEvent: cg) else {
+        failures.append("missing transcript scroll view or wheel event")
+        return
+    }
+    let inside = scroll.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY), to: nil)
+    let outside = NSPoint(x: 40, y: 120)
+    let handler = TimelineScrollHandler(model: model)
+    let index = model.currentIndex
+    let offset = scroll.contentView.bounds.minY
+    handler.route(TimelineScrollEvent(wheel), at: inside, phase: .began)
+    let hit = root.hitTest(root.superview?.convert(inside, from: nil) ?? inside)
+    expect(hit === scroll || hit?.isDescendant(of: scroll) == true, "transcript receives the hit")
+    // Synthetic CGEvents lack a window. Apply the delta to the real clip view
+    // directly to check that scrolling its contents cannot move the playhead.
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: offset - wheel.scrollingDeltaY))
+    scroll.reflectScrolledClipView(scroll.contentView)
+    pump(0.25)
+    expect(scroll.contentView.bounds.minY != offset, "transcript content can scroll")
+    expectEqual(model.currentIndex, index, "reading must not scrub the timeline")
+    handler.route(TimelineScrollEvent(deltaY: -80), at: outside, phase: .ended)
+    handler.route(TimelineScrollEvent(deltaY: -80), at: outside, momentum: .began)
+    expectEqual(model.currentIndex, index, "momentum belongs to the transcript")
+    handler.route(TimelineScrollEvent(deltaY: 100), at: outside, phase: .began)
+    expect(model.currentIndex != index, "a new gesture outside still scrubs")
+    let target = model.zoom.target
+    handler.route(TimelineScrollEvent(deltaY: -60, command: true), at: inside)
+    expectEqual(model.zoom.target, target, "modifier scroll inside must not zoom the timeline")
+}
+
 /// Scroll and pinch arrive through an `NSEvent` monitor now, so the mapping
 /// from a real event to the handler's value type has to be right.
 @MainActor
@@ -1436,6 +1481,7 @@ private func runTests() {
             if NSApp.isActive || CommandLine.arguments.contains("--record-meeting") { testMeetingTranscript(window: window, model: model, shots: shots) }
         }),
         ("scrubber is reachable", { testScrubberIsReachable(window: window, model: model) }),
+        ("transcript scroll isolation", { testTranscriptScroll(window: window, model: model) }),
         ("scroll and magnify mapping", { testScrollAndMagnifyMapping(model: model) }),
         ("scroll event decoding", { testScrollEventDecoding(window: window) }),
         ("keyboard through window",

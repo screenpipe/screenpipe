@@ -156,6 +156,22 @@ struct TimelineHoverPreview: View {
 
 // MARK: - Audio transcript
 
+/// Track the actual panel bounds, including drag offsets and window resizing.
+/// This background must never intercept clicks or scrolling meant for SwiftUI.
+private struct TranscriptRegion: NSViewRepresentable {
+    let model: TimelineViewModel
+
+    final class Marker: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> Marker { Marker() }
+
+    func updateNSView(_ view: Marker, context: Context) {
+        model.transcriptRegion = view
+    }
+}
+
 /// Speech near the playhead, or the whole call when the playhead is inside one.
 struct TimelineTranscriptPanel: View {
     @ObservedObject private var uiLocalization = UILocalization.shared
@@ -178,6 +194,7 @@ struct TimelineTranscriptPanel: View {
         // it; SwiftUI text is inert until asked, so ask.
         .textSelection(.enabled)
         .timelinePanelSurface()
+        .background(TranscriptRegion(model: model))
         .offset(x: origin.width, y: origin.height)
         .gesture(
             DragGesture()
