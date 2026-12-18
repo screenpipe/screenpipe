@@ -2193,10 +2193,7 @@ Rules:
             platform: "unknown".to_string(),
             disabled_shortcuts: vec![],
             user: User::default(),
-            #[cfg(target_os = "windows")]
-            show_screenpipe_shortcut: "Alt+S".to_string(),
-            #[cfg(not(target_os = "windows"))]
-            show_screenpipe_shortcut: "Super+Ctrl+S".to_string(),
+            show_screenpipe_shortcut: crate::shortcuts::DEFAULT_OPEN_SHORTCUT.to_string(),
             #[cfg(target_os = "windows")]
             start_recording_shortcut: "Alt+Shift+U".to_string(),
             #[cfg(not(target_os = "windows"))]
@@ -2280,6 +2277,22 @@ impl SettingsStore {
                 obj.remove("enableUiEvents");
             } else if let Some(v) = obj.remove("enableUiEvents") {
                 obj.insert("enableAccessibility".to_string(), v);
+            }
+
+            #[cfg(target_os = "macos")]
+            if !obj.contains_key("openScreenpipeShortcutMigrated") {
+                use crate::shortcuts::{parse_shortcut, DEFAULT_OPEN_SHORTCUT};
+                let old = parse_shortcut("Control+Super+S").ok();
+                let new = parse_shortcut(DEFAULT_OPEN_SHORTCUT).ok();
+                let current = obj.get("showScreenpipeShortcut").and_then(Value::as_str);
+                let taken = obj.iter().any(|(key, value)| {
+                    key != "showScreenpipeShortcut" && key.ends_with("Shortcut")
+                        && value.as_str().and_then(|v| parse_shortcut(v).ok()) == new
+                });
+                if !taken && current.and_then(|v| parse_shortcut(v).ok()) == old {
+                    obj.insert("showScreenpipeShortcut".into(), Value::from(DEFAULT_OPEN_SHORTCUT));
+                }
+                obj.insert("openScreenpipeShortcutMigrated".into(), Value::Bool(true));
             }
 
             // Temporary one-time migration: disable restart notifications for all
@@ -5575,6 +5588,28 @@ mod tests {
     }
 
     // ---- Existing tests ----
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_screenpipe_shortcut_migrates_once_without_stealing_custom_bindings() {
+        for old in ["Super+Ctrl+S", "Control+Super+S"] {
+            let mut settings = SettingsStore::sanitize_legacy_fields(json!({
+                "showScreenpipeShortcut": old,
+                "disabledShortcuts": ["showScreenpipeShortcut"],
+            }));
+            assert_eq!(settings["showScreenpipeShortcut"], "Super+Shift+S");
+            assert_eq!(settings["disabledShortcuts"], json!(["showScreenpipeShortcut"]));
+            settings["showScreenpipeShortcut"] = json!(old);
+            assert_eq!(SettingsStore::sanitize_legacy_fields(settings)["showScreenpipeShortcut"], old);
+        }
+        for settings in [
+            json!({"showScreenpipeShortcut": "Super+Alt+G"}),
+            json!({"showScreenpipeShortcut": "Control+Super+S", "searchShortcut": "Shift+Cmd+S"}),
+        ] {
+            let migrated = SettingsStore::sanitize_legacy_fields(settings.clone());
+            assert_eq!(migrated["showScreenpipeShortcut"], settings["showScreenpipeShortcut"]);
+        }
+    }
 
     #[test]
     fn test_sanitize_legacy_fields_does_not_panic() {
