@@ -243,6 +243,7 @@ final class TimelineViewModel: ObservableObject {
     @Published var filters = TimelineFilters()
     @Published var navigationSections: [String] = []
     @Published var filterRequest = 0
+    @Published var navigationRequest = 0
     @Published var selection: TimelineSelection?
     /// True while `POST /data/delete-range` is in flight for the selection.
     @Published private(set) var isDeletingSelection = false
@@ -1167,6 +1168,16 @@ final class TimelineViewModel: ObservableObject {
         // pending request; moving further backward stays guarded to avoid a
         // queue of overlapping historical requests.
         changeDate(to: target, supersedePendingNavigation: delta > 0)
+    }
+
+    func selectDefaultRange() {
+        let anchor = currentIndex
+        extendSelection(anchor: anchor, to: anchor > 0 ? max(0, anchor - 5) : min(5, frames.count - 1))
+    }
+
+    func openDailySummary() {
+        let date = currentTimestamp ?? currentDate
+        emitAction("open_daily_summary:\(TimelineDateNavigation.dayKey(date))")
     }
 
     func jumpToNow() {

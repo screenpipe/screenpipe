@@ -4,6 +4,7 @@
 
 "use client";
 
+import { activateTimelineTool, toolShortcut } from "./tool-shortcuts";
 import { commands } from "@/lib/utils/tauri";
 import { Button } from "@/components/ui/button";
 import { ChevronLeft, ChevronRight, Copy, ImageIcon, BookOpen, Captions, Keyboard, Ellipsis, X, Minimize2, Settings, MessageCircle, Clock, CalendarIcon, Search, Play, Pause, Loader2, Mic, Volume2 } from "lucide-react";
@@ -348,23 +349,27 @@ export function TimelineControls({
               <Ellipsis className="size-4"/>
             </button>
           </PopoverTrigger>
-          <PopoverContent align="end" collisionPadding={10} onWheel={e => e.stopPropagation()}
+          <PopoverContent align="end" collisionPadding={10}
+            onKeyDownCapture={e => {
+              activateTimelineTool(e.currentTarget, e.nativeEvent, isMac);
+              if (e.nativeEvent.cancelBubble) e.stopPropagation();
+            }} onWheel={e => e.stopPropagation()}
             className="z-[200] flex max-h-[var(--radix-popover-content-available-height)] w-[min(312px,calc(100vw-20px))] flex-col gap-1 overflow-auto rounded-lg p-2.5 text-[13px] shadow-xl [&:has(details[open])>:not([data-filter-host])]:hidden [&>button]:flex [&>button]:h-8 [&>button]:items-center [&>button]:gap-2.5 [&>button]:rounded-md [&>button]:px-2 [&>button:hover]:bg-accent [&_button[title]]:grid [&_button[title]]:size-8 [&_button[title]]:place-items-center [&_button[title]]:rounded-md [&_button[title]:enabled:hover]:bg-foreground/10">
             <div className="flex items-center gap-0.5">
               <strong className="mr-auto px-2 text-sm font-semibold">{ui("Timeline")}</strong>
-              <button title={ui("Keyboard shortcuts")} aria-label={ui("Keyboard shortcuts")} onClick={() => showSetting("shortcuts")}><Keyboard className="size-4"/></button>
-              <button data-testid="timeline-settings" title={ui("Settings")} aria-label={ui("Settings")} onClick={() => showSetting("general")}><Settings className="size-4"/></button>
-              <button title={ui("Close timeline tools")} aria-label={ui("Close timeline tools")} onClick={() => setToolsOpen(false)}><X className="size-4"/></button>
+              <button {...toolShortcut(ui("Keyboard shortcuts"), "Mod+/", isMac)} aria-label={ui("Keyboard shortcuts")} onClick={() => showSetting("shortcuts")}><Keyboard className="size-4"/></button>
+              <button data-testid="timeline-settings" {...toolShortcut(ui("Settings"), "Mod+,", isMac)} aria-label={ui("Settings")} onClick={() => showSetting("general")}><Settings className="size-4"/></button>
+              <button title={ui("Close timeline tools") + " (Esc)"} aria-label={ui("Close timeline tools")} onClick={() => setToolsOpen(false)}><X className="size-4"/></button>
             </div>
             <div className="flex items-center gap-0.5 rounded-lg bg-foreground/5 p-1">
               {hasAudioNearby && onTogglePlayPause && <>
-                <button onClick={onTogglePlayPause} aria-label={isPlaying ? ui("Pause") : ui("Play")} title={isPlaying ? ui("Pause (Space)") : ui("Play (Space)")}>
+                <button onClick={onTogglePlayPause} aria-label={isPlaying ? ui("Pause") : ui("Play")} {...toolShortcut(isPlaying ? ui("Pause") : ui("Play"), "Space")}>
                   {isPlaying ? <Pause className="size-3.5 fill-current"/> : <Play className="size-3.5 fill-current"/>}
                 </button>
-                {onCycleSpeed && <button title={ui("Playback speed")} aria-label={ui("Playback speed")} onClick={onCycleSpeed} className="text-xs tabular-nums">{playbackSpeed ?? 1}x</button>}
+                {onCycleSpeed && <button {...toolShortcut(ui("Playback speed"), "S", isMac)} aria-label={ui("Playback speed")} onClick={onCycleSpeed} className="text-xs tabular-nums">{playbackSpeed ?? 1}x</button>}
               </>}
-              <button className="ml-auto first:ml-0" title={ui("Jump to now")} aria-label={ui("Jump to now")} onClick={() => { onJumpToday(); setToolsOpen(false); }}><Clock className="size-4"/></button>
-              {onToggleCaptions && <button title={captionsVisible ? ui("Hide captions") : ui("Show captions")} aria-label={captionsVisible ? ui("Hide captions") : ui("Show captions")} aria-pressed={captionsVisible} className="aria-pressed:bg-foreground/10" onClick={onToggleCaptions}><Captions className="size-4"/></button>}
+              <button className="ml-auto first:ml-0" {...toolShortcut(ui("Jump to now"), "N", isMac)} aria-label={ui("Jump to now")} onClick={() => { onJumpToday(); setToolsOpen(false); }}><Clock className="size-4"/></button>
+              {onToggleCaptions && <button {...toolShortcut(captionsVisible ? ui("Hide captions") : ui("Show captions"), "C")} aria-label={captionsVisible ? ui("Hide captions") : ui("Show captions")} aria-pressed={captionsVisible} className="aria-pressed:bg-foreground/10" onClick={onToggleCaptions}><Captions className="size-4"/></button>}
               <div ref={zoomRef} className="ml-auto w-[124px] min-w-0 border-l pl-1.5 empty:hidden"/>
             </div>
 						{/* Device mute dots — shown during playback when 2+ devices */}
@@ -405,13 +410,13 @@ export function TimelineControls({
             <div className="flex items-center gap-1 border-b pb-1.5">
               <span className="mr-auto px-2 text-muted-foreground">{ui("Frame")}</span>
               {onCopyFrame && <>
-                <button title={ui("Copy frame text")} aria-label={ui("Copy frame text")} onClick={() => { onCopyFrame(false); setToolsOpen(false); }}><Copy className="size-4"/></button>
-                <button title={ui("Copy frame image")} aria-label={ui("Copy frame image")} onClick={() => { onCopyFrame(true); setToolsOpen(false); }}><ImageIcon className="size-4"/></button>
+                <button {...toolShortcut(ui("Copy frame text"), "Mod+C", isMac)} aria-label={ui("Copy frame text")} onClick={() => { onCopyFrame(false); setToolsOpen(false); }}><Copy className="size-4"/></button>
+                <button {...toolShortcut(ui("Copy frame image"), "Mod+Shift+C", isMac)} aria-label={ui("Copy frame image")} onClick={() => { onCopyFrame(true); setToolsOpen(false); }}><ImageIcon className="size-4"/></button>
               </>}
               <div ref={frameRef} className="contents"/>
             </div>
             <div data-filter-host="" ref={toolsRef} />
-            <button onClick={() => { setToolsOpen(false); setSummaryRequest(Date.now()); }}><BookOpen className="size-4"/>{ui("Daily summary")}</button>
+            <button data-tool-key="D" onClick={() => { setToolsOpen(false); setSummaryRequest(Date.now()); }}><BookOpen className="size-4"/>{ui("Daily summary")}<kbd aria-hidden className="ml-auto text-xs text-muted-foreground">D</kbd></button>
             {embedded && <button data-testid="timeline-navigation" onClick={() => {
                 setToolsOpen(false);
                 requestAnimationFrame(() => window.dispatchEvent(new Event("desktop-menu")));

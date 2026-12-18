@@ -391,6 +391,25 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
                  "Copy frame text", "Copy frame image", "Select range"] {
         expect(buttons.contains { $0.label == name }, "missing accessible timeline action: " + name)
     }
+    let helpSelector = NSSelectorFromString("accessibilityHelp")
+    for (name, hint) in [("Settings", "⌘,"), ("Copy frame image", "⇧⌘C"), ("Zoom in", "="),
+                         ("Zoom out", "-"), ("Jump to now", "N"), ("Select range", "R")] {
+        let button = buttons.first { $0.label == name }?.element
+        let help = button?.responds(to: helpSelector) == true
+            ? button?.perform(helpSelector)?.takeUnretainedValue() as? String : nil
+        expect(help?.contains("(\(hint))") == true, "missing shortcut hint for " + name)
+    }
+    let originalCaptions = model.showSubtitles
+    if let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                  windowNumber: panel.windowNumber, context: nil, characters: "c",
+                                  charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8) {
+        expect(panel.performKeyEquivalent(with: key), "the popover accepts C while open")
+        pump(0.1)
+        expect(model.showSubtitles != originalCaptions, "the popover shortcut toggles captions")
+        model.showSubtitles = originalCaptions
+        pump(0.1)
+        buttons = findButtons(in: panel)
+    }
     expect(panel.frame.height < 330, "the compact timeline menu must fit without scrolling")
     if let dailySummary = buttons.first(where: { $0.label == "daily summary" }) {
         _ = TimelineActionBridge.shared.drainEmitted()
