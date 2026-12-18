@@ -31,6 +31,7 @@ import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { ManagedSwitch } from "@/components/enterprise-locked-setting";
 import { commands } from "@/lib/utils/tauri";
 import { useToast } from "@/components/ui/use-toast";
+import { ConnectionsSection } from "@/components/settings/connections-section";
 import { DiskUsageSection } from "@/components/settings/disk-usage-section";
 import { Switch } from "@/components/ui/switch";
 import { useQueryState } from "nuqs";
@@ -160,7 +161,7 @@ function SettingsContent() {
   // `ai-settings` shares the legacy `ai` policy key so existing managed
   // deployments that hide AI continue to hide both destinations.
   const isSettingsSectionHidden = useCallback(
-    (sectionId: SettingsSection) => {
+    (sectionId: SettingsSection | "connections") => {
       if (sectionId === "permissions" && !showPermissions) return true;
       // Account is the entry point for authentication even on managed devices.
       if (sectionId === "account") return false;
@@ -174,10 +175,10 @@ function SettingsContent() {
     [isSectionHidden, showPermissions],
   );
 
-  type Page = SettingsSection | "overview" | "advanced";
+  type Page = SettingsSection | "connections" | "overview" | "advanced";
   const [section, setSection] = useQueryState<Page>("section", {
     defaultValue: "overview",
-    parse: value => value === "advanced" || ALL_SETTINGS_SECTIONS.includes(value as SettingsSection)
+    parse: value => value === "connections" || value === "advanced" || ALL_SETTINGS_SECTIONS.includes(value as SettingsSection)
       ? value as Page : "overview",
     serialize: value => value,
   });
@@ -194,12 +195,6 @@ function SettingsContent() {
     setReturnPage(advanced ? "advanced" : "overview");
     setSection(id);
   }
-
-  // Connections moved to the main sidebar — redirect any old deep-link to home.
-  useEffect(() => {
-    const raw = new URLSearchParams(window.location.search).get("section");
-    if (raw === "connections") router.replace("/?section=connections");
-  }, [router]);
 
   useEffect(() => {
     if (!isPlatformLoading && hidden) setSection("overview");
@@ -262,7 +257,7 @@ function SettingsContent() {
     privacy: settings.apiAuth === false ? gt("Off") : gt("On"),
     storage: settings.localRetentionEnabled ? gt("{days} days", { days: settings.localRetentionDays ?? 14 }) : gt("Auto-delete off"),
   };
-  const currentLabel = allItems.find((s) => s.id === section)?.label ?? gt("Settings");
+  const currentLabel = section === "connections" ? gt("Connections") : allItems.find((s) => s.id === section)?.label ?? gt("Settings");
 
   // Search state. Overlay pattern (Claude-style): full nav stays rendered;
   // results float in a popover under the input. activeIndex tracks the
@@ -301,7 +296,7 @@ function SettingsContent() {
     if (section === "general") {
       posthog.capture("settings_general_opened");
     }
-    if (!root && !advanced) rememberSettingsSection(section);
+    if (!root && !advanced && section !== "connections") rememberSettingsSection(section);
   }, [section]);
 
   // Reset highlight to top whenever the query changes.
@@ -374,6 +369,7 @@ function SettingsContent() {
 
   const renderSection = () => {
     switch (section) {
+      case "connections":   return <ConnectionsSection hideTitle />;
       case "general":       return <GeneralSettings />;
       case "display":       return <DisplaySection />;
       case "ai":            return <AIPresets />;
@@ -470,10 +466,6 @@ function SettingsContent() {
             await commands.resetMainWindow();
           }
         })} />)}
-    {!isSectionHidden("connections") && <>
-      {heading(gt("Connections"))}
-      {row(Plug, gt("AI assistants"), gt("Connect"), () => router.push("/home?section=connections"), null, "settings-assistants-link")}
-    </>}
     {(!isSettingsSectionHidden("recording") || !isSettingsSectionHidden("storage") || !isSettingsSectionHidden("privacy")) && heading(gt("Capture & privacy"))}
     {!isSettingsSectionHidden("recording") && <>
       {row(Monitor, gt("Screen recording"), settings.disableVision ? gt("Off") : settings.disableScreenshots ? gt("Text only") : settings.useAllMonitors ? gt("All displays") : settings.monitorIds?.includes("default") ? gt("Main display") : gt("Selected displays"),
@@ -491,6 +483,7 @@ function SettingsContent() {
     }, null, "settings-nav-privacy")}
     {!isSettingsSectionHidden("storage") && row(HardDrive, gt("Storage & retention"), preferenceValues.storage, () => setDetail("retention"), null, "settings-nav-storage")}
     <div className="mt-3">
+      {!isSettingsSectionHidden("connections") && row(Plug, gt("Connections"), undefined, () => visit("connections"), null, "settings-nav-connections")}
       {row(SlidersHorizontal, gt("Advanced"), undefined, () => visit("advanced"), null, "settings-advanced")}
       {row(User, gt("Account"), undefined, () => visit("account"), null, "settings-nav-account")}
     </div>

@@ -622,17 +622,8 @@ struct TimelineControlBar: View {
                     .buttonStyle(.plain).accessibilityLabel(uiText("Close timeline tools"))
             }.padding(8)
             Divider()
-            ForEach(model.navigationSections, id: \.self) { id in
-                switch id {
-                case "home": tool(uiText("Chat"), "bubble.left") { route("open_section:home") }
-                case "meetings": tool(uiText("Meetings"), "person.2") { route("open_section:meetings") }
-                case "activity": tool(uiText("Activity"), "list.bullet") { route("open_section:activity") }
-                case "pipes": tool(uiText("Automations"), "timer") { route("open_section:pipes") }
-                case "connections": tool(uiText("Connections"), "link") { route("open_section:connections") }
-                case "starred": tool(uiText("Starred moments"), "star") { route("open_section:starred") }
-                case "commands": tool(uiText("All commands"), "command") { route("open_section:commands") }
-                default: EmptyView()
-                }
+            if model.navigationSections.contains("starred") {
+                tool(uiText("Starred moments"), "star") { route("open_section:starred") }
             }
             tool(uiText("Settings"), "gearshape") { route("open_settings") }
         }

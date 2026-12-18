@@ -29,7 +29,10 @@ if (recording) {
       await button.scrollIntoView({ block: "nearest" });
       await button.click();
     };
-    await click("nav-settings");
+    // Native timeline Settings dispatches this event outside the WebView.
+    await browser.execute(() => {
+      window.dispatchEvent(new CustomEvent("open-settings", { detail: { section: "general" } }));
+    });
     const platform = await $('[data-testid="settings-platform-link"]');
     await platform.waitForExist({ timeout: t(15_000) });
     await platform.scrollIntoView({ block: "nearest" });
@@ -42,7 +45,7 @@ if (recording) {
     expect(await platform.getAttribute("aria-label")).toBe(label);
     expect(await platform.getAttribute("role")).toBe("switch");
     const panel = await $('[data-testid="settings-panel"]');
-    expect((await panel.$$("h3")).length).toBe(3);
+    expect((await panel.$$("h3")).length).toBe(2);
     expect((await panel.$$("[data-preference-row]")).length).toBe(12);
     expect(await $('[data-testid="settings-nav-general"]').isExisting()).toBe(false);
     expect(await $('[data-testid="nav-timeline"]').isExisting()).toBe(false);
@@ -60,7 +63,8 @@ if (recording) {
     await capture(1750);
     await click("settings-back");
     await capture(1600);
-    await click("settings-assistants-link");
+    await click("settings-nav-connections");
+    await panel.$("h2=Connections").waitForDisplayed();
     await capture(1800);
     const filter = await $("button=Connected only");
     await filter.waitForExist({ timeout: t(20_000) });
@@ -72,6 +76,8 @@ if (recording) {
     await filter.click();
     await capture(1300);
     expect(await filter.getAttribute("aria-pressed")).toBe("false");
+    await click("settings-back");
+    await $('[data-testid="settings-nav-connections"]').waitForExist();
     expect(await browser.execute(() => document.body.innerText.includes("Session expired"))).toBe(false);
   });
 });

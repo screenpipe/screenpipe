@@ -229,7 +229,7 @@ private func press(_ control: FoundControl) {
 @MainActor
 private func testEmbeddedNavigation() {
     let model = TimelineViewModel(config: TimelineAPIConfig(port: 0))
-    model.navigationSections = ["home", "activity"]
+    model.navigationSections = ["home", "activity", "meetings", "pipes", "connections", "commands", "starred", "settings"]
     let host = NSPanel(contentRect: NSRect(x: -5000, y: -5000, width: 900, height: 600),
                        styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
     host.contentView = NSHostingView(rootView: TimelineControlBar(model: model, embedded: true))
@@ -256,11 +256,14 @@ private func testEmbeddedNavigation() {
     }
     _ = TimelineActionBridge.shared.drainEmitted()
     select("Navigation")
-    expect(!findButtons(in: panel).contains { $0.label == "Automations" }, "omit unavailable destinations")
+    let names = Set(findButtons(in: panel).map(\.label))
+    expect(names.contains("Settings"), "keep settings accessible")
+    expect(names.isDisjoint(with: ["Chat", "Meetings", "Activity", "Automations", "Connections", "All commands"]),
+           "ignore legacy navigation destinations")
     select("Back")
     select("Navigation")
-    select("Activity")
-    expect(TimelineActionBridge.shared.drainEmitted() == ["open_section:activity"], "select the destination exactly once")
+    select("Starred moments")
+    expect(TimelineActionBridge.shared.drainEmitted() == ["open_section:starred"], "select the destination exactly once")
     expect(!panel.isVisible, "dismiss after selecting a destination")
 }
 
