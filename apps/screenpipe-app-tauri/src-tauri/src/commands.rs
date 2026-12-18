@@ -1913,10 +1913,7 @@ pub fn is_overlay_click_through(_app_handle: tauri::AppHandle) -> bool {
     false
 }
 
-#[cfg(target_os = "windows")]
-const DEFAULT_SHORTCUT: &str = "Alt+S";
-#[cfg(not(target_os = "windows"))]
-const DEFAULT_SHORTCUT: &str = "Control+Super+S";
+use crate::shortcuts::DEFAULT_OPEN_SHORTCUT as DEFAULT_SHORTCUT;
 
 #[tauri::command(rename_all = "snake_case")]
 #[specta::specta]
@@ -1961,44 +1958,11 @@ pub fn update_show_screenpipe_shortcut(
         return Ok(());
     }
 
-    // Register the new shortcut with toggle logic (show if hidden, hide if visible)
     if let Err(e) = app_handle.global_shortcut().on_shortcut(
         show_window_shortcut,
-        move |app_handle, _event, _shortcut| {
-            // The "show" shortcut only opens the timeline/rewind overlay, so
-            // ignore it when the timeline is disabled (checked at press time).
-            if crate::store::SettingsStore::get(app_handle)
-                .unwrap_or_default()
-                .unwrap_or_default()
-                .recording
-                .disable_timeline
-            {
-                info!("timeline disabled: ignoring show shortcut");
-                return;
-            }
-            #[cfg(target_os = "macos")]
-            {
-                use crate::window::MAIN_PANEL_SHOWN;
-                // Use logical visibility (MAIN_PANEL_SHOWN) instead of
-                // window.is_visible() — the latter returns true even when
-                // the panel's alpha is 0 (auto-hidden on focus loss), causing
-                // the shortcut to "hide" an already-invisible panel.
-                if MAIN_PANEL_SHOWN.load(std::sync::atomic::Ordering::SeqCst) {
-                    hide_main_window(app_handle.clone());
-                } else {
-                    show_main_window(app_handle.clone());
-                }
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                if let Some(window) = app_handle.get_webview_window("home") {
-                    match window.is_visible() {
-                        Ok(true) => hide_main_window(app_handle.clone()),
-                        _ => show_main_window(app_handle.clone()),
-                    }
-                } else {
-                    show_main_window(app_handle.clone());
-                }
+        move |app, _, event| {
+            if matches!(event.state, tauri_plugin_global_shortcut::ShortcutState::Pressed) {
+                crate::tray::open_screenpipe(app);
             }
         },
     ) {
@@ -2008,8 +1972,10 @@ pub fn update_show_screenpipe_shortcut(
         if let Ok(default_shortcut) = DEFAULT_SHORTCUT.parse::<Shortcut>() {
             let _ = app_handle.global_shortcut().on_shortcut(
                 default_shortcut,
-                move |app_handle, _event, _shortcut| {
-                    show_main_window(app_handle.clone());
+                move |app, _, event| {
+                    if matches!(event.state, tauri_plugin_global_shortcut::ShortcutState::Pressed) {
+                        crate::tray::open_screenpipe(app);
+                    }
                 },
             );
         }
