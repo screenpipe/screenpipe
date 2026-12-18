@@ -15,7 +15,7 @@
     /*
      * Shared app + website color contract.
      * The warm neutral canvas separates the shell from white work surfaces;
-     * trace carries ordinary hierarchy; phosphor only marks live execution.
+     * trace carries ordinary hierarchy; phosphor marks live execution and enabled switches.
      */
     --background: 60 14% 96%; /* canvas: #F6F6F3 */
     --foreground: 0 0% 4%; /* ink: #0A0A0A */
@@ -65,7 +65,7 @@
 
     /* Muted colors */
     --muted: 60 11% 93%;
-    --muted-foreground: 0 0% 40%; /* #666666 */
+    --muted-foreground: 228 5% 41%;
 
     /* Accent colors */
     --accent: 60 11% 93%;
@@ -80,7 +80,7 @@
 
     /* Text colors - B&W hierarchy */
     --text-primary: 0 0% 4%;
-    --text-secondary: 0 0% 40%; /* #666666 */
+    --text-secondary: 228 5% 41%;
     --text-tertiary: 0 0% 60%; /* #999999 */
     --text-disabled: 0 0% 70%;
 
@@ -148,37 +148,37 @@
     --phosphor: 77 100% 62%;
     --phosphor-ink: 0 0% 2%;
     --phosphor-mark: 77 100% 62%;     /* #C7FF3E — lime reads on ink */
-    --trace: 60 4% 56%;
+    --trace: 225 7% 65%;
     --signal: 0 0% 72%;
     --signal-foreground: 0 0% 4%;
 
-    --background: 0 0% 4%; /* canvas: #0A0A0A */
-    --foreground: 0 0% 96%; /* ink: #F5F5F5 */
+    --background: 220 12% 5%;
+    --foreground: 60 17% 95%;
 
-    /* Surface colors */
-    --surface: 0 0% 8%;
-    --surface-secondary: 0 0% 13%;
-    --surface-tertiary: 0 0% 16%;
+    /* Product Lab charcoal panels, with a darker canvas behind them. */
+    --surface: 220 8% 7%;
+    --surface-secondary: 220 10% 12%;
+    --surface-tertiary: 225 10% 16%;
 
     /* Card colors */
-    --card: 0 0% 8%;
-    --card-foreground: 0 0% 96%;
-    --card-hover: 0 0% 13%;
+    --card: 220 8% 7%;
+    --card-foreground: 60 17% 95%;
+    --card-hover: 220 10% 12%;
 
     /* Popover colors */
-    --popover: 0 0% 8%;
-    --popover-foreground: 0 0% 96%;
+    --popover: 220 8% 7%;
+    --popover-foreground: 60 17% 95%;
 
     /* Primary - Pure white */
-    --primary: 0 0% 96%;
-    --primary-foreground: 0 0% 4%;
+    --primary: 60 17% 95%;
+    --primary-foreground: 220 12% 5%;
     --primary-hover: 0 0% 80%;
-    --primary-muted: 0 0% 15%;
+    --primary-muted: 225 10% 16%;
 
     /* Secondary */
-    --secondary: 0 0% 14%;
-    --secondary-foreground: 0 0% 96%;
-    --secondary-hover: 0 0% 18%;
+    --secondary: 220 10% 12%;
+    --secondary-foreground: 60 17% 95%;
+    --secondary-hover: 225 10% 16%;
 
     /* Status colors - Grayscale */
     --success: 0 0% 80%;
@@ -199,23 +199,23 @@
     --info-muted: 0 0% 15%;
 
     /* Muted colors — brightened for vibrancy/translucent sidebar */
-    --muted: 0 0% 14%;
-    --muted-foreground: 0 0% 64%;
+    --muted: 220 10% 12%;
+    --muted-foreground: 225 7% 65%;
 
     /* Accent colors */
-    --accent: 0 0% 14%;
-    --accent-foreground: 0 0% 96%;
-    --accent-hover: 0 0% 18%;
+    --accent: 220 10% 12%;
+    --accent-foreground: 60 17% 95%;
+    --accent-hover: 225 10% 16%;
 
     /* Border and input */
-    --border: 0 0% 20%;
-    --input: 0 0% 8%;
-    --input-focus: 0 0% 96%;
-    --ring: 0 0% 96%;
+    --border: 223 8% 18%;
+    --input: 220 8% 7%;
+    --input-focus: 60 17% 95%;
+    --ring: 60 17% 95%;
 
     /* Text colors */
-    --text-primary: 0 0% 96%;
-    --text-secondary: 0 0% 64%;
+    --text-primary: 60 17% 95%;
+    --text-secondary: 225 7% 65%;
     --text-tertiary: 0 0% 40%; /* #666666 */
     --text-disabled: 0 0% 30%;
 
@@ -233,14 +233,14 @@
     --color-5: 0 0% 20%;
 
     /* Sidebar colors */
-    --sidebar-background: 0 0% 8%;
-    --sidebar-foreground: 0 0% 96%;
-    --sidebar-primary: 0 0% 96%;
-    --sidebar-primary-foreground: 0 0% 4%;
-    --sidebar-accent: 0 0% 14%;
-    --sidebar-accent-foreground: 0 0% 96%;
-    --sidebar-border: 0 0% 20%;
-    --sidebar-ring: 0 0% 96%;
+    --sidebar-background: 220 12% 5%;
+    --sidebar-foreground: 60 17% 95%;
+    --sidebar-primary: 60 17% 95%;
+    --sidebar-primary-foreground: 220 12% 5%;
+    --sidebar-accent: 225 10% 16%;
+    --sidebar-accent-foreground: 60 17% 95%;
+    --sidebar-border: 223 8% 18%;
+    --sidebar-ring: 60 17% 95%;
 
     --shadow-sm: 0 1px 2px -1px hsl(0 0% 0% / 0.24);
     --shadow-md: 0 4px 10px -2px hsl(0 0% 0% / 0.28);
@@ -264,6 +264,8 @@
   }
 
   /* When translucent sidebar is enabled on macOS, the OS handles the background */
+  /* Keep the native timeline visible beneath dialogs even with sidebar vibrancy off. */
+  :is(html, body, [data-main-shell]):has([data-native-underlay-host="true"]),
   html.macos-vibrancy,
   body.macos-vibrancy {
     background-color: transparent !important;

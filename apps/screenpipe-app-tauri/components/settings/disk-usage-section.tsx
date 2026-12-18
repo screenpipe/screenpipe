@@ -32,7 +32,7 @@ import { RetentionSettings } from "./retention-settings";
 import { useGT } from "gt-react";
 
 
-export function DiskUsageSection() {
+export function DiskUsageSection({ compact = false }: { compact?: boolean } = {}) {
 
   const ui = useGT();
   const { diskUsage, isLoading, error, refetch } = useDiskUsage();
@@ -40,6 +40,14 @@ export function DiskUsageSection() {
   const handleRefresh = () => {
     refetch();
   };
+
+  if (compact) return <div className="space-y-3">
+    <div className="flex items-center justify-between text-sm">
+      {ui("On this computer")}
+      <span>{isLoading ? ui("Calculating…") : diskUsage?.total_data_size ?? ui("Unknown")}</span>
+    </div>
+    <RetentionSettings policyOnly onStorageChanged={refetch}/>
+  </div>;
 
   if (error) {
     return (

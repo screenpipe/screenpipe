@@ -3194,6 +3194,11 @@ pub async fn pi_start_inner(
     // pi-acp, which is pi and can't consume the MCP servers.
     if ai_search {
         std::fs::write(
+            Path::new(&project_dir).join("message-evidence.ts"),
+            include_str!("../assets/extensions/message-evidence.ts"),
+        )
+        .map_err(|error| format!("Failed to install message search: {error}"))?;
+        std::fs::write(
             ai_search_extension_path(&project_dir),
             include_str!("../assets/extensions/search-captures.ts"),
         )

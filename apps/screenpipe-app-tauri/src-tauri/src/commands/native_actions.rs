@@ -231,6 +231,21 @@ fn native_timeline_action_callback_inner(action_ptr: *const std::os::raw::c_char
         TimelineAction::OpenChat => {
             emit_timeline_event(&app, target.as_deref(), "timeline-open-chat", ());
         }
+        TimelineAction::OpenShortcuts => {
+            emit_timeline_event(&app, target.as_deref(), "timeline-open-settings", "shortcuts");
+        }
+        TimelineAction::OpenSettings => {
+            emit_timeline_event(&app, target.as_deref(), "timeline-open-settings", "general");
+        }
+        TimelineAction::TimelineWindow => {
+            emit_timeline_event(&app, target.as_deref(), "timeline-switch-window", ());
+        }
+        TimelineAction::ShareMeeting { id } => {
+            emit_timeline_event(&app, target.as_deref(), "timeline-share-meeting", id);
+        }
+        TimelineAction::OpenSection { section } => {
+            emit_timeline_event(&app, target.as_deref(), "timeline-open-section", section);
+        }
         TimelineAction::ToggleSidebar => {
             emit_timeline_event(&app, target.as_deref(), "timeline-toggle-sidebar", ());
         }
@@ -1449,7 +1464,6 @@ fn native_shortcut_action_callback_inner(action_ptr: *const std::os::raw::c_char
         && matches!(
             action.as_str(),
             "open_timeline"
-                | "open_chat"
                 | "open_search"
                 | "open_settings"
                 | "open_overlay_settings"
@@ -1548,16 +1562,6 @@ fn native_shortcut_action_callback_inner(action_ptr: *const std::os::raw::c_char
                     );
                     let _ = app_clone.run_on_main_thread(move || {
                         let _ = ShowRewindWindow::Main.show(&app_for_show);
-                    });
-                }
-                "open_chat" => {
-                    track_native_overlay_event(
-                        &app_clone,
-                        "shortcut_reminder_chat_clicked",
-                        serde_json::json!({}),
-                    );
-                    let _ = app_clone.run_on_main_thread(move || {
-                        let _ = ShowRewindWindow::Chat.show(&app_for_show);
                     });
                 }
                 "open_search" => {

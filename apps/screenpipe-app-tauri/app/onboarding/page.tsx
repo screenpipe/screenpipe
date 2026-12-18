@@ -273,7 +273,7 @@ const EndowedProgress = ({
   sub?: { done: number; total: number } | null;
 }) => (
   <div className="w-full max-w-sm mx-auto mb-[22px]">
-    <div className="flex justify-between font-mono text-[9px] tracking-[0.04em] text-muted-foreground mb-[5px]">
+    <div className="flex justify-between text-xs font-medium tabular-nums text-muted-foreground mb-[5px]">
       <span>Setup</span>
       <span>
         {step} of {total}
@@ -282,11 +282,11 @@ const EndowedProgress = ({
     <div className="flex gap-[3px]">
       {Array.from({ length: total }, (_, i) =>
         i + 1 === step && sub && sub.total > 1 ? (
-          <div key={i} className="h-[3px] flex-1 flex gap-[2px]">
+          <div key={i} className="h-1 rounded-full flex-1 flex gap-[2px]">
             {Array.from({ length: sub.total }, (_, j) => (
               <div
                 key={j}
-                className={`h-[3px] flex-1 ${
+                className={`h-1 rounded-full flex-1 ${
                   j < sub.done
                     ? "bg-foreground"
                     : j === sub.done
@@ -299,7 +299,7 @@ const EndowedProgress = ({
         ) : (
           <div
             key={i}
-            className={`h-[3px] flex-1 ${
+            className={`h-1 rounded-full flex-1 ${
               i + 1 < step
                 ? "bg-foreground"
                 : i + 1 === step
@@ -881,14 +881,19 @@ export default function OnboardingPage() {
       <div className="w-full bg-background p-3" data-tauri-drag-region />
       {localizationEnabled && <div className="mx-auto w-full max-w-lg px-6 pb-2"><LanguageSelector /></div>}
 
+      <div className="flex min-h-0 flex-1">
+        {currentSlide !== "login" && (
+          <div aria-hidden="true" className="hidden w-[46%] bg-black bg-cover bg-center min-[760px]:block"
+            style={{ backgroundImage: "url('/images/onboarding-prism.jpg')" }} />
+        )}
       {/* Keep short steps centered, but let content taller than the available
           display grow naturally and scroll from its top instead of clipping. */}
       <div
         data-testid="onboarding-scroll-region"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-6"
+        className={`min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain ${currentSlide === "login" ? "" : "p-6"}`}
       >
         <div
-          className={`mx-auto flex min-h-full w-full max-w-lg flex-col justify-center transition-opacity duration-300 ${
+          className={`mx-auto flex min-h-full w-full ${currentSlide === "login" ? "" : "max-w-lg"} flex-col justify-center transition-opacity duration-300 ${
             isVisible ? "opacity-100" : "opacity-0"
           }`}
         >
@@ -904,7 +909,7 @@ export default function OnboardingPage() {
               authenticationState === "license_key" ||
                 authenticationState === "choice" ||
                 authenticationState === "account" ? (
-                <div className="flex flex-col items-center">
+                <div className="flex flex-1 flex-col items-center">
                   {authenticationError && (
                     <p className="mb-3 max-w-[360px] text-center font-mono text-[11px] text-destructive">
                       {authenticationError}
@@ -955,6 +960,7 @@ export default function OnboardingPage() {
             />
           )}
         </div>
+      </div>
       </div>
     </div>
   );

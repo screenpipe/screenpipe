@@ -45,9 +45,121 @@ pub(crate) fn apply_onboarding(app: &AppHandle) {
 }
 
 pub(crate) async fn seed_database(db: &DatabaseManager) {
+    if seed_requested("timeline-call") {
+        if let Err(error) = seed_timeline_call(db).await {
+            warn!("could not seed timeline call: {error}");
+        }
+    }
     if seed_requested("search-fixture") {
         seed_search_fixture(db).await;
     }
+}
+
+/// Keep the timeline usable on hosted Windows desktops where the foreground
+/// capture probe can return no pixels. All writes go through the engine API.
+async fn seed_timeline_call(db: &DatabaseManager) -> anyhow::Result<()> {
+    use screenpipe_db::{AudioDevice, DeviceType};
+    let dir = std::env::var_os("SCREENPIPE_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("e2e-fixtures");
+    std::fs::create_dir_all(&dir)?;
+    let documents = [
+        (
+            "Invoice 4821",
+            include_bytes!("../../fixtures/e2e-call-0.jpg").as_slice(),
+        ),
+        (
+            "Delivery review",
+            include_bytes!("../../fixtures/e2e-call-1.jpg").as_slice(),
+        ),
+    ];
+    for (i, (_, image)) in documents.iter().enumerate() {
+        std::fs::write(dir.join(format!("call-{i}.jpg")), image)?;
+    }
+    let lines = [
+        "Could you send me the revised invoice?",
+        "I will check invoice 4821 before Friday.",
+        "The extra freight charge is still pending.",
+        "Let us hold the shipment until we have approval.",
+        "Can we confirm the delivery date today?",
+        "I will send the updated schedule after lunch.",
+    ];
+    let now = Utc::now();
+    for (i, line) in lines.iter().enumerate() {
+        let at = now - Duration::seconds(90 - i as i64 * 15);
+        let document = usize::from(i >= 3);
+        let title = documents[document].0;
+        db.insert_snapshot_frame_with_ocr(
+            "Display",
+            at,
+            &dir.join(format!("call-{document}.jpg")).to_string_lossy(),
+            Some("Preview"),
+            Some(title),
+            None,
+            None,
+            true,
+            None,
+            Some(title),
+            Some("accessibility"),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        let path = dir.join(format!("call-{i}.wav"));
+        let chunk = db
+            .insert_audio_chunk(&path.to_string_lossy(), Some(at))
+            .await?;
+        let device = if i % 2 == 0 {
+            AudioDevice {
+                name: "Speakers".into(),
+                device_type: DeviceType::Output,
+            }
+        } else {
+            AudioDevice {
+                name: "Microphone".into(),
+                device_type: DeviceType::Input,
+            }
+        };
+        db.insert_audio_transcription(
+            chunk,
+            line,
+            0,
+            "e2e",
+            &device,
+            None,
+            Some(0.0),
+            Some(10.0),
+            Some(at),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn timeline_call_contains_both_sides_and_real_frames() {
+    let db = DatabaseManager::new("sqlite::memory:", Default::default())
+        .await
+        .unwrap();
+    seed_timeline_call(&db).await.unwrap();
+    let now = Utc::now();
+    let page = db
+        .find_video_chunks(now - Duration::minutes(3), now)
+        .await
+        .unwrap();
+    assert_eq!(page.frames.len(), 6);
+    assert!(page.frames.iter().all(|f| !f.ocr_entries.is_empty()));
+    let audio: Vec<_> = page.frames.iter().flat_map(|f| &f.audio_entries).collect();
+    assert!(audio
+        .iter()
+        .all(|a| a.speaker_id.is_none() && a.speaker_name.is_none()));
+    assert!(audio.iter().any(|a| a.is_input));
+    assert!(audio.iter().any(|a| !a.is_input));
+    assert!(audio.iter().any(|a| a.transcription.contains("4821")));
 }
 
 /// Local E2E fixture only; never used as evidence of real account authentication.

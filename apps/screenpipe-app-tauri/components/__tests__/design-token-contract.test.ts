@@ -67,13 +67,19 @@ describe("calm app design token contract", () => {
     expect(dark["--phosphor-mark"]).toBe("77 100% 62%");
   });
 
-  it("keeps dark mode neutral and calm", () => {
+  it("uses Product Lab charcoal for cards, menus and settings", () => {
     const dark = tokensFor(".dark");
 
-    expect(dark["--background"]).toBe("0 0% 4%");
-    expect(dark["--foreground"]).toBe("0 0% 96%");
-    expect(dark["--card"]).toBe("0 0% 8%");
-    expect(dark["--border"]).toBe("0 0% 20%");
+    expect(dark["--background"]).toBe("220 12% 5%");
+    expect(dark["--foreground"]).toBe("60 17% 95%");
+    expect(dark["--card"]).toBe("220 8% 7%");
+    for (const palette of [dark, tokensFor(":root")]) {
+      expect(palette["--card"]).toBe(palette["--popover"]);
+      expect(palette["--card"]).toBe(palette["--surface"]);
+      expect(palette["--muted-foreground"]).toBe(palette["--text-secondary"]);
+      expect(palette["--border"]).toBe(palette["--sidebar-border"]);
+    }
+    expect(dark["--border"]).toBe("223 8% 18%");
   });
 
   it("uses soft work surfaces while keeping structural geometry sharp", () => {

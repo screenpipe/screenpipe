@@ -48,28 +48,9 @@ vi.mock("@/lib/utils/tauri", () => ({
   commands: { openLoginWindow: mocks.openLoginWindow },
 }));
 vi.mock("posthog-js", () => ({ default: { capture: mocks.capture } }));
-vi.mock("framer-motion", () => ({
-  motion: new Proxy(
-    {},
-    {
-      get:
-        () =>
-        ({ children, ...rest }: any) => {
-          // strip framer-only props that React would warn about
-          const { whileTap, initial, animate, transition, exit, ...domProps } =
-            rest;
-          return <div {...domProps}>{children}</div>;
-        },
-    },
-  ),
-  AnimatePresence: ({ children }: any) => <>{children}</>,
-}));
-
 import OnboardingLogin from "./login-gate";
 
 beforeEach(() => {
-  // jsdom has no canvas; the decorative canvas hooks guard on a null context.
-  HTMLCanvasElement.prototype.getContext = vi.fn(() => null) as any;
   mocks.settings = { user: null };
   mocks.isSettingsLoaded = true;
   mocks.loadUser.mockReset().mockResolvedValue(undefined);
@@ -252,10 +233,24 @@ describe("onboarding login gate", () => {
     vi.useRealTimers();
   });
 
+  it("shows sample evidence and an answer without starting authentication", () => {
+    mocks.openLoginWindow.mockClear();
+    render(<OnboardingLogin handleNextSlide={vi.fn()} />);
+    fireEvent.click(screen.getByText("Try an interactive demo"));
+    fireEvent.click(screen.getByText(/9:46/));
+    expect(screen.getByText(/Sam wrote/)).toBeVisible();
+    fireEvent.click(screen.getByText("Show sample answer"));
+    expect(screen.getByRole("status")).toHaveTextContent("invoice 4821");
+    fireEvent.click(screen.getByText("Back to setup"));
+    expect(screen.getByTestId("login-cta")).toBeVisible();
+    expect(mocks.openLoginWindow).not.toHaveBeenCalled();
+  });
+
   it("shows the sign-in action when not signed in", () => {
     mocks.settings = { user: null };
     mocks.hasAppEntitlement.mockReturnValue(false);
     render(<OnboardingLogin handleNextSlide={vi.fn()} />);
+    expect(screen.getByRole("heading", { name: "Ask your AI about your day." })).toBeVisible();
     expect(screen.getByText(/^get started$/i)).toBeInTheDocument();
   });
 

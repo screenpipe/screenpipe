@@ -10,6 +10,7 @@ import {
 } from "@tauri-apps/api/mocks";
 import {
   installMockEngine,
+  mockTimelineImage,
   type BrowserDevScenario,
 } from "./browser-engine-mock";
 import {
@@ -58,6 +59,16 @@ export function installBrowserRuntime() {
 
   mockWindows("home");
   mockConvertFileSrc("macos");
+  if (mode === "mock") {
+    const internals = (window as unknown as {
+      __TAURI_INTERNALS__: { convertFileSrc(path: string, protocol?: string): string };
+    }).__TAURI_INTERNALS__;
+    const original = internals.convertFileSrc;
+    internals.convertFileSrc = (path, protocol) => {
+      const match = /^\/sample\/timeline\/(\d+)\.jpg$/.exec(path);
+      return match ? mockTimelineImage(Number(match[1])) : original(path, protocol);
+    };
+  }
   mockIPC(
     createBrowserIpcMock({
       systemLocale: new URLSearchParams(window.location.search).get("mockLocale") ?? undefined,

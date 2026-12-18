@@ -15,9 +15,17 @@ use tauri_plugin_global_shortcut::ShortcutState;
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 use tracing::{error, info};
 
-use crate::commands::{hide_main_window, show_main_window};
+use crate::commands::hide_main_window;
 use crate::store::{get_store, OnboardingStore, SettingsStore};
 use crate::window::ShowRewindWindow;
+
+pub(crate) const DEFAULT_OPEN_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "Super+Shift+S"
+} else if cfg!(target_os = "windows") {
+    "Alt+S"
+} else {
+    "Control+Super+S"
+};
 
 #[derive(Clone, Serialize)]
 struct SearchShortcutOutcome {
@@ -106,7 +114,11 @@ impl ShortcutConfig {
         };
 
         Ok(Self {
-            show: store.show_screenpipe_shortcut,
+            show: if store.show_screenpipe_shortcut.trim().is_empty() {
+                DEFAULT_OPEN_SHORTCUT.to_string()
+            } else {
+                store.show_screenpipe_shortcut
+            },
             start: store.start_recording_shortcut,
             stop: store.stop_recording_shortcut,
             start_audio: if store.start_audio_shortcut.trim().is_empty() {
@@ -317,52 +329,8 @@ async fn apply_shortcuts(app: &AppHandle, config: &ShortcutConfig) -> Result<(),
     // Register show shortcut
     register_shortcut(app, &config.show, config.is_disabled("show"), |app| {
         track_shortcut_used(app, "show_screenpipe");
-        let app_for_closure = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let app = &app_for_closure;
-            // The "show" shortcut only opens the timeline/rewind overlay, so it
-            // must be a no-op when the timeline is disabled. Checked at press
-            // time (not registration): the Disable-Timeline toggle restarts only
-            // the recording engine, so these shortcuts stay registered until the
-            // next app restart.
-            if crate::store::SettingsStore::get(app)
-                .unwrap_or_default()
-                .unwrap_or_default()
-                .recording
-                .disable_timeline
-            {
-                info!("timeline disabled: ignoring show shortcut");
-                return;
-            }
-            info!("show shortcut triggered - attempting to show/hide main overlay");
-            let _ = app.emit("shortcut-show", ());
-            {
-                use crate::store::SettingsStore;
-                use crate::window::main_label_for_mode;
-                let mode = SettingsStore::get(app)
-                    .unwrap_or_default()
-                    .unwrap_or_default()
-                    .overlay_mode;
-                let label = main_label_for_mode(&mode);
-
-                if let Some(window) = app.get_webview_window(label) {
-                    let is_minimized = window.is_minimized().unwrap_or(false);
-                    match window.is_visible() {
-                        Ok(true) if !is_minimized => {
-                            info!("window '{}' is visible (not minimized), hiding it", label);
-                            hide_main_window(app.clone())
-                        }
-                        _ => {
-                            info!("window '{}' not visible or minimized, showing it", label);
-                            show_main_window(app.clone())
-                        }
-                    }
-                } else {
-                    info!("main window not found for mode '{}', creating it", mode);
-                    show_main_window(app.clone())
-                }
-            }
-        });
+        let _ = app.emit("shortcut-show", ());
+        crate::tray::open_screenpipe(app);
     })
     .await?;
 

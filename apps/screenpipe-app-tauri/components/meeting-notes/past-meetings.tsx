@@ -191,7 +191,7 @@ export function PastMeetings({
     <div className="space-y-8">
       {buckets.map((b) => (
         <section key={b.label}>
-          <h3 className="text-[11px] normal-case tracking-[0.18em] text-muted-foreground/80 mb-2">
+          <h3 className="text-xs font-medium text-muted-foreground mb-2">
             {b.label}
           </h3>
           <ul className="border-t border-border">
@@ -369,14 +369,14 @@ function PastMeetingRow({
           }
         }}
         className={cn(
-          "w-full flex items-center gap-3 py-2 px-1 transition-colors text-left cursor-pointer",
+          "w-full flex items-center gap-3 py-3 px-1 transition-colors text-left cursor-pointer",
           "hover:bg-muted/30",
           isActive && "bg-muted/20",
           isDragging && "opacity-40",
           isDropTarget && "bg-muted/60 ring-1 ring-inset ring-foreground/30",
         )}
       >
-        <div className="h-7 w-7 shrink-0 border border-border flex items-center justify-center bg-background">
+        <div className="h-8 w-8 shrink-0 rounded-lg border border-border flex items-center justify-center bg-background">
           {isActive ? (
             <>
               <ListeningSticks
@@ -392,10 +392,10 @@ function PastMeetingRow({
           )}
         </div>
 
-        <div className="flex-1 min-w-0 flex items-baseline gap-2">
-          <span className="text-sm text-foreground truncate">{title}</span>
+        <div className="flex-1 min-w-0 flex flex-col gap-1">
+          <span className="text-sm font-medium text-foreground truncate">{title}</span>
           {meeting.attendees && (
-            <span className="text-[11px] text-muted-foreground/70 truncate hidden sm:inline">
+            <span className="text-xs text-muted-foreground truncate">
               {firstAttendee(meeting.attendees)}
             </span>
           )}

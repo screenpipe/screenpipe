@@ -22,6 +22,8 @@ import { UpdateBanner } from "@/components/update-banner";
 import { useManagedPolicy } from "@/lib/hooks/use-managed-policy";
 import { ModelDownloadTracker } from "@/components/model-download-tracker";
 import Timeline from "@/components/rewind/timeline";
+import { StarredSessionsDialog } from "@/components/starred-sessions/session-history";
+import { TimelineSettings } from "@/components/rewind/timeline/settings-overlay";
 import { NativeTimeline, NativeTimelineBridge } from "@/components/rewind/native-timeline";
 import { TIMELINE_DISMISS_TOP_OVERLAY_EVENT } from "@/components/rewind/timeline/daily-summary";
 import { listen } from "@tauri-apps/api/event";
@@ -107,6 +109,16 @@ class TimelineErrorBoundary extends React.Component<
 export default function OverlayPage() {
 
   const ui = useGT();
+  const [starredOpen, setStarredOpen] = useState(false);
+  const [timelineSettings, setTimelineSettings] = useState<URLSearchParams>();
+  useEffect(() => {
+    const open = (event: Event) => {
+      const section = (event as CustomEvent).detail?.section ?? "overview";
+      setTimelineSettings(new URLSearchParams({ section }));
+    };
+    window.addEventListener("open-settings", open);
+    return () => window.removeEventListener("open-settings", open);
+  }, []);
   const { settings, updateSettings, loadUser, reloadStore, isSettingsLoaded, loadingError } = useSettings();
   const { toast } = useToast();
   const openFeedback = useFeedbackStore((s) => s.openFeedback);
@@ -165,6 +177,10 @@ export default function OverlayPage() {
 
   useEffect(() => {
     const dismissTopSurfaceOrClose = () => {
+      if (document.querySelector("[data-starred-history]")) {
+        setStarredOpen(false);
+        return;
+      }
       if (document.querySelector('[data-native-timeline-occluder="true"]')) {
         window.dispatchEvent(new Event(TIMELINE_DISMISS_TOP_OVERLAY_EVENT));
         return;
@@ -174,7 +190,7 @@ export default function OverlayPage() {
     // DOM key events cover the React fallback. The native attached window and
     // an unfocused macOS panel use the app-level Escape shortcut instead.
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") dismissTopSurfaceOrClose();
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("[data-settings-dialog]")) dismissTopSurfaceOrClose();
     };
     const nativeEscape = listen("escape-pressed", dismissTopSurfaceOrClose);
 
@@ -403,7 +419,9 @@ export default function OverlayPage() {
 
           {showTimeline ? (
             <div className="w-full h-screen scrollbar-hide bg-transparent relative">
-              <NativeTimelineBridge />
+              <NativeTimelineBridge onOpenSection={id => { if (id === "starred") setStarredOpen(true); }} />
+              {starredOpen && <StarredSessionsDialog onDismiss={() => setStarredOpen(false)} />}
+              {timelineSettings && <TimelineSettings key={timelineSettings.toString()} initial={timelineSettings} close={() => setTimelineSettings(undefined)} />}
               {/* Subtle disconnected indicator - only show if we have data but no connection */}
               {hasAnyData && !isConnected && isServerDown && (
                 <div className="fixed top-10 right-4 z-50 flex items-center gap-2 px-3 py-1.5 bg-muted/90 backdrop-blur-sm rounded-full text-xs text-muted-foreground border">
@@ -424,7 +442,8 @@ export default function OverlayPage() {
               <TimelineErrorBoundary>
                 <NativeTimeline
                   waitingForRecorder={waitingForRecorder}
-                  fallback={<Timeline />}
+                  navigationSections={["starred"]}
+                  fallback={<Timeline onOpenStarred={() => setStarredOpen(true)} />}
                   transparentHost
                   closeOnEscape
                 />

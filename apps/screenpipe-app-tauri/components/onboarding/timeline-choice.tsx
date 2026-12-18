@@ -66,7 +66,7 @@ function TimelinePreview() {
   const uiMessages = useMessages();
   return (
     <div
-      className="w-full border border-border/50 overflow-hidden select-none"
+      className="w-full rounded-lg border border-border/50 overflow-hidden select-none"
       aria-hidden="true"
     >
       <style>{PREVIEW_CSS}</style>
@@ -240,10 +240,10 @@ export default function TimelineChoice({
         animate={{ opacity: 1 }}
         transition={{ delay: 0.1 }}
       >
-        <h2 className="font-mono text-base font-bold normal-case">
+        <h2 className="text-2xl tracking-tight font-semibold normal-case">
           Record screenshots for the timeline
         </h2>
-        <p className="font-mono text-[10px] text-muted-foreground/60 mt-1 max-w-[320px]">
+        <p className="text-xs text-muted-foreground/60 mt-1 max-w-[320px]">
           Choose whether to save new visual history
         </p>
       </motion.div>
@@ -271,7 +271,7 @@ export default function TimelineChoice({
               className="w-3 h-3 mt-0.5 shrink-0 text-muted-foreground/60"
               strokeWidth={1.5}
             />
-            <p className="font-mono text-[10px] text-muted-foreground/70 leading-snug">
+            <p className="text-xs text-muted-foreground/70 leading-snug">
               {text}
             </p>
           </div>
@@ -286,10 +286,10 @@ export default function TimelineChoice({
           animate={{ opacity: 1 }}
           transition={{ delay: 0.3 }}
         >
-          <p className="font-mono text-[10px] text-amber-500/90 font-semibold normal-case">
+          <p className="text-xs text-amber-500/90 font-semibold normal-case">
             Screenshots may slow down this device
           </p>
-          <p className="font-mono text-[10px] text-muted-foreground/70 mt-1 leading-snug">
+          <p className="text-xs text-muted-foreground/70 mt-1 leading-snug">
             Skipping screenshots saves memory, CPU and disk. Text exposed by your apps
             stays searchable; screenshots and image-only text won&apos;t be
             captured.
@@ -301,7 +301,7 @@ export default function TimelineChoice({
       {error && (
         <motion.p
           role="alert"
-          className="w-full border border-destructive/50 bg-destructive/[0.06] p-3 mt-3 font-mono text-[10px] text-destructive leading-snug"
+          className="w-full border border-destructive/50 bg-destructive/[0.06] p-3 mt-3 text-xs text-destructive leading-snug"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
         >
@@ -319,7 +319,7 @@ export default function TimelineChoice({
         <button
           onClick={() => choose(true)}
           disabled={pending !== null}
-          className={`flex-1 flex flex-col items-center gap-1 border py-3 font-mono text-xs normal-case tracking-widest transition-colors duration-150 disabled:opacity-60 ${
+          className={`flex-1 flex flex-col items-center gap-1 border py-3 text-sm normal-case tracking-widest transition-colors duration-150 disabled:opacity-60 ${
             recommendEnabled
               ? "border-foreground bg-foreground text-background hover:bg-background hover:text-foreground"
               : "border-border text-foreground hover:border-foreground"
@@ -334,7 +334,7 @@ export default function TimelineChoice({
         <button
           onClick={() => choose(false)}
           disabled={pending !== null}
-          className={`flex-1 flex flex-col items-center gap-1 border py-3 font-mono text-xs normal-case tracking-widest transition-colors duration-150 disabled:opacity-60 ${
+          className={`flex-1 flex flex-col items-center gap-1 border py-3 text-sm normal-case tracking-widest transition-colors duration-150 disabled:opacity-60 ${
             !recommendEnabled
               ? "border-foreground bg-foreground text-background hover:bg-background hover:text-foreground"
               : "border-border text-foreground hover:border-foreground"

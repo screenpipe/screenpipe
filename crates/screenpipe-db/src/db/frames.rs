@@ -1427,8 +1427,11 @@ impl DatabaseManager {
                     audio_file_path: row.get("audio_path"),
                     duration_secs,
                     audio_chunk_id: row.get("audio_chunk_id"),
-                    speaker_id: row.try_get("speaker_id").ok(),
-                    speaker_name: row.try_get("speaker_name").ok(),
+                    // Decode SQL NULL explicitly. Otherwise SQLite returns 0 and
+                    // "" for every unidentified voice, merging both sides of
+                    // a call before the UI can fall back to mic vs output.
+                    speaker_id: row.get::<Option<i64>, _>("speaker_id"),
+                    speaker_name: row.get::<Option<String>, _>("speaker_name"),
                     start_time: if valid_offsets { start_offset } else { None },
                     end_time: if valid_offsets { end_offset } else { None },
                 };

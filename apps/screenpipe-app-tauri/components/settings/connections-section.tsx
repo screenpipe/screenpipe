@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Download, ExternalLink, Check, Loader2, Copy, Terminal, LogIn, LogOut, RotateCw, Send, X, HelpCircle, Search, Calendar as CalendarIcon, Eye, EyeOff, FolderOpen, Plus, AlertCircle, MessageSquare, Inbox, ChevronDown } from "lucide-react";
+import { Download, ExternalLink, Check, Loader2, Copy, Terminal, LogIn, LogOut, RotateCw, Send, X, HelpCircle, Search, Calendar as CalendarIcon, Eye, EyeOff, FolderOpen, Plus, AlertCircle, MessageSquare, Inbox, ChevronRight, ChevronDown } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { commands } from "@/lib/utils/tauri";
 import { useSettings } from "@/lib/hooks/use-settings";
@@ -864,15 +864,15 @@ export function ListRow({ tile, selected, onClick, onTryInChat }: {
         if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); }
       }}
       className={`
-        group/row flex w-full items-center gap-3 px-3 py-3 rounded-lg border transition-all text-left cursor-pointer select-none
+        group/row flex w-full min-w-0 items-center gap-3 px-1 py-2 rounded-md border transition-all text-left cursor-pointer select-none
         ${selected
           ? "border-foreground bg-accent"
           : "border-transparent hover:bg-accent/50 hover:border-border"
         }
       `}
     >
-      <IntegrationIcon icon={tile.icon} />
-      <div className="flex flex-1 min-w-0 flex-col gap-1.5">
+      <IntegrationIcon icon={tile.icon} className="grid size-6 shrink-0 place-items-center" />
+      <div className="flex flex-1 min-w-0 flex-col gap-0.5">
         <p className="text-sm font-semibold leading-tight text-foreground">{tile.name}</p>
         {tile.description && (
           <p
@@ -920,158 +920,20 @@ export function ListRow({ tile, selected, onClick, onTryInChat }: {
   );
 }
 
-function McpSpotlight({
-  enabledCount,
-  totalCount,
-  selected,
-  onClick,
-}: {
-  enabledCount: number;
-  totalCount: number;
-  selected: boolean;
-  onClick: () => void;
-}) {
-  const ui = useGT();
-  const summary = totalCount === 0
-    ? "None added"
-    : `${enabledCount} active`;
-
-  return (
-    <div
-      className={`
-        rounded-lg border bg-card p-3 transition-colors
-        ${selected ? "border-foreground bg-accent" : "border-border"}
-      `}
-    >
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onClick}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
-        >
-          <IntegrationIcon
-            icon="custom-mcp"
-            className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted"
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-medium text-foreground">Advanced connections</h3>
-              {enabledCount > 0 && (
-                <span className="h-2 w-2 rounded-full bg-foreground" />
-              )}
-            </div>
-            <p className="text-xs text-muted-foreground">{summary}</p>
-          </div>
-        </button>
-        <Button
-          type="button"
-          size="sm"
-          variant={totalCount === 0 ? "default" : "outline"}
-          onClick={onClick}
-          className="h-8 gap-1.5 text-xs normal-case font-sans tracking-normal"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {totalCount === 0 ? ui("Add") : ui("Manage")}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function AiToolsSpotlight({
-  selected,
-  onClick,
-}: {
-  selected: boolean;
+function ConnectionSettingsRow({ icon, title, summary, onClick }: {
+  icon: string;
+  title: string;
+  summary: string;
   onClick: () => void;
 }) {
   return (
-    <div
-      className={`
-        rounded-lg border bg-card p-3 transition-colors
-        ${selected ? "border-foreground bg-accent" : "border-border"}
-      `}
-    >
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onClick}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
-        >
-          <IntegrationIcon
-            icon="pi-extensions"
-            className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted"
-          />
-          <div className="min-w-0">
-            <h3 className="text-sm font-medium text-foreground">AI tools</h3>
-            <p className="text-xs text-muted-foreground">Choose what your AI can use</p>
-          </div>
-        </button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={onClick}
-          className="h-8 text-xs normal-case font-sans tracking-normal"
-        >
-          Manage
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-// Skills spotlight — mirrors McpSpotlight. Opens the skills importer dialog.
-function SkillsSpotlight({
-  count,
-  selected,
-  onClick,
-}: {
-  count: number;
-  selected: boolean;
-  onClick: () => void;
-}) {
-  const ui = useGT();
-  const summary =
-    count === 0 ? "No skills yet" : ui("{value1, plural, one {# skill} other {# skills}} imported", { value1: count });
-
-  return (
-    <div
-      className={`
-        rounded-lg border bg-card p-3 transition-colors
-        ${selected ? "border-foreground bg-accent" : "border-border"}
-      `}
-    >
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onClick}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
-        >
-          <IntegrationIcon
-            icon="skills"
-            className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted"
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-medium text-foreground">Skills</h3>
-              {count > 0 && <span className="h-2 w-2 rounded-full bg-foreground" />}
-            </div>
-            <p className="text-xs text-muted-foreground">{summary}</p>
-          </div>
-        </button>
-        <Button
-          type="button"
-          size="sm"
-          variant={count === 0 ? "default" : "outline"}
-          onClick={onClick}
-          className="h-8 gap-1.5 text-xs normal-case font-sans tracking-normal"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {count === 0 ? ui("Connect skills") : ui("Manage")}
-        </Button>
-      </div>
-    </div>
+    <button type="button" onClick={onClick}
+      className="flex min-h-11 w-full items-center gap-3 rounded-md px-1 py-2 text-left hover:bg-accent">
+      <IntegrationIcon icon={icon} className="grid size-6 shrink-0 place-items-center text-muted-foreground" />
+      <span className="text-sm font-medium">{title}</span>
+      <span className="ml-auto text-right text-xs text-muted-foreground">{summary}</span>
+      <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+    </button>
   );
 }
 
@@ -3782,6 +3644,7 @@ function ApiKeyMcpPanel({
 // ---------------------------------------------------------------------------
 
 interface ConnectionsSectionProps {
+  hideTitle?: boolean;
   focusConnectionId?: string | null;
   focusCategory?: string | null;
   focusScopeVariant?: string | null;
@@ -3793,6 +3656,7 @@ interface ConnectionsSectionProps {
 }
 
 export function ConnectionsSection({
+  hideTitle = false,
   focusConnectionId,
   focusCategory,
   focusScopeVariant,
@@ -3803,6 +3667,7 @@ export function ConnectionsSection({
 }: ConnectionsSectionProps = {}) {
   const ui = useGT();
   const [search, setSearch] = useState("");
+  const [connectedOnly, setConnectedOnly] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState(ALL_CONNECTION_CATEGORIES);
 
   const [selected, setSelected] = useState<string | null>(null);
@@ -3838,6 +3703,7 @@ export function ConnectionsSection({
         ? { connectionId: focusConnectionId, scopeVariant: focusScopeVariant }
         : null,
     );
+    setConnectedOnly(false);
     setCategoryFilter(
       focusCategory
         ? normalizeConnectionCategory(focusCategory)
@@ -4160,7 +4026,7 @@ export function ConnectionsSection({
     }));
   }, [os, claudeInstalled, cursorInstalled, codexInstalled, grokInstalled, grokBotConnected, chatgptConnected, browserUrlConnected, browserUrlDetected, integrations, appleCalendarConnected, googleCalendarConnected, googleDocsConnected, customMcpConnected, customMcpServerCount, krispConnected, plaudConnected, mcpProviderConnected, excalidrawConnected, importedSkillsCount, detectedConnectionIds, composioConnected]);
 
-  const isDefaultView = !search.trim() && categoryFilter === ALL_CONNECTION_CATEGORIES;
+  const isDefaultView = !connectedOnly && !search.trim() && categoryFilter === ALL_CONNECTION_CATEGORIES;
 
   const suggested = useMemo(() => {
     if (!isDefaultView) return [];
@@ -4176,7 +4042,7 @@ export function ConnectionsSection({
 
   // Flat search results (used when search is active or category is programmatically focused)
   const filtered = useMemo(() => {
-    let tiles = allTiles;
+    let tiles = connectedOnly ? allTiles.filter(tile => tile.connected && !SETTINGS_CONNECTION_IDS.has(tile.id)) : allTiles;
     if (categoryFilter !== ALL_CONNECTION_CATEGORIES) {
       tiles = tiles.filter((tile) => normalizeConnectionCategory(tile.category) === categoryFilter);
     }
@@ -4185,7 +4051,7 @@ export function ConnectionsSection({
       tiles = tiles.filter((tile) => connectionMatchesSearch(tile, q));
     }
     return [...tiles].sort(compareConnectionTiles);
-  }, [allTiles, categoryFilter, search]);
+  }, [allTiles, categoryFilter, search, connectedOnly]);
 
   // Category order for grouped view. Keep in sync with the labels in
   // CONNECTION_CATEGORY_BY_ID (lib/constants/connections.ts). Unknown
@@ -4506,50 +4372,57 @@ export function ConnectionsSection({
     <div className="space-y-5">
       {!panelOnly && <>
       {/* Header: title + inline search */}
-      <div className="flex items-center gap-3">
-        <p className="flex-1 text-sm text-muted-foreground">Connect your apps</p>
-        <div className="relative w-52 shrink-0">
+      <div className="space-y-3">
+        {!hideTitle && <h1 className="text-2xl font-semibold tracking-tight">{ui("Connections")}</h1>}
+        <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-40 flex-1 max-[540px]:basis-full">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
           <Input
             {...searchInputBehaviorProps}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={ui("Find an app")}
-            className="pl-8 h-8 text-xs"
+            className="pl-8 h-9 text-sm"
           />
+        </div>
+        <select aria-label={ui("App category")} value={categoryFilter}
+          onChange={event => setCategoryFilter(event.target.value)}
+          className="h-9 max-w-44 rounded-md border bg-background px-2 text-xs">
+          <option value={ALL_CONNECTION_CATEGORIES}>{ui("All categories")}</option>
+          {CATEGORY_ORDER.filter(category => category === categoryFilter ||
+            allTiles.some(tile => normalizeConnectionCategory(tile.category) === category)
+          ).map(category => <option value={category} key={category}>{category}</option>)}
+        </select>
+        <button type="button" aria-pressed={connectedOnly} onClick={() => setConnectedOnly(value => !value)}
+          className="h-9 rounded-md border px-3 text-xs hover:bg-muted aria-pressed:bg-foreground aria-pressed:text-background">
+          {ui("Connected only")}
+        </button>
         </div>
       </div>
 
       {isDefaultView ? (
         <>
-          <div className="space-y-3">
-            <AiToolsSpotlight
-              selected={selected === "pi-extensions"}
-              onClick={() => setSelected(selected === "pi-extensions" ? null : "pi-extensions")}
-            />
+          <div className="divide-y divide-border/70">
+            <ConnectionSettingsRow icon="pi-extensions" title={ui("AI tools")}
+              summary={ui("Choose what your AI can use")} onClick={() => setSelected("pi-extensions")} />
             <AiToolsCard
               onChanged={() => {
                 refreshStatus();
                 notifyConnectionsUpdated();
               }}
             />
-            <SkillsSpotlight
-              count={importedSkillsCount}
-              selected={selected === "skills"}
-              onClick={() => setSelected(selected === "skills" ? null : "skills")}
-            />
-            <McpSpotlight
-              enabledCount={customMcpEnabledCount}
-              totalCount={customMcpServerCount}
-              selected={selected === "custom-mcp"}
-              onClick={() => setSelected(selected === "custom-mcp" ? null : "custom-mcp")}
-            />
+            <ConnectionSettingsRow icon="skills" title={ui("Skills")}
+              summary={importedSkillsCount ? ui("{value1, plural, one {# skill} other {# skills}} imported", { value1: importedSkillsCount }) : ui("No skills yet")}
+              onClick={() => setSelected("skills")} />
+            <ConnectionSettingsRow icon="custom-mcp" title={ui("Advanced connections")}
+              summary={customMcpServerCount ? ui("{value1} active", { value1: customMcpEnabledCount }) : ui("None added")}
+              onClick={() => setSelected("custom-mcp")} />
           </div>
 
           {suggested.length > 0 && (
             <div className="space-y-2">
               <h3 className="text-xs font-medium text-muted-foreground">Suggested</h3>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-0.5">
                 {suggested.map((tile) => (
                   <ListRow
                     key={tile.id}
@@ -4564,7 +4437,7 @@ export function ConnectionsSection({
 
           <div className="space-y-2">
             <h3 className="text-xs font-medium text-muted-foreground">{ui("Cloud AI")}</h3>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-0.5">
               {allTiles.filter(({ id }) => CLOUD_AI_CONNECTION_IDS.has(id)).map((tile) => (
                 <ListRow
                   key={tile.id}
@@ -4579,7 +4452,7 @@ export function ConnectionsSection({
           {connectedTiles.length > 0 && (
             <div className="space-y-2">
               <h3 className="text-xs font-medium text-muted-foreground">Connected</h3>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-0.5">
                 {connectedTiles.map((tile) => (
                   <ListRow
                     key={tile.id}
@@ -4605,7 +4478,7 @@ export function ConnectionsSection({
             </summary>
             <div className="mt-5 space-y-8">
               {!integrationsLoaded ? (
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 gap-0.5">
                   {Array.from({ length: 4 }).map((_, i) => (
                     <div key={i} className="h-16 border border-border bg-muted animate-pulse" />
                   ))}
@@ -4616,7 +4489,7 @@ export function ConnectionsSection({
                     <div className="border-b border-border pb-2">
                       <h3 className="text-sm font-semibold text-foreground">{category}</h3>
                     </div>
-                    <div className="grid grid-cols-2 gap-1">
+                    <div className="grid grid-cols-1 gap-0.5">
                       {tiles.map((tile) => (
                         <ListRow
                           key={tile.id}
@@ -4633,13 +4506,13 @@ export function ConnectionsSection({
           </details>
 
         </>
-      ) : !integrationsLoaded ? (
+      ) : !integrationsLoaded && filtered.length === 0 ? (
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <Loader2 className="h-3 w-3 animate-spin" />
           Loading connections
         </div>
       ) : filtered.length > 0 ? (
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 gap-0.5">
           {filtered.map((tile) => (
             <ListRow
               key={tile.id}
@@ -4651,7 +4524,14 @@ export function ConnectionsSection({
           ))}
         </div>
       ) : (
-        <p className="py-8 text-center text-sm text-muted-foreground">No matching apps</p>
+        <div className="space-y-2 py-8 text-center text-sm">
+          <p className="text-muted-foreground">{ui("No matching apps")}</p>
+          <button type="button" className="underline underline-offset-4" onClick={() => {
+            setConnectedOnly(false);
+            setCategoryFilter(ALL_CONNECTION_CATEGORIES);
+            setSearch("");
+          }}>{ui("Clear filters")}</button>
+        </div>
       )}
 
       </>}

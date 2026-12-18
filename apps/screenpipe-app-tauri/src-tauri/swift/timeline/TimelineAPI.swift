@@ -677,3 +677,61 @@ struct TimelineRESTClient {
         return f.date(from: day)
     }
 }
+
+/// Speech runs have synthetic IDs. Only attach a saved note when a single
+/// recorder meeting covers a majority of the selected run.
+struct TimelineMeetingRecord: Codable {
+    let id: Int64
+    let meeting_start: String
+    let meeting_end: String?
+    let meeting_app: String
+    let title: String?
+    let note: String?
+
+    static func match(_ records: [Self], to call: TimelineMeeting) -> Self? {
+        let matches = records.filter { record in
+            guard let start = TimelineTime.parse(record.meeting_start),
+                  let end = TimelineTime.parse(record.meeting_end ?? TimelineTime.iso(Date())) else { return false }
+            let overlap = min(call.end, end).timeIntervalSince(max(call.start, start))
+            return overlap > call.end.timeIntervalSince(call.start) / 2
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+}
+
+extension TimelineRESTClient {
+    func meetingRecord(for call: TimelineMeeting) async throws -> TimelineMeetingRecord? {
+        var url = config.httpBase.appendingPathComponent("meetings")
+        url.append(queryItems: [
+            URLQueryItem(name: "start_time", value: TimelineTime.iso(call.start.addingTimeInterval(-86400))),
+            URLQueryItem(name: "end_time", value: TimelineTime.iso(call.end)),
+            URLQueryItem(name: "limit", value: "100")
+        ])
+        let data = try await perform(authorized(url))
+        return TimelineMeetingRecord.match(try JSONDecoder().decode([TimelineMeetingRecord].self, from: data), to: call)
+    }
+
+    func retranscribeMeeting(_ id: Int64) async throws -> Bool {
+        struct Result: Decodable {
+            let meeting_id: Int64
+            let transcript_updated_at: String?
+        }
+        let url = config.httpBase.appendingPathComponent("meetings/\(id)/retranscribe")
+        var request = authorized(url, method: "POST", body: Data("{}".utf8))
+        request.timeoutInterval = 1800
+        let result = try JSONDecoder().decode(Result.self, from: await perform(request))
+        return result.meeting_id == id && result.transcript_updated_at != nil
+    }
+
+    func saveNote(_ text: String, for record: TimelineMeetingRecord) async throws -> TimelineMeetingRecord {
+        let url = config.httpBase.appendingPathComponent("meetings/\(record.id)")
+        let latest = try await perform(authorized(url))
+        let current = try JSONDecoder().decode(TimelineMeetingRecord.self, from: latest)
+        guard current.id == record.id, current.note == record.note else {
+            throw RESTError.badPayload("meeting note changed")
+        }
+        let body = try JSONEncoder().encode(["note": text])
+        let data = try await perform(authorized(url, method: "PUT", body: body))
+        return try JSONDecoder().decode(TimelineMeetingRecord.self, from: data)
+    }
+}

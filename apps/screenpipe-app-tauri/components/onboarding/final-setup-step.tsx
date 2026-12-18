@@ -163,8 +163,8 @@ export default function FinalSetupStep({ userToken, handleNextSlide, aiToolsPrev
 
   return (
     <div className="mx-auto w-full max-w-sm" data-testid="onboarding-final-setup">
-      <h2 className="font-mono text-xl font-semibold">Ready to remember</h2>
-      <p className="mt-2 text-xs leading-relaxed text-muted-foreground">On by default. Change anytime.</p>
+      <h2 className="text-2xl tracking-tight font-semibold">Set up your day</h2>
+      <p className="mt-2 text-xs leading-relaxed text-muted-foreground">Choose which tasks run automatically. You can change these later.</p>
       <div className="mt-3 divide-y divide-border">
         {localizeDefinitions(DEFAULTS, uiMessages).map(task => <div key={task.slug} className="flex items-center justify-between gap-3 py-3">
           <label htmlFor={`setup-${task.slug}`} className="cursor-pointer"><span className="block text-xs font-medium">{task.label}</span>{task.description && <span className="mt-0.5 block text-[11px] leading-relaxed text-muted-foreground">{task.slug === "daily-email-summary" && !gmailConnected ? (gmailConnected === null ? ui("Checking Gmail…") : ui("Needs Gmail.")) : task.description}</span>}</label>

@@ -15,14 +15,8 @@
 // in-process accessibility tree (no system permission required), fire their
 // real actions, and assert the model moved.
 //
-// They deliberately do not synthesize mouse clicks. A test binary is not a
-// bundled app, so it can never become the active application: `isKey` and
-// `isActive` stay false however hard you call `activate` and
-// `makeKeyAndOrderFront`, and SwiftUI drops mouse events in a window that is
-// not key. Every delivery path was measured — `window.sendEvent`,
-// `NSApp.sendEvent`, `NSApp.postEvent` — and none moved the model. A test that
-// clicked and asserted nothing changed would pass while the UI was dead, which
-// is exactly the failure this file exists to catch.
+// The suite uses accessibility actions and AppKit hit testing. It never
+// moves the system pointer or issues a click to another application.
 //
 // What is asserted instead splits the regression in two, and both halves are
 // deterministic:
@@ -97,7 +91,14 @@ private func fixtureFrames(count: Int = 200, base: Date = Date()) -> [StreamTime
 private func openWindow() -> (NSWindow, TimelineViewModel)? {
     TimelineWindowController.shared.close()
     pump(0.2)
-    // SwiftUI only builds its accessibility tree once a client asks for one.
+    // Setting an enabled flag alone does not start SwiftUI accessibility.
+    // Ask only this test process for its windows. AX delivers that request
+    // on the main run loop, so issue it from a worker to avoid blocking it.
+    DispatchQueue.global().async {
+        let ownApplication = AXUIElementCreateApplication(getpid())
+        var windows: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(ownApplication, kAXWindowsAttribute as CFString, &windows)
+    }
     NSApp.setAccessibilityEnabled(true)
     // Port 0 keeps it offline; these tests are about input, not transport.
     _ = TimelineWindowController.shared.show(
@@ -224,6 +225,45 @@ private func press(_ control: FoundControl) {
     pump(0.15)
 }
 
+/// Exercise the embedded picker separately from the standalone toolbar.
+@MainActor
+private func testEmbeddedStarredMoments() {
+    let model = TimelineViewModel(config: TimelineAPIConfig(port: 0))
+    model.navigationSections = ["home", "activity", "meetings", "pipes", "connections", "commands", "starred", "settings"]
+    let host = NSPanel(contentRect: NSRect(x: -5000, y: -5000, width: 900, height: 600),
+                       styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+    host.contentView = NSHostingView(rootView: TimelineControlBar(model: model, embedded: true))
+    host.orderBack(nil)
+    defer { host.orderOut(nil) }
+    pump(0.7)
+    guard let tools = findButtons(in: host).first(where: { $0.label == "Timeline tools" }) else {
+        failures.append("missing embedded tools")
+        return
+    }
+    press(tools)
+    pump(0.6)
+    guard let panel = NSApp.windows.first(where: { $0.isVisible && findButtons(in: $0).contains { $0.label == "Starred sessions" } }) else {
+        failures.append("missing Starred sessions in embedded tools")
+        return
+    }
+    func select(_ title: String) {
+        guard panel.isVisible, let button = findButtons(in: panel).first(where: { $0.label == title }) else {
+            failures.append("missing visible navigation item " + title)
+            return
+        }
+        press(button)
+        pump(0.4)
+    }
+    _ = TimelineActionBridge.shared.drainEmitted()
+    let names = Set(findButtons(in: panel).map(\.label))
+    expect(names.contains("Settings"), "keep settings accessible")
+    expect(names.isDisjoint(with: ["Navigation", "Chat", "Meetings", "Activity", "Automations", "Connections", "All commands"]),
+           "ignore legacy navigation destinations")
+    select("Starred sessions")
+    expect(TimelineActionBridge.shared.drainEmitted() == ["open_section:starred"], "select the destination exactly once")
+    expect(!panel.isVisible, "dismiss after selecting a destination")
+}
+
 // MARK: - Tests
 
 /// The regression: an `NSViewRepresentable` layered over the timeline took every
@@ -250,7 +290,7 @@ private func testNoOverlaySwallowsHitTests(window: NSWindow) {
         ("scrubber", NSPoint(x: bounds.midX, y: 36)),
         ("frame canvas", NSPoint(x: bounds.midX, y: bounds.midY)),
         ("control bar", NSPoint(x: bounds.midX, y: bounds.maxY - 30)),
-        ("filter rail", NSPoint(x: 40, y: bounds.maxY - 90)),
+        ("left canvas", NSPoint(x: 40, y: bounds.maxY - 90)),
         ("bottom left", NSPoint(x: 24, y: 24)),
         ("bottom right", NSPoint(x: bounds.maxX - 24, y: 24)),
     ]
@@ -331,6 +371,47 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     expect(actionable.count == buttons.count,
            "every button must expose a press action, \(buttons.count - actionable.count) did not")
 
+    expect(!buttons.contains { ["Play", "Playback speed", "Jump to now", "daily summary", "hide captions"].contains($0.label) },
+           "the resting toolbar must keep secondary actions inside tools")
+    guard let tools = buttons.first(where: { $0.label == "Timeline tools" }) else {
+        failures.append("timeline tools missing")
+        return
+    }
+    press(tools)
+    pump(0.35)
+    guard let panel = NSApp.windows.first(where: { candidate in
+        candidate.isVisible && findButtons(in: candidate).contains { $0.label == "Zoom in" }
+    }) else {
+        failures.append("timeline tools did not present zoom and filters")
+        return
+    }
+    buttons = findButtons(in: panel)
+    expect(buttons.contains { $0.label == "Filters" }, "filters are available inside tools")
+    for name in ["Keyboard shortcuts", "Settings", "Zoom out", "Zoom in", "Jump to now",
+                 "Copy frame text", "Copy frame image"] {
+        expect(buttons.contains { $0.label == name }, "missing accessible timeline action: " + name)
+    }
+    expect(!buttons.contains { $0.label == "Select range" }, "range selection stays off the Frame row")
+    let helpSelector = NSSelectorFromString("accessibilityHelp")
+    for (name, hint) in [("Settings", "⌘,"), ("Copy frame image", "⇧⌘C"), ("Zoom in", "="),
+                         ("Zoom out", "-"), ("Jump to now", "N")] {
+        let button = buttons.first { $0.label == name }?.element
+        let help = button?.responds(to: helpSelector) == true
+            ? button?.perform(helpSelector)?.takeUnretainedValue() as? String : nil
+        expect(help?.contains("(\(hint))") == true, "missing shortcut hint for " + name)
+    }
+    let originalCaptions = model.showSubtitles
+    if let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                  windowNumber: panel.windowNumber, context: nil, characters: "c",
+                                  charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8) {
+        expect(panel.performKeyEquivalent(with: key), "the popover accepts C while open")
+        pump(0.1)
+        expect(model.showSubtitles != originalCaptions, "the popover shortcut toggles captions")
+        model.showSubtitles = originalCaptions
+        pump(0.1)
+        buttons = findButtons(in: panel)
+    }
+    expect(panel.frame.height < 330, "the compact timeline menu must fit without scrolling")
     if let dailySummary = buttons.first(where: { $0.label == "daily summary" }) {
         _ = TimelineActionBridge.shared.drainEmitted()
         press(dailySummary)
@@ -351,26 +432,251 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
         failures.append("the captions visibility control is missing")
     }
 
-    // Each press starts from the same state, because these are the real
-    // actions: `jumpDay` really does change the day and drop the frames.
-    var sawPlaybackToggle = false
-    var sawSpeedChange = false
-    var sawIndexMove = false
-    for button in buttons {
-        resetModel(model)
-        let playing = model.isPlaying
-        let speed = model.playbackSpeed
-        let index = model.currentIndex
-        press(button)
-        if model.isPlaying != playing { sawPlaybackToggle = true }
-        if model.playbackSpeed != speed { sawSpeedChange = true }
-        if model.currentIndex != index { sawIndexMove = true }
+    // Resolve each current element afresh. Opening every popover in sequence
+    // invalidates the previously fetched accessibility elements.
+    func activate(_ label: String) {
+        let current = findButtons(in: panel) + findButtons(in: window)
+        guard let control = current.first(where: { $0.label == label }) else {
+            failures.append("missing control \(label), found \(current.map(\.label))")
+            return
+        }
+        press(control)
     }
-    expect(sawPlaybackToggle, "pressing the control bar must reach the play/pause action")
-    expect(sawSpeedChange, "pressing the control bar must reach the speed action")
-    expect(sawIndexMove, "pressing the control bar must reach an action that moves the playhead")
-
     resetModel(model)
+    activate("Play")
+    expect(model.isPlaying, "pressing the control bar must reach the play/pause action")
+    resetModel(model)
+    activate("Playback speed")
+    expect(model.playbackSpeed != 1, "pressing the control bar must reach the speed action")
+    resetModel(model)
+    let index = model.currentIndex
+    activate("Jump to now")
+    expect(model.currentIndex != index, "pressing the control bar must move the playhead")
+    resetModel(model)
+    activate("Filters")
+    pump(0.35)
+    expect(findButtons(in: panel).contains { $0.label == "Clear filters" }, "Filters shows the facet controls")
+    activate("Done")
+    pump(0.35)
+    activate("Close timeline tools")
+    pump(0.35)
+    activate("Meetings")
+    pump(0.35)
+    let close = findButtons(in: window).first { $0.label == "Close" }
+    expect(model.showMeetings && close != nil, "Meetings presents a drawer inside the timeline window")
+    if let close { press(close) }
+    expect(!model.showMeetings, "dismiss the drawer")
+    activate("Meetings")
+    let keys = TimelineKeyHandler(model: model, embedded: true)
+    _ = keys.handle(TimelineKeyEvent(keyCode: 53, characters: ""))
+    expect(!model.showMeetings, "Escape closes Meetings first")
+    resetModel(model)
+}
+
+/// A focused AppKit field editor must never follow a closing Meetings
+/// popover into NSWindow.dealloc. Exercise both dismissal paths while typing.
+@MainActor
+private func testMeetingSearchDismissal(window: NSWindow, model: TimelineViewModel, cycles: Int) {
+    func searchField(_ view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEditable { return field }
+        for child in view.subviews {
+            if let field = searchField(child) { return field }
+        }
+        return nil
+    }
+    resetModel(model)
+    let deadline = Date().addingTimeInterval(4)
+    while model.meetings.isEmpty && Date() < deadline { pump(0.05) }
+    guard let meeting = model.meetings.first else {
+        failures.append("No meeting fixture for the search editor")
+        return
+    }
+    model.setIndex(meeting.frameIndexRange.upperBound)
+    for i in 0..<cycles {
+        guard let open = findButtons(in: window).first(where: { $0.label == "Meetings" }) else {
+            failures.append("Missing Meetings control")
+            return
+        }
+        press(open)
+        pump(0.35)
+        guard let root = window.contentView, let field = searchField(root),
+              let close = findButtons(in: window).first(where: { $0.label == "Close" }) else {
+            failures.append("Meeting search must belong to the timeline window")
+            return
+        }
+        field.selectText(nil)
+        guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
+              field.currentEditor() === editor else {
+            failures.append("Could not focus the meeting search editor")
+            return
+        }
+        editor.insertText("Sam", replacementRange: editor.selectedRange())
+        expect(editor.string == "Sam", "the search field accepts text before dismissal")
+        pump(0.08)
+        if i.isMultiple(of: 2) {
+            press(close)
+        } else {
+            let handler = TimelineKeyHandler(model: model, embedded: true)
+            _ = handler.handle(TimelineKeyEvent(keyCode: 53, characters: ""))
+        }
+        pump(0.25)
+        expect(window.firstResponder !== editor, "closing Meetings must release its field editor")
+        expect(field.window == nil, "the dismissed search field must leave the timeline")
+    }
+    resetModel(model)
+}
+
+
+/// A short call with a real, decodable document at each end. Use a day
+/// distinct from the general interaction fixture so the picker only lists
+/// this call, regardless of the runner's time zone.
+@MainActor
+private func loadMeetingDocuments(_ model: TimelineViewModel, shots: String) throws {
+    let day = Calendar.current.startOfDay(for: Date()).addingTimeInterval(-36 * 3600)
+    var records = fixtureFrames(count: 24, base: day)
+    for (index, pair) in [("Invoice 4821", "Freight                                   $80.00"),
+                          ("Delivery review", "Confirm the freight charge by Friday.")].enumerated() {
+        let file = URL(fileURLWithPath: shots).appendingPathComponent("document-\(index).png")
+        let page = NSImage(size: NSSize(width: 1280, height: 800))
+        page.lockFocus()
+        NSColor(white: 0.96, alpha: 1).setFill()
+        NSRect(origin: .zero, size: page.size).fill()
+        let rows: [(String, CGFloat, NSFont)] = [
+            ("STUDIO   /   OPERATIONS", 572, .monospacedSystemFont(ofSize: 18, weight: .medium)),
+            (pair.0, 463, .systemFont(ofSize: 62, weight: .bold)),
+            (pair.1, 352, .systemFont(ofSize: 28, weight: .regular)),
+            ("Pending approval", 276, .systemFont(ofSize: 22, weight: .medium)),
+        ]
+        for (text, y, font) in rows {
+            (text as NSString).draw(at: NSPoint(x: 180, y: y),
+                withAttributes: [.font: font, .foregroundColor: NSColor(white: 0.12, alpha: 1)])
+        }
+        page.unlockFocus()
+        guard let tiff = page.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+        else { throw CocoaError(.fileWriteUnknown) }
+        try png.write(to: file)
+        for i in records.indices where (i >= 12 ? 0 : 1) == index {
+            records[i].devices[0].frameId = String(800_000 + i)
+            records[i].devices[0].metadata.filePath = file.path
+            records[i].devices[0].metadata.appName = "Preview"
+            records[i].devices[0].metadata.windowName = pair.0
+            records[i].devices[0].metadata.browserUrl = nil
+        }
+    }
+    let turns = [
+        "Can you check invoice 4821?",
+        "I’ll check it before Friday, Sam.",
+        "It includes an extra freight charge.",
+        "I see the eighty dollars. Is it approved?",
+        "Not yet. Please hold the shipment.",
+        "I’ll ask for approval today.",
+        "Can you confirm the delivery date too?",
+        "Yes, I’ll send the schedule after lunch.",
+    ]
+    let speaking = records.indices.reversed().filter { !records[$0].devices[0].audio.isEmpty }
+    for (i, line) in zip(speaking, turns) {
+        records[i].devices[0].audio[0].transcription = line
+        if !records[i].devices[0].audio[0].isInput { records[i].devices[0].audio[0].speakerName = "Sam" }
+    }
+    model.injectForTesting(frames: records)
+    if let index = model.frames.firstIndex(where: { $0.devices.first?.frameId == "800004" }) {
+        model.setIndex(index)
+    }
+}
+
+/// Capture just this test process's content views, including the SwiftUI
+/// popover in its own window. Never request access to the rest of the desktop.
+@MainActor
+private func testMeetingTranscript(window: NSWindow, model: TimelineViewModel, shots: String) {
+    resetModel(model)
+    let deadline = Date().addingTimeInterval(4)
+    do { try loadMeetingDocuments(model, shots: shots) }
+    catch { failures.append("could not write fixture documents: \(error)"); return }
+    while !model.meetings.contains(where: { $0.frameIndexRange.contains(model.currentIndex) })
+        && Date() < deadline { pump(0.05) }
+    expect(model.currentImageFrameId == "800004", "the delivery review opens before the jump")
+    guard let button = findButtons(in: window).first(where: { $0.label == "Meetings" }) else {
+        failures.append("Meetings not found for transcript navigation")
+        return
+    }
+    let previous = Set(NSApp.windows.filter(\.isVisible).map(\.windowNumber))
+    let recording = CommandLine.arguments.contains("--record-meeting")
+    let folder = URL(fileURLWithPath: shots).appendingPathComponent("meeting-run")
+    if recording { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+    let start = ProcessInfo.processInfo.systemUptime
+    func capture(_ seconds: Double) {
+        guard recording, let root = window.contentView else { pump(0.4); return }
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            autoreleasepool {
+                let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                let origin = window.convertToScreen(root.convert(root.bounds, to: nil)).origin
+                let image = NSImage(size: root.bounds.size)
+                image.lockFocus()
+                let layers = [window] + NSApp.windows.filter {
+                    $0.isVisible && !previous.contains($0.windowNumber)
+                }
+                for layer in layers {
+                    guard let view = layer.contentView,
+                          let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                    view.cacheDisplay(in: view.bounds, to: bitmap)
+                    let frame = layer.convertToScreen(view.convert(view.bounds, to: nil))
+                    bitmap.draw(in: frame.offsetBy(dx: -origin.x, dy: -origin.y))
+                }
+                image.unlockFocus()
+                if let tiff = image.tiffRepresentation,
+                   let data = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? data.write(to: folder.appendingPathComponent("\(elapsed).png"))
+                }
+            }
+            pump(0.055)
+        } while Date() < end
+    }
+
+    defer {
+        model.showAudioTranscript = false
+        model.resetFilters()
+        resetModel(model)
+    }
+    capture(1.5)
+    press(button)
+    capture(2)
+    let controls = findButtons(in: window)
+    guard let transcript = controls.first(where: { $0.label == "Open meeting" }) else {
+        failures.append("missing transcript action: \(controls.map(\.label))")
+        return
+    }
+    press(transcript)
+    pump(0.5)
+    let detail = findButtons(in: window)
+    expect(detail.contains(where: { $0.label == "Notes" }), "meeting includes notes")
+    guard let tab = detail.first(where: { $0.label == "Transcript" }) else {
+        failures.append("missing transcript tab")
+        return
+    }
+    press(tab)
+    capture(2.5)
+    expect(model.showAudioTranscript, "the selected call must open its transcript")
+    expect(model.currentImageFrameId == "800023", "the invoice is visible at the start of the call")
+    let selected = model.meetings.first { $0.id == model.filters.meetingId }
+    expect(selected != nil && selected?.frameIndexRange.upperBound == model.currentIndex,
+           "the transcript must start on the selected meeting’s first frame")
+    guard let later = model.frames.first(where: { $0.devices.first?.frameId == "800011" }),
+          let date = TimelineFrames.date(of: later) else {
+        failures.append("missing later document")
+        return
+    }
+    let time = TimelineTheme.playheadFormatter.string(from: date)
+    let jumps = findButtons(in: window).filter { $0.label.hasPrefix("Jump to ") }
+    guard let jump = jumps.first(where: { $0.label == "Jump to " + time }) else {
+        failures.append("missing transcript timestamp \(time), found \(jumps.map(\.label))")
+        return
+    }
+    press(jump)
+    capture(1.9)
+    expect(model.currentImageFrameId == "800011", "a timestamp must open the corresponding document")
+    expect(model.showAudioTranscript, "the transcript stays visible after moving to another turn")
 }
 
 /// The scrubber is a `Canvas` with one gesture over the whole strip, so the
@@ -403,6 +709,51 @@ private func testScrubberIsReachable(window: NSWindow, model: TimelineViewModel)
         expect(older > model.currentIndex,
                "left of the playhead is older, got \(older) against \(model.currentIndex)")
     }
+}
+
+@MainActor
+private func testTranscriptScroll(window: NSWindow, model: TimelineViewModel) {
+    resetModel(model)
+    model.showAudioTranscript = true
+    defer { model.showAudioTranscript = false }
+    pump(0.5)
+    func transcriptScroll(_ view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, scroll.bounds.height > 100 { return scroll }
+        for child in view.subviews {
+            if let scroll = transcriptScroll(child) { return scroll }
+        }
+        return nil
+    }
+    guard let root = window.contentView, let scroll = transcriptScroll(root),
+          let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                           wheelCount: 1, wheel1: -80, wheel2: 0, wheel3: 0),
+          let wheel = NSEvent(cgEvent: cg) else {
+        failures.append("missing transcript scroll view or wheel event")
+        return
+    }
+    let inside = scroll.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY), to: nil)
+    let outside = NSPoint(x: 40, y: 120)
+    let handler = TimelineScrollHandler(model: model)
+    let index = model.currentIndex
+    let offset = scroll.contentView.bounds.minY
+    handler.route(TimelineScrollEvent(wheel), at: inside, phase: .began)
+    let hit = root.hitTest(root.superview?.convert(inside, from: nil) ?? inside)
+    expect(hit === scroll || hit?.isDescendant(of: scroll) == true, "transcript receives the hit")
+    // Synthetic CGEvents lack a window. Apply the delta to the real clip view
+    // directly to check that scrolling its contents cannot move the playhead.
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: offset - wheel.scrollingDeltaY))
+    scroll.reflectScrolledClipView(scroll.contentView)
+    pump(0.25)
+    expect(scroll.contentView.bounds.minY != offset, "transcript content can scroll")
+    expectEqual(model.currentIndex, index, "reading must not scrub the timeline")
+    handler.route(TimelineScrollEvent(deltaY: -80), at: outside, phase: .ended)
+    handler.route(TimelineScrollEvent(deltaY: -80), at: outside, momentum: .began)
+    expectEqual(model.currentIndex, index, "momentum belongs to the transcript")
+    handler.route(TimelineScrollEvent(deltaY: 100), at: outside, phase: .began)
+    expect(model.currentIndex != index, "a new gesture outside still scrubs")
+    let target = model.zoom.target
+    handler.route(TimelineScrollEvent(deltaY: -60, command: true), at: inside)
+    expectEqual(model.zoom.target, target, "modifier scroll inside must not zoom the timeline")
 }
 
 /// Scroll and pinch arrive through an `NSEvent` monitor now, so the mapping
@@ -517,9 +868,9 @@ private func testIcons() {
     let store = TimelineIconStore.shared
     store.resetForTesting()
 
-    for symbol in [TimelineFilterRail.captionsSymbol, TimelineFilterRail.tagSymbol] {
+    for symbol in ["captions.bubble", "ellipsis", "arrow.down.right.and.arrow.up.left"] {
         expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil,
-               "the filter rail symbol \(symbol) must exist on supported macOS versions")
+               "the timeline symbol \(symbol) must exist on supported macOS versions")
     }
 
     // Finder is always running, so its icon must resolve locally and instantly
@@ -580,6 +931,46 @@ private func testIconChipRenders(shots: String) {
         }
         expect(bright > 0.2, "\(name) must draw something visible (luma \(bright))")
     }
+}
+
+@MainActor
+private func testDailySummaryUnderlay() {
+    let rect = NSRect(x: 0, y: 0, width: 900, height: 600)
+    let host = NSPanel(contentRect: rect.offsetBy(dx: -5000, dy: -5000),
+                       styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+    host.backgroundColor = .black
+    host.isOpaque = true
+    let material = NSVisualEffectView(frame: rect)
+    material.blendingMode = .behindWindow
+    material.material = .menu
+    host.contentView?.addSubview(material)
+    host.orderBack(nil)
+    let controller = TimelineWindowController()
+    defer { controller.close(); host.orderOut(nil) }
+    func place(_ underlay: Bool) {
+        expect(controller.attach(config: TimelineAPIConfig(port: 0),
+                                 hostWindowNumber: host.windowNumber, rect: rect,
+                                 hostWindowLabel: "home", underlay: underlay), "attach timeline")
+        pump(0.1)
+    }
+    place(false)
+    let child = controller.currentWindowForTesting
+    let model = controller.currentModel
+    place(true)
+    place(true) // a resize must not overwrite the original background
+    expect(!host.isOpaque && host.backgroundColor.alphaComponent == 0,
+           "Daily summary must not cover the timeline with the Home window background")
+    expect(material.isHidden, "Home's menu material must not obscure the frame")
+    expect(child?.isVisible == true && child?.parent === host, "keep native frame visible")
+    place(false)
+    expect(controller.currentModel === model && controller.currentWindowForTesting === child,
+           "closing Daily summary preserves the timeline")
+    expect(host.isOpaque && host.backgroundColor == .black && !material.isHidden,
+           "restore the original Home background")
+    place(true)
+    controller.detach()
+    expect(host.isOpaque && host.backgroundColor == .black && !material.isHidden,
+           "leaving the timeline restores the host")
 }
 
 /// Attaching is how the timeline replaces a slice of the app rather than
@@ -692,6 +1083,13 @@ private func testAttachTracksHost(model: TimelineViewModel) {
            "an oversized attached height must be clamped to the host content")
     expectEqual(child.frame.width, content.width - 240, "clamped attached width")
     expectEqual(child.frame.height, content.height - 60, "clamped attached height")
+
+    expect(!child.isOpaque && child.backgroundColor.alphaComponent == 0,
+           "the window backing must stay clear outside the rounded canvas")
+    expect(child.contentView?.layer?.masksToBounds == true,
+           "the attached canvas must clip its exposed corner")
+    expect(child.contentView?.layer?.maskedCorners.rawValue.nonzeroBitCount == 1,
+           "only the bottom right corner touches the host's outer corners")
 
     TimelineWindowController.shared.detach()
     pump(0.3)
@@ -896,13 +1294,16 @@ private func testKeyboardThroughWindow(window: NSWindow, model: TimelineViewMode
 
     _ = TimelineActionBridge.shared.drainEmitted()
     let embeddedHandler = TimelineKeyHandler(model: model, embedded: true)
+    let originalSections = model.navigationSections
+    defer { model.navigationSections = originalSections }
+    model.navigationSections = ["starred", "settings"]
     let consumed = embeddedHandler.handle(
         TimelineKeyEvent(keyCode: 11, characters: "b", command: true)
     )
     expect(consumed, "Command-B is consumed by an embedded timeline")
     expect(
-        TimelineActionBridge.shared.drainEmitted().contains("toggle_sidebar"),
-        "Command-B asks the owning Home shell to toggle its sidebar"
+        TimelineActionBridge.shared.drainEmitted() == ["open_section:starred"],
+        "Command-B opens Starred sessions directly"
     )
 
     // A key monitor must be installed while the window is up, or nothing the
@@ -1123,7 +1524,12 @@ private func testSearchClickQueuedUntilHostAttaches() {
 /// empty when it is queried there.
 fileprivate final class TestDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        DispatchQueue.main.async { MainActor.assumeIsolated { runTests() } }
+        // The nested run loop in pump() cannot drain the main dispatch queue
+        // while a block on that queue is running. Start from a run-loop timer
+        // so zoom, accessibility and the focus debounce can all make progress.
+        Timer.scheduledTimer(withTimeInterval: 0.01, repeats: false) { _ in
+            MainActor.assumeIsolated { runTests() }
+        }
     }
 }
 
@@ -1140,12 +1546,21 @@ private func runTests() {
     }
 
     let groups: [(String, () -> Void)] = [
+        ("Daily summary underlay", testDailySummaryUnderlay),
         ("idle and hidden lifecycle", { testIdleAndHiddenLifecycle(model: model) }),
         ("no overlay swallows hit tests", { testNoOverlaySwallowsHitTests(window: window) }),
         ("first mouse reaches content", { testFirstMouseReachesContent(window: window) }),
         ("control bar buttons respond",
          { testControlBarButtonsRespond(window: window, model: model) }),
+        ("embedded navigation", testEmbeddedStarredMoments),
+        ("dismiss meeting search while editing", {
+            testMeetingSearchDismissal(window: window, model: model, cycles: 2)
+        }),
+        ("meeting opens at first frame", {
+            if NSApp.isActive || CommandLine.arguments.contains("--record-meeting") { testMeetingTranscript(window: window, model: model, shots: shots) }
+        }),
         ("scrubber is reachable", { testScrubberIsReachable(window: window, model: model) }),
+        ("transcript scroll isolation", { testTranscriptScroll(window: window, model: model) }),
         ("scroll and magnify mapping", { testScrollAndMagnifyMapping(model: model) }),
         ("scroll event decoding", { testScrollEventDecoding(window: window) }),
         ("keyboard through window",

@@ -1010,51 +1010,28 @@ describe("Windows user journey", function () {
 
     await openHomeWindow();
 
-    const settingsNav = await $('[data-testid="nav-settings"]');
-    await settingsNav.waitForDisplayed({ timeout: t(15_000) });
-    await settingsNav.click();
-
+    await browser.execute(() => {
+      window.dispatchEvent(new CustomEvent("open-settings", { detail: { section: "general" } }));
+    });
     const storageNav = await $('[data-testid="settings-nav-storage"]');
     await storageNav.waitForDisplayed({ timeout: t(15_000) });
     await storageNav.click();
 
-    await waitForBodyText(
-      (bodyText) =>
-        bodyText.includes("local disk usage and storage controls") &&
-        bodyText.includes("storage policy") &&
-        bodyText.includes("drop video + audio"),
-      "Storage settings did not show the local retention controls",
-    );
-
-    const retentionModeOff = await $('[data-testid="retention-mode-off"]');
-    await retentionModeOff.waitForExist({ timeout: t(20_000) });
-    const retentionModeMedia = await $('[data-testid="retention-mode-media"]');
-    await retentionModeMedia.waitForExist({ timeout: t(20_000) });
-
-    // Fresh installs default to media retention, and selecting the already
-    // active mode early-returns without a dialog. Switch to "off" first
-    // (idempotent when already off) so the media click below always opens
-    // the confirmation dialog.
-    await retentionModeOff.scrollIntoView();
-    await retentionModeOff.click();
-    await waitForBodyText(
-      (bodyText) => bodyText.includes("currently: keeping everything forever."),
-      "Storage settings did not switch retention off before the media preview",
-    );
-
-    await retentionModeMedia.scrollIntoView();
-    await retentionModeMedia.click();
+    const policy = await $('[data-testid="retention-policy"]');
+    await policy.waitForDisplayed({ timeout: t(20_000) });
+    const original = await policy.getValue();
+    // Preview a different policy without changing the saved configuration.
+    await policy.selectByAttribute("value", original === "media" ? "lean" : "media");
 
     const confirmation = await $('[data-testid="retention-mode-confirm-dialog"]');
     await confirmation.waitForDisplayed({ timeout: t(20_000) });
 
     await waitForBodyText(
       (bodyText) =>
-        bodyText.includes("enable media eviction?") &&
-        bodyText.includes("screenpipe will delete video and audio files") &&
-        bodyText.includes("transcripts, ocr text") &&
-        bodyText.includes("enable eviction"),
-      "Retention confirmation dialog did not explain the media eviction safety tradeoff",
+        bodyText.includes("permanently delete") &&
+        bodyText.includes("transcripts") &&
+        bodyText.includes("older than"),
+      "Retention confirmation should explain what is deleted and what stays searchable",
     );
 
     const cancel = await $('[data-testid="retention-mode-cancel"]');
@@ -1070,6 +1047,7 @@ describe("Windows user journey", function () {
       },
     );
 
+    expect(await policy.getValue()).toBe(original);
     const retentionScreenshot = await saveScreenshot("windows-user-journey-storage-retention");
     expect(existsSync(retentionScreenshot)).toBe(true);
   });

@@ -111,8 +111,10 @@ export function AudioTranscript({
 	}, [meetings, frames, currentIndex]);
 
 	// Reset pagination when meeting changes
+	const [phrase, setPhrase] = useState("");
 	const activeMeetingId = activeMeeting?.id;
 	useEffect(() => {
+		setPhrase("");
 		setMeetingPageSize(MEETING_PAGE_SIZE);
 		setSelectionMode(false);
 		setSelectedChunks(new Set());
@@ -331,14 +333,14 @@ export function AudioTranscript({
 
 	// Auto-scroll to latest bubble during playback
 	useEffect(() => {
-		if (!isPlaying) return;
+		if (!isPlaying || phrase) return;
 		const scrollEl = meetingScrollRef.current;
 		if (!scrollEl) return;
 		// Scroll to bottom to show the latest transcript entry
 		requestAnimationFrame(() => {
 			scrollEl.scrollTop = scrollEl.scrollHeight;
 		});
-	}, [isPlaying, currentIndex, conversationData.items.length]);
+	}, [isPlaying, currentIndex, conversationData.items.length, phrase]);
 
 	// Full meeting conversation data (when a meeting is active)
 	const meetingConversationData = useMemo(() => {
@@ -643,6 +645,17 @@ export function AudioTranscript({
 		onClose?.();
 	};
 
+	const meetingItems = useMemo(() => {
+		const term = phrase.trim().toLocaleLowerCase();
+		if (!term) return meetingConversationData.items;
+		return meetingConversationData.items.filter(({ audio }) => {
+			const text = transcriptionOverrides.get(audio.audio_chunk_id) ?? audio.transcription;
+			const speaker = getSpeakerInfo(audio).speakerName?.trim() || (audio.is_input ? ui("You") : ui("Speaker"));
+			if (term.startsWith("@")) return speaker.toLocaleLowerCase().includes(term.slice(1).trim());
+			return [speaker, text].some(value => value?.toLocaleLowerCase().includes(term));
+		});
+	}, [meetingConversationData.items, phrase, transcriptionOverrides, getSpeakerInfo, ui]);
+
 	return isVisible ? (
 		<div
 			ref={panelRef}
@@ -655,11 +668,11 @@ export function AudioTranscript({
 				cursor: isDragging ? "grabbing" : "default",
 				pointerEvents: "auto",
 			}}
-			className="audio-transcript-panel bg-popover border border-border rounded-lg shadow-2xl z-[100] overflow-hidden"
+			className="audio-transcript-panel flex flex-col bg-popover border border-border rounded-panel shadow-2xl z-[100] overflow-hidden"
 		>
 			{/* Header */}
 			<div
-				className="select-none cursor-grab active:cursor-grabbing p-3 border-b border-border"
+				className="shrink-0 select-none cursor-grab active:cursor-grabbing p-3 border-b border-border"
 				onMouseDown={handlePanelMouseDown}
 				onMouseMove={handlePanelMouseMove}
 				onMouseUp={handlePanelMouseUp}
@@ -765,21 +778,20 @@ export function AudioTranscript({
 				) : null;
 			})()}
 
-			{/* Content */}
+			{activeMeeting && (
+				<input type="search" value={phrase} aria-label={ui("Find a phrase or @speaker")}
+					placeholder={ui("Find a phrase or @speaker")}
+					onChange={event => {
+						setPhrase(event.target.value);
+						setMeetingPageSize(MEETING_PAGE_SIZE);
+						if (meetingScrollRef.current) meetingScrollRef.current.scrollTop = 0;
+					}}
+					className="mx-3 my-2 shrink-0 rounded-md border bg-muted/50 px-3 py-2 text-sm" />
+			)}
 			<div
 				ref={meetingScrollRef}
-				className="overflow-y-auto"
+				className="min-h-0 flex-1 overflow-y-auto"
 				style={{
-					height: `calc(100% - ${
-						(() => {
-							const activeData = activeMeeting ? meetingConversationData : conversationData;
-							const hasSummary = activeData.participants.length > 0;
-							if (!hasSummary) return "45px";
-							// Extra space when unnamed speakers exist (hint banner)
-							const hasUnnamed = activeData.participants.some((p) => !p.name);
-							return hasUnnamed ? "110px" : "90px";
-						})()
-					})`,
 					overscrollBehavior: "contain",
 					WebkitOverflowScrolling: "touch",
 				}}
@@ -787,13 +799,13 @@ export function AudioTranscript({
 					{activeMeeting ? (
 					// Full meeting transcript view
 					<div className="p-3 pb-14 space-y-0">
-						{meetingConversationData.items.length === 0 ? (
+						{meetingItems.length === 0 ? (
 							<div className="text-center text-sm text-muted-foreground py-8">
-								No transcriptions in this meeting
+								{phrase ? ui("No matching speech") : ui("No transcriptions in this meeting")}
 							</div>
 						) : (
 							<>
-								{meetingPageSize < meetingConversationData.items.length && (
+								{meetingPageSize < meetingItems.length && (
 									<div className="text-center py-2">
 										<Button
 											variant="ghost"
@@ -803,16 +815,16 @@ export function AudioTranscript({
 												setMeetingPageSize((prev) =>
 													Math.min(
 														prev + MEETING_PAGE_SIZE,
-														meetingConversationData.items.length
+														meetingItems.length
 													)
 												)
 											}
 										>
-											Load earlier ({meetingConversationData.items.length - meetingPageSize} more)
+											Load earlier ({meetingItems.length - meetingPageSize} more)
 										</Button>
 									</div>
 								)}
-								{meetingConversationData.items
+								{meetingItems
 									.slice(-meetingPageSize)
 									.map((item, index) => {
 										const { speakerId, speakerName } = getSpeakerInfo(

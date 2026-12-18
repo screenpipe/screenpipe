@@ -373,7 +373,7 @@ function RedactionWherePreview({
   );
 }
 
-export function PrivacySection() {
+export function PrivacySection({ exclusionsOnly = false }: { exclusionsOnly?: boolean } = {}) {
 
   const ui = useGT();
   const { settings, updateSettings } = useSettings();
@@ -911,6 +911,7 @@ export function PrivacySection() {
 
   return (
     <div className="space-y-5">
+      {!exclusionsOnly && <>
       <p className="text-muted-foreground text-sm mb-4">
         Content filtering, PII redaction, and telemetry
       </p>
@@ -1131,12 +1132,8 @@ export function PrivacySection() {
         />
       </div>
 
-      {/* Capture Rules */}
+      </>}
       <div className="space-y-2">
-        <h2 className="text-xs font-semibold text-muted-foreground normal-case tracking-wider px-1">
-          Capture rules
-        </h2>
-
       {/* Incognito Detection */}
       <Card className="border-border bg-card">
         <CardContent className="px-3 py-2.5">
@@ -1183,6 +1180,10 @@ export function PrivacySection() {
         </CardContent>
       </Card>
 
+      </div>
+      {!exclusionsOnly && <>
+      <div className="space-y-2">
+      <h2 className="text-xs font-semibold text-muted-foreground">Capture rules</h2>
       {/* Window Filtering */}
       {/* Pause for content-protected apps (DRM streaming + remote desktop) */}
       <Card>
@@ -1695,6 +1696,7 @@ export function PrivacySection() {
           </CardContent>
         </Card>
       </div>
+      </>}
 
       <div className="space-y-2">
         <h2 className="text-xs font-semibold text-muted-foreground normal-case tracking-wider px-1">
@@ -1741,6 +1743,7 @@ export function PrivacySection() {
         />
       </div>
 
+      {!exclusionsOnly && <>
       <RemoteSupportLogsCard />
 
       {/* Telemetry */}
@@ -1776,6 +1779,7 @@ export function PrivacySection() {
         </LockedSetting>
       </div>
 
+      </>}
       {/* Floating apply & restart bar */}
       <ApplyRestartBar
         visible={hasUnsavedChanges}
