@@ -865,9 +865,20 @@ jobs:
         working-directory: apps/screenpipe-app-tauri
         env:
           SCREENPIPE_TIMELINE_BUNDLED_TEST: "1"
+          SCREENPIPE_RECORD_MEETING: ${{ inputs.suite == 'timeline' && '1' || '0' }}
         run: |
           bun run test:timeline --stream
           bun run test:timeline
+
+          if [[ "$SCREENPIPE_RECORD_MEETING" == 1 ]]; then
+            cp -R "${TMPDIR:-/tmp}/screenpipe-timeline-tests/shots/meeting-run" ./meeting-run
+          fi
+      - uses: actions/upload-artifact@v4
+        if: inputs.suite == 'timeline'
+        with:
+          name: macos-timeline-window
+          path: apps/screenpipe-app-tauri/meeting-run
+          if-no-files-found: error
 
   macos-e2e-test:
     name: macOS E2E Tests (advisory)
