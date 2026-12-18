@@ -358,8 +358,8 @@ export function TimelineControls({
             className="z-[200] flex max-h-[var(--radix-popover-content-available-height)] w-[min(312px,calc(100vw-20px))] flex-col gap-1 overflow-auto rounded-lg p-2.5 text-[13px] shadow-xl [&:has(details[open])>:not([data-filter-host])]:hidden [&>button]:flex [&>button]:h-8 [&>button]:items-center [&>button]:gap-2.5 [&>button]:rounded-md [&>button]:px-2 [&>button:hover]:bg-accent [&_button[title]]:grid [&_button[title]]:size-8 [&_button[title]]:place-items-center [&_button[title]]:rounded-md [&_button[title]:enabled:hover]:bg-foreground/10">
             <div className="flex items-center gap-0.5">
               <strong className="mr-auto px-2 text-sm font-semibold">{ui("Timeline")}</strong>
-              {onOpenStarred && <button data-testid="timeline-starred" {...toolShortcut(ui("Starred moments"), "Mod+B", isMac)}
-                aria-label={ui("Starred moments")} onClick={() => {
+              {onOpenStarred && <button data-testid="timeline-starred" {...toolShortcut(ui("Starred sessions"), "Mod+B", isMac)}
+                aria-label={ui("Starred sessions")} onClick={() => {
                   setToolsOpen(false);
                   onOpenStarred();
                 }}><Star className="size-4"/></button>}

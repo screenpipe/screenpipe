@@ -242,8 +242,8 @@ private func testEmbeddedStarredMoments() {
     }
     press(tools)
     pump(0.6)
-    guard let panel = NSApp.windows.first(where: { $0.isVisible && findButtons(in: $0).contains { $0.label == "Starred moments" } }) else {
-        failures.append("missing Starred moments in embedded tools")
+    guard let panel = NSApp.windows.first(where: { $0.isVisible && findButtons(in: $0).contains { $0.label == "Starred sessions" } }) else {
+        failures.append("missing Starred sessions in embedded tools")
         return
     }
     func select(_ title: String) {
@@ -259,7 +259,7 @@ private func testEmbeddedStarredMoments() {
     expect(names.contains("Settings"), "keep settings accessible")
     expect(names.isDisjoint(with: ["Navigation", "Chat", "Meetings", "Activity", "Automations", "Connections", "All commands"]),
            "ignore legacy navigation destinations")
-    select("Starred moments")
+    select("Starred sessions")
     expect(TimelineActionBridge.shared.drainEmitted() == ["open_section:starred"], "select the destination exactly once")
     expect(!panel.isVisible, "dismiss after selecting a destination")
 }
@@ -1303,7 +1303,7 @@ private func testKeyboardThroughWindow(window: NSWindow, model: TimelineViewMode
     expect(consumed, "Command-B is consumed by an embedded timeline")
     expect(
         TimelineActionBridge.shared.drainEmitted() == ["open_section:starred"],
-        "Command-B opens Starred moments directly"
+        "Command-B opens Starred sessions directly"
     )
 
     // A key monitor must be installed while the window is up, or nothing the

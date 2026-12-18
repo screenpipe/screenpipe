@@ -57,6 +57,7 @@ import { useRecordingStorage } from "@/lib/hooks/use-recording-storage";
 import { RecordingStatus, type RecordingDevice } from "@/components/recording-status";
 import { getRecordingAttention } from "@/lib/recording-attention";
 import { StarredTimeline } from "@/components/starred-sessions/starred-timeline";
+import { StarredSessionsDialog } from "@/components/starred-sessions/session-history";
 import { TimelineSettings } from "@/components/rewind/timeline/settings-overlay";
 import Timeline from "@/components/rewind/timeline";
 import {
@@ -192,6 +193,7 @@ function HomeContent() {
   );
   const { isMac } = usePlatform();
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled();
+  const [starredOpen, setStarredOpen] = useState(false);
   const [timelineSettings, setTimelineSettings] = useState<URLSearchParams>();
   const [shortcutGuideOpen, setShortcutGuideOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -1027,7 +1029,7 @@ function HomeContent() {
   function openNavigationSection(id: string) {
     setMenuOpen(false);
     if (!trialActivationLocked && id === "starred") {
-      window.dispatchEvent(new Event("open-starred-sessions"));
+      setStarredOpen(true);
       return;
     }
   }
@@ -1294,6 +1296,7 @@ function HomeContent() {
           palette use teaches the direct key. Home window only: the settings
           page binds its own ⌘K for search focus while mounted. */}
       {timelineSettings && <TimelineSettings key={timelineSettings.toString()} initial={timelineSettings} close={() => setTimelineSettings(undefined)} />}
+      {starredOpen && <StarredSessionsDialog onDismiss={() => setStarredOpen(false)} />}
       <StarredTimeline />
       {/* Routes actions the native timeline window cannot perform itself. */}
       <NativeTimelineBridge

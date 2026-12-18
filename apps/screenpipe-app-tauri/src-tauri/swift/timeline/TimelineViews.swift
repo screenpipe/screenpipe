@@ -618,7 +618,7 @@ struct TimelineControlBar: View {
                 Text(uiText("Timeline")).font(.headline).padding(.leading, 8)
                 Spacer()
                 if embedded && model.navigationSections.contains("starred") {
-                    quickAction(uiText("Starred moments"), "star", .starred) { route("open_section:starred") }
+                    quickAction(uiText("Starred sessions"), "star", .starred) { route("open_section:starred") }
                 }
                 quickAction(uiText("Keyboard shortcuts"), "keyboard", .shortcuts) { route("open_shortcuts") }
                 quickAction(uiText("Settings"), "gearshape", .settings) { route("open_settings") }

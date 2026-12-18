@@ -13,6 +13,10 @@ import type { StreamTimeSeriesResponse } from "@/components/rewind/timeline";
 import { useGT } from "gt-react";
 
 
+function timelineDialogOpen() {
+	return document.querySelector("[data-settings-dialog], [data-starred-history]") !== null;
+}
+
 export function useTimelineKeyboard(opts: {
 	frames: StreamTimeSeriesResponse[];
 	currentIndex: number;
@@ -80,7 +84,7 @@ export function useTimelineKeyboard(opts: {
 	// Pass selection context to chat when chat shortcut is pressed with a selection
 	useEffect(() => {
 		const handleChatShortcut = (e: KeyboardEvent) => {
-			if (document.querySelector("[data-settings-dialog]")) return;
+			if (timelineDialogOpen()) return;
 			// Check for Ctrl+Cmd+L (macOS) or Alt+L (Windows)
 			const isMac = navigator.platform.toLowerCase().includes("mac");
 			const isChatShortcut = isMac
@@ -99,7 +103,7 @@ export function useTimelineKeyboard(opts: {
 	// Also listen for "/" key (not intercepted by Rust)
 	useEffect(() => {
 		const handleKeyDown = (e: KeyboardEvent) => {
-			if (document.querySelector("[data-settings-dialog]")) return;
+			if (timelineDialogOpen()) return;
 			if (showSearchModal) return;
 			if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
@@ -119,7 +123,7 @@ export function useTimelineKeyboard(opts: {
 	// Mirrors the chevron buttons: G = forward in time (newer), Shift+G = backward.
 	useEffect(() => {
 		const handleFindNav = (e: KeyboardEvent) => {
-			if (document.querySelector("[data-settings-dialog]")) return;
+			if (timelineDialogOpen()) return;
 			if (!inSearchReviewMode) return;
 			if (showSearchModal) return;
 			const target = e.target as HTMLElement;
@@ -145,7 +149,7 @@ export function useTimelineKeyboard(opts: {
 	// Cmd+Shift+C / Ctrl+Shift+C — copy current frame image
 	useEffect(() => {
 		const handleCopyFrame = (e: KeyboardEvent) => {
-			if (document.querySelector("[data-settings-dialog]")) return;
+			if (timelineDialogOpen()) return;
 			if (showSearchModal) return;
 
 			const target = e.target as HTMLElement;
@@ -188,7 +192,7 @@ export function useTimelineKeyboard(opts: {
 	useEffect(() => {
 		if (!embedded || !onDismissBlockingState || showSearchModal) return;
 		const handleKeyDown = (e: KeyboardEvent) => {
-			if (document.querySelector("[data-settings-dialog]")) return;
+			if (timelineDialogOpen()) return;
 			if (e.key !== "Escape" || e.defaultPrevented) return;
 			e.preventDefault();
 			// Home keeps Chat mounted while Timeline is visible. Consume the key
@@ -205,7 +209,7 @@ export function useTimelineKeyboard(opts: {
 		if (embedded) return;
 
 		const handleEscape = () => {
-			if (document.querySelector("[data-settings-dialog]")) return;
+			if (timelineDialogOpen()) return;
 			// Exit search-result review mode first
 			if (inSearchReviewMode) {
 				clearSearchHighlight();
@@ -234,7 +238,7 @@ export function useTimelineKeyboard(opts: {
 		// or the OS intercepting Alt as a menu-bar activator.
 		// These direct listeners work whenever the webview has focus.
 		const handleKeyDown = (e: KeyboardEvent) => {
-			if (document.querySelector("[data-settings-dialog]")) return;
+			if (timelineDialogOpen()) return;
 			if (e.key === "Escape") {
 				e.preventDefault();
 				handleEscape();
@@ -260,7 +264,7 @@ export function useTimelineKeyboard(opts: {
 	// Handle arrow key navigation via JS keydown (no global hotkey stealing)
 	useEffect(() => {
 		const handleArrowKeys = (e: KeyboardEvent) => {
-			if (document.querySelector("[data-settings-dialog]")) return;
+			if (timelineDialogOpen()) return;
 			// Skip when search modal is open (it has its own arrow handling)
 			if (showSearchModal) return;
 

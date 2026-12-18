@@ -22,6 +22,7 @@ import { UpdateBanner } from "@/components/update-banner";
 import { useManagedPolicy } from "@/lib/hooks/use-managed-policy";
 import { ModelDownloadTracker } from "@/components/model-download-tracker";
 import Timeline from "@/components/rewind/timeline";
+import { StarredSessionsDialog } from "@/components/starred-sessions/session-history";
 import { TimelineSettings } from "@/components/rewind/timeline/settings-overlay";
 import { NativeTimeline, NativeTimelineBridge } from "@/components/rewind/native-timeline";
 import { TIMELINE_DISMISS_TOP_OVERLAY_EVENT } from "@/components/rewind/timeline/daily-summary";
@@ -108,6 +109,7 @@ class TimelineErrorBoundary extends React.Component<
 export default function OverlayPage() {
 
   const ui = useGT();
+  const [starredOpen, setStarredOpen] = useState(false);
   const [timelineSettings, setTimelineSettings] = useState<URLSearchParams>();
   useEffect(() => {
     const open = (event: Event) => {
@@ -175,6 +177,10 @@ export default function OverlayPage() {
 
   useEffect(() => {
     const dismissTopSurfaceOrClose = () => {
+      if (document.querySelector("[data-starred-history]")) {
+        setStarredOpen(false);
+        return;
+      }
       if (document.querySelector('[data-native-timeline-occluder="true"]')) {
         window.dispatchEvent(new Event(TIMELINE_DISMISS_TOP_OVERLAY_EVENT));
         return;
@@ -413,7 +419,8 @@ export default function OverlayPage() {
 
           {showTimeline ? (
             <div className="w-full h-screen scrollbar-hide bg-transparent relative">
-              <NativeTimelineBridge />
+              <NativeTimelineBridge onOpenSection={id => { if (id === "starred") setStarredOpen(true); }} />
+              {starredOpen && <StarredSessionsDialog onDismiss={() => setStarredOpen(false)} />}
               {timelineSettings && <TimelineSettings key={timelineSettings.toString()} initial={timelineSettings} close={() => setTimelineSettings(undefined)} />}
               {/* Subtle disconnected indicator - only show if we have data but no connection */}
               {hasAnyData && !isConnected && isServerDown && (
@@ -435,7 +442,8 @@ export default function OverlayPage() {
               <TimelineErrorBoundary>
                 <NativeTimeline
                   waitingForRecorder={waitingForRecorder}
-                  fallback={<Timeline />}
+                  navigationSections={["starred"]}
+                  fallback={<Timeline onOpenStarred={() => setStarredOpen(true)} />}
                   transparentHost
                   closeOnEscape
                 />
