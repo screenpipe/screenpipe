@@ -301,13 +301,14 @@ fn snapshot_masks(
                 },
                 pid as i32,
             )
-        } else if let Some(app) = app {
-            !super::window_allowed(filters, detector.as_deref(), app, &title, pid as i32)
-                || !filters.should_capture_window_url(Some(app), None)
         } else {
-            !filters.is_valid("", &title)
-                || filters.is_title_suggesting_blocked_url(&title)
-                || !filters.should_capture_window_url(None, None)
+            !super::window_allowed(
+                filters,
+                detector.as_deref(),
+                app.unwrap_or(""),
+                &title,
+                pid as i32,
+            )
         };
         if excluded && desktop_surface {
             backdrops.push(region);
@@ -439,7 +440,9 @@ pub(super) async fn capture_filtered(
                         frame.captured_at,
                     );
                     pixels.streaming_mask_verified = frame.streaming_mask_verified;
-                    return Ok(black_if_geometry_changed(monitor, &geometry, pixels));
+                    return Ok(mark_unverified_if_geometry_changed(
+                        monitor, &geometry, pixels,
+                    ));
                 }
                 Err(error) => tracing::warn!(
                     monitor_id = monitor.id(),
@@ -574,7 +577,7 @@ async fn capture_streaming_cpu(
         privacy
             .redaction_work
             .record(candidate.system_relative_time);
-        let image = if let Some(masks) = masks {
+        let image = if let Some(masks) = masks.filter(|m| !m.is_empty()) {
             let mut rgba = candidate
                 .image
                 .as_rgba8()
@@ -585,7 +588,8 @@ async fn capture_streaming_cpu(
             }
             DynamicImage::ImageRgba8(rgba)
         } else {
-            opaque_black(candidate.image.width(), candidate.image.height())
+            // The decoded frame cache retains the original for unchanged frames.
+            candidate.image.clone()
         };
         Ok::<_, anyhow::Error>(pixels(
             image,
@@ -598,25 +602,17 @@ async fn capture_streaming_cpu(
     })
     .await
     .context("Windows streaming mask worker failed")??;
-    Ok(black_if_geometry_changed(monitor, &geometry, result))
-}
-
-fn opaque_black(width: u32, height: u32) -> DynamicImage {
-    DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-        width,
-        height,
-        image::Rgba([0, 0, 0, 255]),
+    Ok(mark_unverified_if_geometry_changed(
+        monitor, &geometry, result,
     ))
 }
 
-fn black_if_geometry_changed(
+fn mark_unverified_if_geometry_changed(
     monitor: &SafeMonitor,
     admitted: &std::sync::Arc<MonitorData>,
     mut frame: super::CapturedPixels,
 ) -> super::CapturedPixels {
     if !std::sync::Arc::ptr_eq(admitted, &monitor.streaming_geometry()) {
-        frame.image = opaque_black(frame.image.width(), frame.image.height());
-        frame.snapshot_image = None;
         frame.streaming_mask_verified = false;
     }
     frame

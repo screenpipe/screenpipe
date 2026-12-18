@@ -18,8 +18,10 @@ one-shot dispatch, execution is independent of the dispatching computer.
 Build the image from a supported Windows 11 desktop base and include:
 
 - an enabled interactive console desktop with RDP disabled;
-- Codex CLI, Git, Git LFS, PowerShell 7, Bun, Node.js, Rust/Cargo, sccache,
-  Visual Studio Build Tools, LLVM/libclang, CMake, Ninja, 7-Zip, jq, and FFmpeg;
+- Codex CLI, Git, Git LFS, PowerShell 7, Python 3 (`python.exe` / `python3.exe`
+  ahead of `WindowsApps`), Bun, Node.js, Rust/Cargo, sccache,
+  Visual Studio Build Tools, LLVM/libclang, CMake, Ninja, 7-Zip, jq, FFmpeg, and
+  pre-seeded Tauri NSIS 3.11;
 - Screenpipe's autonomous bootstrap/worker/dispatcher, evidence recorder, and
   credential-isolated Codex launcher;
 - long-path support and the machine environment expected by Screenpipe builds;

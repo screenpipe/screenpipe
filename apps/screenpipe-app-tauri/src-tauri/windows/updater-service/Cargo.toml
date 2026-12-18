@@ -1,0 +1,38 @@
+# screenpipe — AI that knows everything you've seen, said, or heard
+# https://screenpipe.com
+
+[package]
+name = "screenpipe-updater"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+# Installed acceptance fixtures may substitute a disposable updater trust root
+# and skip EV Authenticode chain checks on unsigned local fixture installers.
+# Release packaging does not enable this feature.
+updater-e2e = []
+
+[[bin]]
+name = "screenpipe-updater"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+minisign-verify = "0.2"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-service = "0.8.1"
+
+[dependencies.windows]
+version = "0.58"
+features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Environment",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Threading",
+]

@@ -75,6 +75,14 @@ ${StrLoc}
 !define UNINSTALLERSIGNCOMMAND "{{uninstaller_sign_cmd}}"
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
+; Only the legacy "screenpipe enterprise" package uses the private sp-desktop.exe
+; basename to prevent immutable classic machine builds from taking over a user
+; install. Unified "screenpipe" installs preserve screenpipe-app.exe across scopes.
+!if "${PRODUCTNAME}" == "screenpipe enterprise"
+  !define SP_USER_MAIN_BINARY "${SCREENPIPE_USER_MAIN_BINARY}"
+!else
+  !define SP_USER_MAIN_BINARY "${MAINBINARYNAME}.exe"
+!endif
 
 Var PassiveMode
 Var UpdateMode
@@ -601,7 +609,7 @@ FunctionEnd
 !if "${INSTALLMODE}" == "both"
 Function SetCurrentUserScope
   StrCpy $InstallScope "current"
-  StrCpy $InstalledMainBinaryName "${SCREENPIPE_USER_MAIN_BINARY}"
+  StrCpy $InstalledMainBinaryName "${SP_USER_MAIN_BINARY}"
   SetShellVarContext current
   StrCpy $CurrentUserDefaultDir "$LOCALAPPDATA\${PRODUCTNAME}"
 FunctionEnd
@@ -610,7 +618,10 @@ Function SetAllUsersScope
   StrCpy $InstallScope "all"
   StrCpy $InstalledMainBinaryName "${MAINBINARYNAME}.exe"
   SetShellVarContext all
-  ${If} ${RunningX64}
+  ReadEnvStr $AllUsersDefaultDir "ProgramW6432"
+  ${If} $AllUsersDefaultDir != ""
+    StrCpy $AllUsersDefaultDir "$AllUsersDefaultDir\${PRODUCTNAME}"
+  ${ElseIf} ${RunningX64}
     StrCpy $AllUsersDefaultDir "$PROGRAMFILES64\${PRODUCTNAME}"
   ${Else}
     StrCpy $AllUsersDefaultDir "$PROGRAMFILES\${PRODUCTNAME}"
@@ -629,9 +640,52 @@ Function DetectExplicitAllUsersChoice
     StrCpy $0 $0 $1
   ${EndIf}
   StrCpy $0 "$0 "
+  ${StrLoc} $1 $0 " /SPCURRENTUSER " ">"
+  ${If} $1 != ""
+    Return
+  ${EndIf}
   ${StrLoc} $1 $0 " /SPALLUSERS " ">"
   ${If} $1 != ""
     StrCpy $ExplicitAllUsers 1
+    Return
+  ${EndIf}
+  ; Services and MDM agents running as NT AUTHORITY\SYSTEM (S-1-5-18,
+  ; WinLocalSystemSid = 22) have no interactive user profile; install
+  ; machine-wide in Program Files rather than systemprofile\AppData\Local
+  ; unless an explicit /D= outside Program Files was requested.
+  ; Ordinary elevated human administrators are NOT S-1-5-18 and stay per-user
+  ; unless /SPALLUSERS or "For all users" is explicitly chosen.
+  ${If} $IncomingInstallDir != ""
+    ReadEnvStr $3 "ProgramW6432"
+    ${If} $3 == ""
+      ${If} ${RunningX64}
+        StrCpy $3 "$PROGRAMFILES64"
+      ${Else}
+        StrCpy $3 "$PROGRAMFILES"
+      ${EndIf}
+    ${EndIf}
+    StrCpy $3 "$3\"
+    StrLen $4 $3
+    StrCpy $5 $IncomingInstallDir $4
+    System::Call 'kernel32::lstrcmpiW(w r5, w r3) i.r6'
+    ${If} $6 != 0
+      Return
+    ${EndIf}
+  ${EndIf}
+  System::Alloc 68
+  Pop $0
+  ${If} $0 P<> 0
+    StrCpy $1 68
+    System::Call 'advapi32::CreateWellKnownSid(i 22, p 0, p r0, *i r1r1) i.r2'
+    ${If} $2 != 0
+      StrCpy $2 0
+      System::Call 'advapi32::CheckTokenMembership(p 0, p r0, *i .r2) i.r1'
+      ${If} $1 != 0
+      ${AndIf} $2 != 0
+        StrCpy $ExplicitAllUsers 1
+      ${EndIf}
+    ${EndIf}
+    System::Free $0
   ${EndIf}
 FunctionEnd
 
@@ -695,7 +749,7 @@ Function DetectExistingInstall
       StrCpy $UserLegacyInstallDir $4
       ReadRegStr $UserLegacyMainBinaryName HKCU "${UNINSTKEY}" "MainBinaryName"
       ${If} $UserLegacyMainBinaryName == ""
-      ${OrIf} $UserLegacyMainBinaryName == "${SCREENPIPE_USER_MAIN_BINARY}"
+      ${OrIf} $UserLegacyMainBinaryName == "${SP_USER_MAIN_BINARY}"
         ; A repeated update must continue repairing owned links left behind by
         ; a classic per-user install even after metadata names the new binary.
         StrCpy $UserLegacyMainBinaryName "${MAINBINARYNAME}.exe"
@@ -1103,11 +1157,7 @@ Function .onInit
       ${ElseIf} $InstallScope == "current"
         StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"
       ${Else}
-        ${If} ${RunningX64}
-          StrCpy $INSTDIR "$PROGRAMFILES64\${PRODUCTNAME}"
-        ${Else}
-          StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
-        ${EndIf}
+        StrCpy $INSTDIR $AllUsersDefaultDir
       ${EndIf}
     !else
       Call RestorePreviousInstallLocation
@@ -1252,15 +1302,15 @@ Section Install
 
   ; Copy main executable
   ${If} $InstallScope == "current"
-    File /oname=${SCREENPIPE_USER_MAIN_BINARY} "${MAINBINARYSRCPATH}"
+    File /oname=${SP_USER_MAIN_BINARY} "${MAINBINARYSRCPATH}"
   ${Else}
     File "${MAINBINARYSRCPATH}"
+    ReadEnvStr $2 "ProgramData"
     ${If} $ExplicitAllUsers = 1
-      ; Both signed helpers are built beside the Enterprise executable before bundling.
-      !searchreplace SP_SERVICE_SOURCE "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "screenpipe-persistence-supervisor.exe"
-      !searchreplace SP_REMOVER_SOURCE "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "remove-screenpipe-persistence.exe"
-      File /oname=screenpipe-persistence-supervisor.exe "${SP_SERVICE_SOURCE}"
-      File /oname=remove-screenpipe-persistence.exe "${SP_REMOVER_SOURCE}"
+    ${OrIf} ${FileExists} "$2\screenpipe\updater\enabled"
+      ; The signed on-demand updater helper is built beside the Enterprise executable before bundling.
+      !searchreplace SP_UPDATER_SOURCE "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "screenpipe-updater.exe"
+      File /oname=screenpipe-updater.exe "${SP_UPDATER_SOURCE}"
     ${EndIf}
   ${EndIf}
 
@@ -1473,7 +1523,7 @@ Function un.onInit
       ${EndIf}
     ${Else}
       SetShellVarContext current
-      StrCpy $InstalledMainBinaryName "${SCREENPIPE_USER_MAIN_BINARY}"
+      StrCpy $InstalledMainBinaryName "${SP_USER_MAIN_BINARY}"
     ${EndIf}
   !else
     StrCpy $InstalledMainBinaryName "${MAINBINARYNAME}.exe"
@@ -1510,8 +1560,7 @@ Section Uninstall
   Delete "$INSTDIR\$InstalledMainBinaryName"
 
   ${If} $InstalledMainBinaryName == "${MAINBINARYNAME}.exe"
-    Delete "$INSTDIR\screenpipe-persistence-supervisor.exe"
-    Delete "$INSTDIR\remove-screenpipe-persistence.exe"
+    Delete "$INSTDIR\screenpipe-updater.exe"
   ${EndIf}
 
   ; Delete resources

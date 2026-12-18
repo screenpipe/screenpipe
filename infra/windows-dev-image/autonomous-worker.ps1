@@ -15,7 +15,8 @@ $manifestPath = Join-Path $resultRoot 'evidence.json'
 $finalPath = Join-Path $resultRoot 'codex-final.md'
 $agentLog = Join-Path $resultRoot 'codex.jsonl'
 $agentError = Join-Path $resultRoot 'codex.stderr.log'
-$recorder = $null
+$demoScriptPath = Join-Path $workerRoot 'acceptance-demo.ps1'
+$demoRunnerPath = Join-Path $workerRoot 'record-acceptance-demo.ps1'
 $resultState = 'failed'
 $failure = $null
 $prUrl = $null
@@ -106,7 +107,7 @@ function Wait-InteractiveDesktop {
       $_.SessionId -eq $sessionId -and $_.ProcessName -match '^(CloudExperienceHost|CloudExperienceHostBroker|oobe|WWAHost)'
     }
     if ($explorer -and -not $oobeUi) {
-      Start-Sleep -Seconds 15
+      Start-Sleep -Seconds 3
       return
     }
     Start-Sleep -Seconds 2
@@ -114,48 +115,40 @@ function Wait-InteractiveDesktop {
   throw 'interactive Explorer desktop did not become ready after OOBE UI exited'
 }
 
-function Start-DesktopRecorder {
-  $lastExitCode = $null
-  foreach ($attempt in 1..30) {
-    Remove-Item $videoPath -Force -ErrorAction SilentlyContinue
-    Remove-Item $recorderLog -Force -ErrorAction SilentlyContinue
-    $startInfo = New-Object Diagnostics.ProcessStartInfo
-    $startInfo.FileName = 'ffmpeg.exe'
-    $startInfo.Arguments = "-y -loglevel error -f gdigrab -framerate 15 -draw_mouse 1 -i desktop -c:v libx264 -preset ultrafast -pix_fmt yuv420p `"$videoPath`""
-    $startInfo.UseShellExecute = $false
-    $startInfo.RedirectStandardInput = $true
-    $startInfo.RedirectStandardError = $false
-    $startInfo.CreateNoWindow = $true
-    $startInfo.EnvironmentVariables['FFREPORT'] = "file=$recorderLog`:level=32"
-    $process = New-Object Diagnostics.Process
-    $process.StartInfo = $startInfo
-    if (-not $process.Start()) { throw 'desktop recorder did not start' }
-    Start-Sleep -Seconds 2
-    if (-not $process.HasExited) { return $process }
-    $lastExitCode = $process.ExitCode
-    if ($attempt -lt 30) { Start-Sleep -Seconds 2 }
+function Assert-ValidAcceptanceVideo([string] $Path) {
+  if (-not (Test-Path -LiteralPath $Path)) {
+    throw "acceptance video was not produced at $Path; write $demoScriptPath (or run $demoRunnerPath) to record a 5-180s visible feature demonstration"
   }
-  $detail = if (Test-Path $recorderLog) { (Get-Content $recorderLog -Tail 20 | Out-String).Trim() } else { '' }
-  throw "desktop recorder did not become ready; last exit code $lastExitCode`: $detail"
-}
-
-function Stop-DesktopRecorder([Diagnostics.Process] $Process) {
-  if (-not $Process -or $Process.HasExited) { return }
-  $Process.StandardInput.WriteLine('q')
-  if (-not $Process.WaitForExit(30000)) { $Process.Kill(); $Process.WaitForExit() }
-  if ($Process.ExitCode -ne 0) { throw "desktop recorder exited with code $($Process.ExitCode)" }
+  $probeJson = & ffprobe.exe -v error -select_streams v:0 -show_entries stream=codec_name -show_entries format=duration -of json $Path | Out-String
+  if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($probeJson)) {
+    throw "ffprobe failed to inspect acceptance video $Path"
+  }
+  $probe = $probeJson | ConvertFrom-Json
+  $codec = if ($probe.streams -and $probe.streams.Count -gt 0) { $probe.streams[0].codec_name } else { $null }
+  if ($codec -ne 'h264') {
+    throw "acceptance video must contain an h264 stream (found: $codec)"
+  }
+  $duration = 0.0
+  if (-not [double]::TryParse([string]$probe.format.duration, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$duration)) {
+    throw "acceptance video has unreadable duration: $($probe.format.duration)"
+  }
+  if ($duration -lt 4.0 -or $duration -gt 180.0) {
+    throw "acceptance video duration (${duration}s) must be between 4s and 180s and show ONLY the live feature demonstration, never a full-session idle desktop recording"
+  }
+  Write-Host ("Validated acceptance demo video: {0:N1}s ({1})" -f $duration, $codec)
 }
 
 try {
   Wait-InteractiveDesktop
   (New-Object -ComObject WScript.Shell).SendKeys('{ESC}')
-  Start-Sleep -Seconds 2
+  Start-Sleep -Seconds 1
   Write-Host "SCREENPIPE AUTONOMOUS WINDOWS TASK: $($task.taskId)"
   Write-Host "Base: $($task.baseSha)"
   Write-Host "Branch: $($task.branch)"
   Write-Host 'No inbound desktop session is attached. This console and recording are VM-owned.'
   if ($task.autonomousVisualTask -ne $true) { throw 'task must require autonomous visual evidence' }
-  $recorder = Start-DesktopRecorder
+  Remove-Item -LiteralPath $demoScriptPath -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $videoPath -Force -ErrorAction SilentlyContinue
 
   $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
   $env:Path = "$machinePath;C:\ProgramData\chocolatey\bin;$env:Path"
@@ -178,14 +171,23 @@ try {
   }
   Invoke-Checked 'gh.exe' @('auth', 'setup-git')
 
-  Invoke-Checked 'git.exe' @('-C', $repository, 'fetch', '--force', $task.pushRemote, $task.baseSha)
+  $fetchRefs = @($task.baseSha)
+  if ($task.resumeLocalHead -and $task.resumeLocalHead -ne $task.baseSha) {
+    $fetchRefs += $task.resumeLocalHead
+  }
+  Invoke-Checked 'git.exe' (@('-C', $repository, '-c', 'gc.auto=0', 'fetch', '--force', '--no-tags', '--depth=200', $task.pushRemote) + $fetchRefs)
+  & git.exe -C $repository cat-file -e "$($task.baseSha)^{commit}"
+  if ($LASTEXITCODE -ne 0) { throw "base commit is not present in the guest repository: $($task.baseSha)" }
   $startCommit = $task.baseSha
   if ($task.resumeLocalHead) {
-    Invoke-Checked 'git.exe' @('-C', $repository, 'fetch', '--force', $task.pushRemote, $task.resumeLocalHead)
     & git.exe -C $repository cat-file -e "$($task.resumeLocalHead)^{commit}"
     if ($LASTEXITCODE -ne 0) { throw "resume commit is not present in the guest repository: $($task.resumeLocalHead)" }
     & git.exe -C $repository merge-base --is-ancestor $task.baseSha $task.resumeLocalHead
-    if ($LASTEXITCODE -ne 0) { throw 'resume commit does not descend from the requested base' }
+    if ($LASTEXITCODE -ne 0) {
+      Invoke-Checked 'git.exe' (@('-C', $repository, '-c', 'gc.auto=0', 'fetch', '--force', '--no-tags', '--unshallow', $task.pushRemote) + $fetchRefs)
+      & git.exe -C $repository merge-base --is-ancestor $task.baseSha $task.resumeLocalHead
+      if ($LASTEXITCODE -ne 0) { throw 'resume commit does not descend from the requested base' }
+    }
     $startCommit = $task.resumeLocalHead
     Write-Host "Resuming guest commit: $startCommit"
   }
@@ -209,6 +211,13 @@ Execution contract:
 - Change image provisioning, dispatch tooling, skills, and references only when needed for the user request above.
 - Use the immutable image and exact task blob model; do not clone or modify the release builder.
 - Run the narrowest checks that prove the requested behavior and git diff --check. Use repository-supported wrappers for src-tauri, never raw Cargo or Tauri.
+- Combine multiple src-tauri test filters into a single 'bun run test:tauri "<filterA>|<filterB>" -- --nocapture' call so pre_build.js and linking run once instead of N times.
+- Prefer pwsh.exe (PowerShell 7) for interactive commands; in .ps1 scripts executed by powershell.exe (Windows PowerShell 5.1 / .NET Framework), avoid .NET Core-only APIs such as [IO.Path]::GetRelativePath.
+- Non-interactive Tauri signing ('bun tauri signer generate --ci' / 'bun tauri signer sign') requires a non-empty '--password' / 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD'; empty passwords block on stdin.
+- For multi-matrix installer scripts, compile fixtures once and pass '-InstallOnly' on subsequent matrices rather than rebuilding installers per matrix.
+- REQUIRED ACCEPTANCE VIDEO (4s to 180s MAX): Nothing is recorded while you build or debug. Once the feature works and tests pass, write a self-contained PowerShell demo script at '$demoScriptPath' (outside the git repo) and run:
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$demoRunnerPath" -DemoScript "$demoScriptPath" -OutputPath "$videoPath" -RecorderLog "$recorderLog"
+  The demo MUST visibly show the actual feature working on screen (open the real app UI / installer / Windows service state / before-and-after behavior in a visible window with brief pauses so a human reviewer can read it). Never record builds, unit-test compilation, or an empty desktop. Videos shorter than 4s or longer than 180s are rejected.
 - Do not push or open the PR yourself; leave the intended changes committed and the worktree clean. The outer worker performs deterministic delivery after validation.
 - Finish with a concise summary and exact test results.
 "@
@@ -241,11 +250,16 @@ exit /b %ERRORLEVEL%
     if ($errors.Count) { $parseFailed = $true; $errors | ForEach-Object { Write-Error $_.Message } }
   }
   if ($parseFailed) { throw 'PowerShell parsing failed' }
-  Invoke-Checked 'bash.exe' @('-n', (Join-Path $repository 'infra/windows-dev-image/build.sh'), (Join-Path $repository 'infra/windows-dev-image/dispatch-autonomous.sh'))
+  Invoke-Checked 'bash.exe' @('-n', (Join-Path $repository 'infra/windows-dev-image/build.sh'), (Join-Path $repository 'infra/windows-dev-image/dispatch-autonomous.sh'), (Join-Path $repository 'infra/windows-dev-image/select-vm-placement.sh'))
   Invoke-Checked 'git.exe' @('-C', $repository, 'diff', '--check', "$($task.baseSha)..HEAD")
   $testedHead = (git.exe -C $repository rev-parse HEAD).Trim()
   $testedTree = (git.exe -C $repository rev-parse 'HEAD^{tree}').Trim()
   if ((git.exe -C $repository status --porcelain)) { throw 'worktree is dirty after autonomous development' }
+
+  if (-not (Test-Path -LiteralPath $videoPath) -and (Test-Path -LiteralPath $demoScriptPath)) {
+    Invoke-Checked 'powershell.exe' @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $demoRunnerPath, '-DemoScript', $demoScriptPath, '-OutputPath', $videoPath, '-RecorderLog', $recorderLog)
+  }
+  Assert-ValidAcceptanceVideo $videoPath
 
   # Native work can outlive GitHub's one-hour installation token. Mint again
   # immediately before delivery; never retain a long-lived personal token.
@@ -268,7 +282,6 @@ exit /b %ERRORLEVEL%
     throw "read-only evidence URL generation failed with code $azExitCode`: $azFailure"
   }
   $videoUrl = $videoUrlOutput.Trim()
-  if (-not $recorder -or $recorder.HasExited) { throw 'desktop recorder exited before PR evidence delivery' }
 
   $prBodyPath = Join-Path $resultRoot 'pr-body.md'
   @"
@@ -307,19 +320,11 @@ $($task.prBody)
   }
   $prUrl = $prUrlOutput.Trim()
   Write-Host "PULL REQUEST CREATED BY VM: $prUrl"
-  $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
-  if (Test-Path $edge) {
-    Start-Process $edge -ArgumentList @('--no-first-run', '--disable-features=msEdgeFirstRunExperience', $prUrl)
-  } else {
-    Start-Process $prUrl
-  }
-  Start-Sleep -Seconds 20
   $resultState = 'succeeded'
 } catch {
   $failure = $_.Exception.Message
   Write-Error $failure
 } finally {
-  try { Stop-DesktopRecorder $recorder } catch { if (-not $failure) { $failure = $_.Exception.Message; $resultState = 'failed' } }
   $videoSha = if (Test-Path $videoPath) { (Get-FileHash $videoPath -Algorithm SHA256).Hash.ToLowerInvariant() } else { $null }
   $manifest = [ordered]@{
     taskId = $task.taskId
@@ -362,6 +367,6 @@ $($task.prBody)
   $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
   Set-ItemProperty $winlogon AutoAdminLogon '0' -ErrorAction SilentlyContinue
   Remove-ItemProperty $winlogon DefaultPassword -ErrorAction SilentlyContinue
-  Start-Sleep -Seconds 5
+  Start-Sleep -Seconds 1
   Stop-Computer -Force
 }

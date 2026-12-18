@@ -58,5 +58,6 @@
   {"policyKey": "localRetentionMode", "deviceKey": "localRetentionMode", "apply": "engine", "kind": "enum", "values": ["media", "lean", "all"], "defaultValue": "media"},
   {"policyKey": "listen_on_lan", "deviceKey": "listenOnLan", "apply": "engine", "kind": "boolean", "defaultValue": false},
   {"policyKey": "analyticsEnabled", "deviceKey": "analyticsEnabled", "apply": "engine", "kind": "boolean", "defaultValue": true},
+  {"policyKey": "keepSearchAvailableAfterQuit", "deviceKey": "keepSearchAvailableAfterQuit", "apply": "live", "kind": "boolean", "defaultValue": true},
   {"policyKey": "autoStartEnabled", "deviceKey": "autoStartEnabled", "apply": "live", "kind": "boolean", "trueOnly": true}
 ]

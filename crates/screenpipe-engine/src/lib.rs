@@ -22,9 +22,12 @@
 //!
 //! Invariants worth knowing before you change anything here:
 //!
-//! - Capture must fail closed. When a fault is detected (disk, permission,
-//!   database hard fault) the recorder stops and stays stopped until something
-//!   explicitly proves it can resume. Never "recover" by resuming optimistically.
+//! - Hard storage and permission faults stop the recorder. When disk, OS
+//!   permission, or a database hard fault is detected, the recorder stops and
+//!   stays stopped until something explicitly proves it can resume. Privacy and
+//!   content filters are different: only block or redact confirmed matches, and
+//!   never drop or black out captures because an app, window, or URL could not
+//!   be confirmed.
 //! - Health is derived from observed progress, not from a process being alive.
 //!   A running thread that produced no frame is unhealthy.
 //! - All database writes go through `screenpipe-db`, which serializes through

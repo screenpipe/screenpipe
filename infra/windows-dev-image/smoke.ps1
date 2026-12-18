@@ -14,8 +14,10 @@ $required = @(
   'C:\screenpipe-dev\with-openai-key.ps1',
   'C:\screenpipe-dev\autonomous-bootstrap.ps1',
   'C:\screenpipe-dev\autonomous-worker.ps1',
+  'C:\screenpipe-dev\record-acceptance-demo.ps1',
   'C:\screenpipe-dev\github-app-token.mjs',
   'C:\screenpipe-dev\dispatch-autonomous.sh',
+  'C:\screenpipe-dev\select-vm-placement.sh',
   'C:\Users\Public\Desktop\screenpipe-record-desktop.ps1',
   'C:\Tools\bun\bun.exe',
   'C:\Tools\cargo\bin\cargo.exe',
@@ -34,6 +36,7 @@ $commands = @(
   'C:\Tools\cargo\bin\rustc.exe --version',
   'C:\Tools\cargo\bin\cargo.exe --version',
   'C:\Tools\sccache\sccache.exe --version',
+  'python.exe --version',
   'ffmpeg.exe -version'
 )
 foreach ($command in $commands) {

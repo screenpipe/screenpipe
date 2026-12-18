@@ -9,7 +9,7 @@ import posthog from "posthog-js";
 import { useSettings } from "@/lib/hooks/use-settings";
 import { screenpipeWebUrl } from "@/lib/web-url";
 import {
-  readOnboardingCheckoutStatus,
+  type OnboardingCheckoutStatus,
   submitHostedCheckoutStart,
 } from "@/lib/onboarding-checkout-navigation";
 import type { AppUser } from "@/lib/app-entitlement";
@@ -25,14 +25,12 @@ const HOSTED_CHECKOUT_URL = screenpipeWebUrl(
 const CHECKOUT_POLL_INTERVAL_MS = 3_000;
 const CHECKOUT_MAX_POLL_ATTEMPTS = 10;
 
-function checkoutStatus() {
-  if (typeof window === "undefined") return null;
-  return readOnboardingCheckoutStatus(window.location.search);
-}
-
 export default function PlanSelectionStep({
   handleNextSlide,
+  returnStatus,
 }: {
+  // The page retains this across status reloads after we clean the URL.
+  returnStatus: OnboardingCheckoutStatus;
   handleNextSlide: () => void | Promise<void>;
 }) {
 
@@ -40,7 +38,6 @@ export default function PlanSelectionStep({
   const locale = useUiLocale();
   const { settings, loadUser } = useSettings();
   const user = settings.user as AppUser | null | undefined;
-  const [returnStatus] = useState(checkoutStatus);
   const [busy, setBusy] = useState(returnStatus !== "cancelled");
   const [error, setError] = useState<string | null>(null);
   const [returnRecoveryFinished, setReturnRecoveryFinished] = useState(
@@ -90,9 +87,9 @@ export default function PlanSelectionStep({
   }, [userToken, locale]);
 
   useEffect(() => {
-    if (returnStatus !== null) return;
+    if (returnStatus !== null || checkoutResolved) return;
     startCheckout();
-  }, [returnStatus, startCheckout]);
+  }, [checkoutResolved, returnStatus, startCheckout]);
 
   useEffect(() => {
     if (returnStatus !== "complete") return;

@@ -518,11 +518,7 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
                         pixel_outcome: "preserved_when_privacy_allows",
                     }
                     .report();
-                    return Ok(if url_policy_requires_fresh {
-                        TreeWalkResult::Skipped(SkipReason::BlockedUrl)
-                    } else {
-                        TreeWalkResult::NotFound
-                    });
+                    return Ok(TreeWalkResult::NotFound);
                 }
             }
         }
@@ -567,11 +563,7 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
                     uia.stop_retained_capture(&mut failed);
                 }
                 *retained_identity = None;
-                return Ok(if url_policy_requires_fresh {
-                    TreeWalkResult::Skipped(SkipReason::BlockedUrl)
-                } else {
-                    TreeWalkResult::NotFound
-                });
+                return Ok(TreeWalkResult::NotFound);
             }
         };
         let url_policy_enabled = url_policy_requires_fresh;
@@ -579,6 +571,10 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
             .retained
             .as_ref()
             .and_then(|stats| stats.fresh_url.clone());
+        let document_found = captured
+            .retained
+            .as_ref()
+            .is_some_and(|stats| stats.document_found);
         if let Some(stats) = captured.retained.as_ref() {
             debug!(
                 provider_calls = stats.calls,
@@ -589,15 +585,6 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
                 slice_ms = slice_timeout.as_millis() as u64,
                 "uia retained capture slice"
             );
-            if url_policy_enabled && !stats.url_fresh {
-                return Ok(TreeWalkResult::Skipped(
-                    if stats.document_pending_discovery {
-                        SkipReason::UrlPending
-                    } else {
-                        SkipReason::BlockedUrl
-                    },
-                ));
-            }
         }
         let root = captured.root;
         let truncation_reason = if captured
@@ -649,10 +636,14 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
             &mut semantic_nodes,
             &mut walk_index,
         );
-        if url_policy_enabled {
-            // The freshly read committed Document value is authoritative for URL
-            // policy. A retained Document value may lag same-title navigation.
-            browser_url = fresh_policy_url;
+        if let Some(fresh_url) = fresh_policy_url {
+            // Prefer the freshly read committed Document value so a retained
+            // Document node cannot lag same-title navigation.
+            browser_url = Some(fresh_url);
+        } else if url_policy_enabled && !document_found {
+            // Document identity changed or is still awaiting discovery; clear any
+            // stale retained URL rather than blocking an unconfirmed tab.
+            browser_url = None;
         }
 
         if hit_ignored_extension {

@@ -35,16 +35,40 @@ one-time image build is required.
    and private task/evidence blobs. Never copy host credentials into it.
 3. Let the VM fetch and verify the exact requested Git revision. Do not retain
    a controller process or connect an operator desktop after dispatch.
+   For Windows-only changes, do **not** block dispatch on a cold full-app macOS
+   `bun run test:tauri` compile in a fresh worktree: run fast local checks
+   (`bun test`, isolated helper crate `cargo test -p <crate>`, `git diff --check`),
+   push the branch, and dispatch with `RESUME_LOCAL_HEAD=<sha>` immediately.
 4. Use only repository-supported native commands. For `src-tauri`, run
-   `bun run test:tauri <one-filter> -- --nocapture`; never raw Cargo or Tauri.
-5. Test observable behavior, including every branch of the product invariant,
+   `bun run test:tauri "<filterA>|<filterB>" -- --nocapture` (combine multiple
+   filters into a **single** invocation so `pre_build.js`, `bun install`, and
+   linking run once); never run raw Cargo or Tauri.
+5. Avoid known Windows runtime traps inside guest scripts and prompts:
+   - Prefer `pwsh.exe` (PowerShell 7) for ad-hoc commands; in `.ps1` scripts run
+     by `powershell.exe` (Windows PowerShell 5.1 / .NET Framework), do not call
+     .NET Core-only APIs such as `[IO.Path]::GetRelativePath`.
+   - `bun tauri signer generate --ci` and `bun tauri signer sign` require a
+     non-empty `--password` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; empty
+     passwords hang waiting on stdin.
+   - In multi-matrix NSIS scripts (`windows-enterprise-installer.integration.ps1`),
+     compile fixtures on the first matrix and pass `-InstallOnly` on subsequent
+     matrices so installers are not rebuilt per matrix.
+   - If `dispatch-autonomous.sh` warns that the image's `provisioning-commit` is
+     `>250` commits stale, rebuild and validate a fresh dev image with
+     `./infra/windows-dev-image/build.sh` so `C:\spdev` and `sccache` stay warm.
+6. Test observable behavior, including every branch of the product invariant,
    rather than merely proving compilation or matching source text.
-6. Record the VM-owned console desktop and upload durable logs, native exit
-   code, video, and exact tested SHA before delivery.
-7. When delivery is authorized, the VM uses its GitHub App installation to
+7. Record a **focused 4–180s feature demonstration** (`record-acceptance-demo.ps1`)
+   ONLY after builds and tests succeed — **never** record during `git fetch`,
+   Rust compilation, or background Codex execution. The video must visibly show
+   the actual feature working on the console desktop (app window, installer,
+   service transition, or live before/after walkthrough); `autonomous-worker.ps1`
+   verifies `acceptance.mp4` with `ffprobe.exe` and rejects missing or `>180s`
+   recordings before delivery.
+8. When delivery is authorized, the VM uses its GitHub App installation to
    push a branch in the installed repository, create the PR, and
    updates its body with the durable video link and tested SHA.
-8. The VM clears runtime credentials and shuts itself down even after failure.
+9. The VM clears runtime credentials and shuts itself down even after failure.
    Delete the exact disposable resources later; keep the immutable image.
 
 This workflow never authorizes publishing an app release, tag, updater

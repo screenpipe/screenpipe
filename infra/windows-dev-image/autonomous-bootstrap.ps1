@@ -47,6 +47,7 @@ function Receive-TaskBlob([string] $Name, [string] $Destination) {
 New-Item -ItemType Directory -Force -Path $workerRoot | Out-Null
 Receive-TaskBlob 'autonomous-worker.ps1' (Join-Path $workerRoot 'autonomous-worker.ps1')
 Receive-TaskBlob 'autonomous-bootstrap.ps1' (Join-Path $workerRoot 'autonomous-bootstrap.ps1')
+Receive-TaskBlob 'record-acceptance-demo.ps1' (Join-Path $workerRoot 'record-acceptance-demo.ps1')
 Receive-TaskBlob 'dispatch-autonomous.sh' (Join-Path $workerRoot 'dispatch-autonomous.sh')
 Receive-TaskBlob 'github-app-token.mjs' (Join-Path $workerRoot 'github-app-token.mjs')
 Receive-TaskBlob 'task.json' (Join-Path $workerRoot 'task.json')
@@ -83,5 +84,5 @@ Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Pr
 
 $password = $null
 $passwordChars = $null
-& shutdown.exe /r /t 10 /f /c 'Start Screenpipe autonomous Windows worker'
+& shutdown.exe /r /t 0 /f /c 'Start Screenpipe autonomous Windows worker'
 if ($LASTEXITCODE -ne 0) { throw "restart scheduling exited with code $LASTEXITCODE" }

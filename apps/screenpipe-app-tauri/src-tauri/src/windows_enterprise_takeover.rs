@@ -39,10 +39,11 @@ pub(crate) fn handoff_to_registered_user_install(arguments: &[String]) -> Result
 }
 
 fn handoff_to_registered_user_install_inner(arguments: &[String]) -> Result<bool, String> {
-    // Persistent Enterprise is owned by its protected supervisor and managed
-    // updater. Its marker identifies this exact executable; an unrelated HKCU
-    // ordinary registration must never redirect it out of that ownership path.
-    if crate::enterprise_persistence::installed() {
+    // Persistent Enterprise is owned by its protected supervisor, and explicit
+    // system-level installs are owned by the dormant ScreenpipeUpdater service.
+    // Their markers identify this exact executable; an unrelated HKCU ordinary
+    // registration must never redirect it out of that ownership path.
+    if crate::enterprise_persistence::installed() || crate::machine_updater::installed() {
         return Ok(false);
     }
     let registered_exe = match registered_user_enterprise_executable() {
@@ -549,15 +550,17 @@ pub(crate) fn executable_product_name(path: &Path) -> Result<Option<String>, Str
     if product_len == 0 || product.is_null() {
         return Ok(None);
     }
-    let product = unsafe {
-        std::slice::from_raw_parts(
-            product.cast::<u16>(),
-            product_len.saturating_sub(1) as usize,
-        )
+    let raw = unsafe {
+        std::slice::from_raw_parts(product.cast::<u16>(), product_len as usize)
     };
-    String::from_utf16(product)
+    decode_pe_utf16_string(raw)
         .map(Some)
         .map_err(|error| format!("{} has an invalid ProductName: {error}", path.display()))
+}
+
+fn decode_pe_utf16_string(raw: &[u16]) -> Result<String, std::string::FromUtf16Error> {
+    let nul_pos = raw.iter().position(|&unit| unit == 0).unwrap_or(raw.len());
+    String::from_utf16(&raw[..nul_pos])
 }
 
 pub(crate) fn is_takeover_log(name: &str) -> bool {
@@ -1618,5 +1621,16 @@ mod tests {
         assert!(report.contains("consumer_blocked"));
         assert!(report.contains("consumer_start_aborted"));
         assert!(!report.contains("private@example.com"));
+    }
+
+    #[test]
+    fn decode_pe_utf16_string_strips_word_aligned_trailing_nuls() {
+        let single_nul: Vec<u16> = "screenpipe enterprise".encode_utf16().chain([0]).collect();
+        let double_nul: Vec<u16> = "screenpipe".encode_utf16().chain([0, 0]).collect();
+        assert_eq!(
+            decode_pe_utf16_string(&single_nul).unwrap(),
+            "screenpipe enterprise"
+        );
+        assert_eq!(decode_pe_utf16_string(&double_nul).unwrap(), "screenpipe");
     }
 }

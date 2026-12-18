@@ -11,7 +11,6 @@ base_sha="${2:-}"
 prompt_file="${3:-}"
 resource_group="${AZURE_VM_RESOURCE_GROUP:-rg-spw-$task_id}"
 vm_name="${AZURE_VM_NAME:-spw-${task_id:0:10}}"
-location="${AZURE_LOCATION:-westus2}"
 image_id="${AZURE_IMAGE_VERSION_ID:-}"
 storage_account="${AZURE_STORAGE_ACCOUNT:-stscpwinrun975ec0}"
 storage_container="${AZURE_STORAGE_CONTAINER:-evidence}"
@@ -22,6 +21,8 @@ identity_resource_id="${AZURE_WORKER_IDENTITY_RESOURCE_ID:-}"
 branch="${GITHUB_HEAD_BRANCH:-codex/$task_id}"
 resume_local_head="${RESUME_LOCAL_HEAD:-}"
 allow_unvalidated_image_for_smoke="${ALLOW_UNVALIDATED_IMAGE_FOR_SMOKE:-false}"
+dispatch_succeeded=false
+created_resource_group=false
 
 if [[ ! "$task_id" =~ ^[a-z0-9][a-z0-9-]{2,39}$ ]]; then
   printf 'task ID must match [a-z0-9][a-z0-9-]{2,39}\n' >&2
@@ -56,8 +57,32 @@ if [[ "$resolved_sha" != "$base_sha" ]]; then
   exit 1
 fi
 
+provisioning_commit="$(az sig image-version show --ids "$image_id" --query 'tags."provisioning-commit"' --output tsv 2>/dev/null || true)"
+if [[ "$provisioning_commit" =~ ^[0-9a-f]{40}$ ]] && git -C "$repository_root" cat-file -e "${provisioning_commit}^{commit}" 2>/dev/null; then
+  drift_commits="$(git -C "$repository_root" rev-list --count "${provisioning_commit}..${base_sha}" 2>/dev/null || printf '0')"
+  if (( drift_commits > 250 )); then
+    printf 'warning: dev image cache (%s) is %s commits behind %s; run ./infra/windows-dev-image/build.sh to keep Rust builds warm\n' "${provisioning_commit:0:10}" "$drift_commits" "${base_sha:0:10}" >&2
+  fi
+fi
+
+if [[ "$(az group exists --name "$resource_group")" == 'true' ]]; then
+  printf 'task resource group already exists; use a unique task ID or resource group: %s\n' "$resource_group" >&2
+  exit 1
+fi
+
+read -r location vm_size < <(bash "$script_dir/select-vm-placement.sh" --image-id "$image_id")
+
 task_file="$(mktemp -t screenpipe-autonomous-task.XXXXXX.json)"
-cleanup() { command rm "$task_file"; }
+loader_file=""
+cleanup() {
+  status=$?
+  trap - EXIT
+  rm -f "$task_file" ${loader_file:+"$loader_file"}
+  if [[ "$dispatch_succeeded" != 'true' && "$created_resource_group" == 'true' ]]; then
+    az group delete --name "$resource_group" --yes --no-wait --only-show-errors --output none 2>/dev/null || true
+  fi
+  exit "$status"
+}
 trap cleanup EXIT
 jq -n \
   --arg taskId "$task_id" \
@@ -101,25 +126,25 @@ for file in \
   "$script_dir/autonomous-worker.ps1:autonomous-worker.ps1" \
   "$script_dir/github-app-token.mjs:github-app-token.mjs" \
   "$script_dir/autonomous-bootstrap.ps1:autonomous-bootstrap.ps1" \
-  "$script_dir/dispatch-autonomous.sh:dispatch-autonomous.sh"; do
+  "$script_dir/record-acceptance-demo.ps1:record-acceptance-demo.ps1" \
+  "$script_dir/dispatch-autonomous.sh:dispatch-autonomous.sh" \
+  "$script_dir/select-vm-placement.sh:select-vm-placement.sh"; do
   source_path="${file%%:*}"
   blob_name="${file##*:}"
   az storage blob upload --account-name "$storage_account" --container-name "$storage_container" --auth-mode "$storage_auth_mode" --name "$prefix/$blob_name" --file "$source_path" --overwrite false --only-show-errors --output none
 done
 
-if [[ "$(az group exists --name "$resource_group")" == 'true' ]]; then
-  printf 'task resource group already exists; use a unique task ID or resource group: %s\n' "$resource_group" >&2
-  exit 1
-fi
 admin_password="Sp!$(openssl rand -hex 24)aA9"
 az group create --name "$resource_group" --location "$location" --tags project=screenpipe-windows-dev-task environment=ephemeral task-id="$task_id" --output none
+created_resource_group=true
 az vm create \
   --resource-group "$resource_group" \
   --name "$vm_name" \
   --location "$location" \
   --image "$image_id" \
   --security-type TrustedLaunch \
-  --size "${AZURE_VM_SIZE:-Standard_D16s_v5}" \
+  --size "$vm_size" \
+  --storage-sku Premium_LRS \
   --admin-username screenpipe \
   --admin-password "$admin_password" \
   --assign-identity "$identity_resource_id" \
@@ -152,7 +177,6 @@ az vm auto-shutdown --resource-group "$resource_group" --name "$vm_name" --time 
 az vm update --resource-group "$resource_group" --name "$vm_name" --set tags.task-id="$task_id" tags.execution=autonomous tags.inbound-desktop=disabled --output none
 
 loader_file="$(mktemp -t screenpipe-autonomous-loader.XXXXXX.ps1)"
-trap 'command rm "$task_file" "$loader_file"' EXIT
 {
   sed -n '1,4p' "$script_dir/autonomous-bootstrap.ps1"
   printf '\n$bootstrap = @\x27\n'
@@ -161,5 +185,6 @@ trap 'command rm "$task_file" "$loader_file"' EXIT
 } >"$loader_file"
 
 az vm run-command invoke --resource-group "$resource_group" --name "$vm_name" --command-id RunPowerShellScript --scripts @"$loader_file" --only-show-errors --output none
-printf 'autonomous task dispatched: %s\n' "$task_id"
+dispatch_succeeded=true
+printf 'autonomous task dispatched: %s (location=%s size=%s)\n' "$task_id" "$location" "$vm_size"
 printf 'durable result prefix: https://%s.blob.core.windows.net/%s/%s/\n' "$storage_account" "$storage_container" "$prefix"
