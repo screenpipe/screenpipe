@@ -1044,11 +1044,25 @@ private func testDiscoveryPanels(shots: String) {
     guard let calls = render(TimelineMeetingBrowser(model: model, presented: .constant(true)),
                              size: CGSize(width: 470, height: 720)),
           let filters = render(TimelineFilterPicker(model: model, presented: .constant(true)),
-                               size: CGSize(width: 380, height: 300)) else {
+                               size: CGSize(width: 380, height: 380)) else {
         failures.append("timeline discovery panels did not render")
         return
     }
     write(calls, to: shots, name: "meetings")
+    if var call = model.meetings.first {
+        model.filters.appName = "Finder"
+        model.filters.meetingId = call.id
+        if let selected = render(TimelineFilterPicker(model: model, presented: .constant(true)),
+                                 size: CGSize(width: 380, height: 380)) {
+            write(selected, to: shots, name: "filters-selected")
+        }
+        call.speakers = ["Ada", "Sam", "Jo"]
+        let title = TimelineFilterPicker.meetingLabel(call)
+        expect(title.contains("Ada, Sam +1"), "long meeting rosters collapse")
+        expect(title.contains("\(call.durationMinutes) \(uiText("min"))"), "meeting length in filter")
+        call.speakers = []
+        expect(!TimelineFilterPicker.meetingLabel(call).hasSuffix(" · "), "anonymous meeting label")
+    }
     write(filters, to: shots, name: "filters")
     expect(stats(calls).nonBackgroundRatio > 0.01, "meeting actions are visible")
     expect(stats(filters).nonBackgroundRatio > 0.01, "filter controls are visible")

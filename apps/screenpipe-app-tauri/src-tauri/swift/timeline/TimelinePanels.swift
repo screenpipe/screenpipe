@@ -624,6 +624,15 @@ struct TimelineAppContextPopover: View {
 struct TimelineFilterPicker: View {
     @ObservedObject var model: TimelineViewModel
     @Binding var presented: Bool
+    @ObservedObject private var icons = TimelineIconStore.shared
+
+    static func meetingLabel(_ call: TimelineMeeting) -> String {
+        let names = call.speakers.filter { !$0.isEmpty }
+        let people = names.prefix(2).joined(separator: ", ") + (names.count > 2 ? " +\(names.count - 2)" : "")
+        let time = TimelineTheme.clockFormatter.string(from: call.start)
+        return [time, "\(call.durationMinutes) \(uiText("min"))", people]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 
     var body: some View {
         let facets = model.viewportFacetValues
@@ -635,12 +644,12 @@ struct TimelineFilterPicker: View {
                     .buttonStyle(.plain).font(.caption).disabled(!model.filters.isActive)
             }.frame(height: 26)
             Divider()
-            facet(uiText("App"), facets.apps, \.appName)
-            facet(uiText("Display"), facets.devices, \.deviceId)
-            facet(uiText("Website"), facets.domains, \.domain)
-            facet(uiText("Speaker"), facets.speakers, \.speaker)
-            facet(uiText("Tag"), model.viewportTags, \.tag)
-            facet(uiText("Meeting"), model.meetings.map(\.id), \.meetingId)
+            facet(uiText("App"), "macwindow", facets.apps, \.appName)
+            facet(uiText("Display"), "display", facets.devices, \.deviceId)
+            facet(uiText("Website"), "globe", facets.domains, \.domain)
+            facet(uiText("Speaker"), "person", facets.speakers, \.speaker)
+            facet(uiText("Tag"), "tag", model.viewportTags, \.tag)
+            facet(uiText("Meeting"), "person.2", model.meetings.map(\.id), \.meetingId)
             Divider()
             HStack {
                 Text("\(model.matchingIndices?.count ?? model.frames.count) " + uiText("moments"))
@@ -654,22 +663,33 @@ struct TimelineFilterPicker: View {
             }
         }
         .font(.system(size: 13))
-        .padding(14).frame(width: 312)
+        .padding(14).frame(width: 352)
         .timelinePanelSurface()
     }
 
-    private func facet(_ label: String, _ values: [String], _ key: WritableKeyPath<TimelineFilters, String?>) -> some View {
+    private func facet(_ label: String, _ symbol: String, _ values: [String], _ key: WritableKeyPath<TimelineFilters, String?>) -> some View {
         let current = model.filters[keyPath: key]
         let options = values + (current.map { values.contains($0) ? [] : [$0] } ?? [])
         func name(_ value: String) -> String {
             if key == \.meetingId, let meeting = model.meetings.first(where: { $0.id == value }) {
-                return TimelineTheme.clockFormatter.string(from: meeting.start)
+                return Self.meetingLabel(meeting)
             }
             return value
         }
+        func icon(_ value: String) -> Image {
+            if (key == \.appName || key == \.domain),
+               let source = icons.filterIcon(for: value, isDomain: key == \.domain),
+               let copy = source.copy() as? NSImage {
+                // AppKit menus use the image's intrinsic size. Never resize the shared icon.
+                copy.size = NSSize(width: 16, height: 16)
+                return Image(nsImage: copy)
+            }
+            return Image(systemName: symbol)
+        }
         let title = current.map(name) ?? uiText("All")
         return HStack(spacing: 8) {
-            Text(label).lineLimit(1).frame(width: 88, alignment: .leading).help(label)
+            Image(systemName: symbol).frame(width: 16).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(label).lineLimit(1).frame(width: 74, alignment: .leading).help(label)
             Menu {
                 Picker(label, selection: Binding<String?>(
                     get: { model.filters[keyPath: key] },
@@ -679,11 +699,17 @@ struct TimelineFilterPicker: View {
                     }
                 )) {
                     Text(uiText("All")).tag(nil as String?)
-                    ForEach(options, id: \.self) { value in Text(name(value)).tag(Optional(value)) }
+                    ForEach(options, id: \.self) { value in
+                        Label { Text(name(value)) } icon: { icon(value) }
+                            .tag(Optional(value))
+                    }
                 }.pickerStyle(.inline).labelsHidden()
             } label: {
                 HStack {
-                    Text(title).lineLimit(1).truncationMode(.middle)
+                    if let current, key == \.appName || key == \.domain {
+                        icon(current).frame(width: 16, height: 16)
+                    }
+                    Text(title).lineLimit(1).truncationMode(key == \.meetingId ? .tail : .middle)
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
                 }
