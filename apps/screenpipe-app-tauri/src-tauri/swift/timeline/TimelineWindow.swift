@@ -294,9 +294,31 @@ struct TimelineScrollEvent: Sendable, Equatable {
 final class TimelineScrollHandler {
     private let model: TimelineViewModel
     private var zoomGestureUntil = Date.distantPast
+    private var panelGesture = false
 
     init(model: TimelineViewModel) {
         self.model = model
+    }
+
+    func route(_ event: TimelineScrollEvent, at point: NSPoint,
+               phase: NSEvent.Phase = [], momentum: NSEvent.Phase = []) {
+        // A trackpad can keep sending momentum after the pointer leaves the
+        // panel. Route that tail with its original gesture. A mouse wheel has
+        // no phases, so decide each tick independently.
+        let overTranscript: Bool
+        if model.showAudioTranscript, let region = model.transcriptRegion, region.window != nil {
+            overTranscript = region.bounds.contains(region.convert(point, from: nil))
+        } else {
+            overTranscript = false
+        }
+        let overPanel = model.showMeetings || overTranscript
+        if phase.isEmpty && momentum.isEmpty {
+            panelGesture = false
+        } else if phase.contains(.began) || phase.contains(.mayBegin) {
+            panelGesture = overPanel
+        }
+        guard !overPanel && !panelGesture else { return }
+        if event.isMagnify { handleMagnify(event) } else { handleScroll(event) }
     }
 
     func handleScroll(_ event: TimelineScrollEvent) {
@@ -1102,14 +1124,9 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) {
             [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
-            guard !model.showMeetings else { return event }
-            let scroll = TimelineScrollEvent(event)
             MainActor.assumeIsolated {
-                if scroll.isMagnify {
-                    handler.handleMagnify(scroll)
-                } else {
-                    handler.handleScroll(scroll)
-                }
+                handler.route(TimelineScrollEvent(event), at: event.locationInWindow,
+                              phase: event.phase, momentum: event.type == .scrollWheel ? event.momentumPhase : [])
             }
             // Returning the event keeps anything scrollable inside the window —
             // the transcript panel — working normally.

@@ -254,6 +254,7 @@ final class TimelineViewModel: ObservableObject {
     @Published private(set) var isNavigating = false
     @Published private(set) var isResolvingExternalNavigation = false
     @Published var showMeetings = false
+    weak var transcriptRegion: NSView?
     @Published var showAudioTranscript = false
     @Published var showSubtitles = true
     @Published var activePopoverGroupIndex: Int?
