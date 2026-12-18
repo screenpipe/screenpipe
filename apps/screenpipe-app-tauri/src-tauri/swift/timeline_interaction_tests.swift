@@ -448,6 +448,60 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     resetModel(model)
 }
 
+/// A focused AppKit field editor must never follow a closing Meetings
+/// popover into NSWindow.dealloc. Exercise both dismissal paths while typing.
+@MainActor
+private func testMeetingSearchDismissal(window: NSWindow, model: TimelineViewModel, cycles: Int) {
+    func searchField(_ view: NSView) -> NSTextField? {
+        if let field = view as? NSTextField, field.isEditable { return field }
+        for child in view.subviews {
+            if let field = searchField(child) { return field }
+        }
+        return nil
+    }
+    resetModel(model)
+    let deadline = Date().addingTimeInterval(4)
+    while model.meetings.isEmpty && Date() < deadline { pump(0.05) }
+    guard let meeting = model.meetings.first else {
+        failures.append("No meeting fixture for the search editor")
+        return
+    }
+    model.setIndex(meeting.frameIndexRange.upperBound)
+    for i in 0..<cycles {
+        guard let open = findButtons(in: window).first(where: { $0.label == "Meetings" }) else {
+            failures.append("Missing Meetings control")
+            return
+        }
+        press(open)
+        pump(0.35)
+        guard let root = window.contentView, let field = searchField(root),
+              let close = findButtons(in: window).first(where: { $0.label == "Close" }) else {
+            failures.append("Meeting search must belong to the timeline window")
+            return
+        }
+        field.selectText(nil)
+        guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
+              field.currentEditor() === editor else {
+            failures.append("Could not focus the meeting search editor")
+            return
+        }
+        editor.insertText("Sam", replacementRange: editor.selectedRange())
+        expect(editor.string == "Sam", "the search field accepts text before dismissal")
+        pump(0.08)
+        if i.isMultiple(of: 2) {
+            press(close)
+        } else {
+            let handler = TimelineKeyHandler(model: model, embedded: true)
+            _ = handler.handle(TimelineKeyEvent(keyCode: 53, characters: ""))
+        }
+        pump(0.25)
+        expect(window.firstResponder !== editor, "closing Meetings must release its field editor")
+        expect(field.window == nil, "the dismissed search field must leave the timeline")
+    }
+    resetModel(model)
+}
+
+
 /// A short call with a real, decodable document at each end. Use a day
 /// distinct from the general interaction fixture so the picker only lists
 /// this call, regardless of the runner's time zone.
@@ -1370,6 +1424,9 @@ private func runTests() {
         ("control bar buttons respond",
          { testControlBarButtonsRespond(window: window, model: model) }),
         ("embedded navigation", testEmbeddedNavigation),
+        ("dismiss meeting search while editing", {
+            testMeetingSearchDismissal(window: window, model: model, cycles: 2)
+        }),
         ("meeting opens at first frame", {
             if NSApp.isActive || CommandLine.arguments.contains("--record-meeting") { testMeetingTranscript(window: window, model: model, shots: shots) }
         }),
