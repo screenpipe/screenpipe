@@ -1195,15 +1195,15 @@ export const TimelineSlider = ({
 		<div className="relative w-full" dir="rtl">
       {toolsHost && createPortal(
         <div ref={filtersRef} dir="ltr" className="space-y-1">
-          {onClearFilters && <details className="px-2" data-timeline-filters="">
-            <summary className="flex cursor-pointer list-none items-center gap-2 py-2 hover:text-zinc-300"><SlidersHorizontal className="size-4"/>{ui("Filters")}<kbd className="ml-auto text-xs text-muted-foreground">F</kbd></summary>
+          {onClearFilters && <details data-timeline-filters="">
+            <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md p-2 hover:bg-accent"><SlidersHorizontal className="size-4"/>{ui("Filters")}<kbd className="ml-auto text-xs text-muted-foreground">F</kbd></summary>
           <div className="mb-2 flex justify-end">
 
 								<button type="button" className="text-xs underline underline-offset-4" onClick={onClearFilters}>
 									{ui("Clear filters")}
 								</button>
 							</div>
-							<div className="grid grid-cols-2 gap-3">
+							<div className="grid grid-cols-2 gap-3 px-2">
 								{([
 									[ui("App"), viewportAppNames, selectedAppName, onAppChange],
 									[ui("Display"), allDeviceIds, selectedDeviceId, onDeviceChange],
@@ -1235,7 +1235,7 @@ export const TimelineSlider = ({
             <span className="text-xs tabular-nums">{Math.round(targetZoom * 100)}%</span>
             <button aria-label={ui("Zoom in")} onClick={() => setTargetZoom(z => Math.min(MAX_ZOOM, z * 1.5))}><ZoomIn className="size-4"/></button>
           </div>
-          {frames.length > 1 && <button className="flex w-full items-center gap-2 rounded-md p-2 text-sm hover:bg-white/10" onClick={() => {
+          {frames.length > 1 && <button className="flex w-full items-center gap-2 rounded-md p-2 text-sm hover:bg-accent" onClick={() => {
             const anchor = Math.min(Math.max(0, currentIndex), frames.length - 1);
             selectFrames(anchor, anchor > 0 ? Math.max(0, anchor - 5) : Math.min(5, frames.length - 1));
           }}><Tag className="size-4"/>{ui("Select range")}</button>}

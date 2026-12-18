@@ -14,15 +14,18 @@ enum TimelineTheme {
     // DESIGN.md palette.
     static let ink = Color(red: 0x05 / 255, green: 0x05 / 255, blue: 0x05 / 255)
     static let bone = Color(red: 0xF2 / 255, green: 0xEF / 255, blue: 0xE6 / 255)
-    static let trace = Color(red: 0x78 / 255, green: 0x78 / 255, blue: 0x6F / 255)
+    static let trace = Color(red: 0xA1 / 255, green: 0xA4 / 255, blue: 0xAD / 255)
     static let phosphor = Color(red: 0xC7 / 255, green: 0xFF / 255, blue: 0x3E / 255)
     static let phosphorStrong = Color(red: 0x4A / 255, green: 0x6B / 255, blue: 0x00 / 255)
 
     /// The frame canvas is always black so letterboxing reads as film, not as a
     /// broken layout.
     static let canvasBackground = Color.black
-    static let chromeBackground = Color.black.opacity(0.55)
-    static let foreground = Color.white
+    // Match the desktop popover and toolbar surfaces in app/globals.css.
+    static let charcoal = Color(red: 0x11 / 255, green: 0x12 / 255, blue: 0x14 / 255)
+    static let chromeBackground = charcoal.opacity(0.90)
+    static let panelShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+    static let foreground = Color(red: 0xF5 / 255, green: 0xF5 / 255, blue: 0xF1 / 255)
     static let border = Color.white.opacity(0.12)
     /// Amber, so a tagged stretch is distinguishable from the white audio rail
     /// without relying on position alone.
@@ -82,10 +85,43 @@ enum TimelineTheme {
     }
 }
 
-/// The square-cornered bordered pill every timeline control uses.
+// The canvas window is pinned to darkAqua. Panels follow the application
+// appearance independently, including while a transcript stays open.
+private struct TimelinePanelSurface: ViewModifier {
+    @State private var appearance = NSApp.effectiveAppearance
+
+    func body(content: Content) -> some View {
+        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return content
+            .foregroundStyle(Color.primary)
+            .background(dark ? TimelineTheme.charcoal : Color.white)
+            .clipShape(TimelineTheme.panelShape)
+            .overlay(TimelineTheme.panelShape.strokeBorder(Color.primary.opacity(0.12)))
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .onReceive(NSApp.publisher(for: \.effectiveAppearance)) { appearance = $0 }
+    }
+}
+
+extension View {
+    func timelinePanelSurface() -> some View { modifier(TimelinePanelSurface()) }
+
+    // Detach the field editor while the popover still owns its window. Leaving
+    // this until window deinit can make NSTextInputContext retain a dying window.
+    func endEditingBeforePopoverCloses() -> some View {
+        onReceive(NotificationCenter.default.publisher(for: NSPopover.willCloseNotification)) { note in
+            guard let popover = note.object as? NSPopover,
+                  let window = popover.contentViewController?.view.window,
+                  let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else { return }
+            window.makeFirstResponder(nil)
+        }
+    }
+}
+
+/// Shared toolbar control sizing and pressed state.
 struct TimelineControlStyle: ButtonStyle {
     var isActive = false
     var grouped = false
+    var foreground = TimelineTheme.foreground
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -94,7 +130,7 @@ struct TimelineControlStyle: ButtonStyle {
             .frame(height: grouped ? 32 : 28)
             .contentShape(Rectangle())
             .background(isActive ? TimelineTheme.foreground : Color.clear)
-            .foregroundStyle(isActive ? TimelineTheme.ink : TimelineTheme.foreground)
+            .foregroundStyle(isActive ? TimelineTheme.ink : foreground)
             .overlay(Rectangle().stroke(grouped ? Color.clear : TimelineTheme.border, lineWidth: 1))
             .opacity(configuration.isPressed ? 0.7 : 1)
             .animation(.easeOut(duration: 0.15), value: configuration.isPressed)

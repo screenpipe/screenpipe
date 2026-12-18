@@ -468,8 +468,8 @@ struct TimelineControlBar: View {
             ScrollView(.horizontal, showsIndicators: false) { controls }
         }
         .padding(4)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(white: 0.1).opacity(0.86)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(TimelineTheme.border))
+        .background(TimelineTheme.panelShape.fill(TimelineTheme.chromeBackground))
+        .overlay(TimelineTheme.panelShape.strokeBorder(TimelineTheme.border))
         .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
         .padding(.horizontal, 12)
         .onChange(of: model.filterRequest) { _ in
@@ -492,6 +492,7 @@ struct TimelineControlBar: View {
             .help(uiText("Meetings"))
             .popover(isPresented: $meetingsOpen) {
                 TimelineMeetingBrowser(model: model, presented: $meetingsOpen)
+                    .endEditingBeforePopoverCloses()
             }
             divider
             Button { showFacets = false; filtersOpen.toggle() } label: {
@@ -509,7 +510,6 @@ struct TimelineControlBar: View {
                         tools
                     }
                 }
-                .environment(\.colorScheme, .dark)
             }
             if !embedded {
                 divider
@@ -591,6 +591,7 @@ struct TimelineControlBar: View {
         }
         .font(.system(size: 13, weight: .medium))
         .padding(10).frame(width: 296)
+        .timelinePanelSurface()
     }
 
     private func route(_ action: String) {
@@ -648,14 +649,14 @@ struct TimelineControlBar: View {
                 Label(model.isPlaying ? uiText("Pause") : uiText("Play"),
                       systemImage: model.isPlaying ? "pause.fill" : "play.fill")
             }
-            .buttonStyle(TimelineControlStyle(grouped: true))
+            .buttonStyle(TimelineControlStyle(grouped: true, foreground: .primary))
             .accessibilityLabel(model.isPlaying ? uiText("Pause") : uiText("Play"))
             .help(model.isPlaying ? uiText("Pause (Space)") : uiText("Play (Space)"))
 
             Button { model.cycleSpeed() } label: {
                 Text("\(formattedSpeed)x").font(.system(size: 12, weight: .medium))
             }
-            .buttonStyle(TimelineControlStyle(grouped: true))
+            .buttonStyle(TimelineControlStyle(grouped: true, foreground: .primary))
             .accessibilityLabel(uiText("Playback speed"))
             .help(uiText("Playback speed"))
 
@@ -664,7 +665,7 @@ struct TimelineControlBar: View {
             let devices = model.nearbyAudioDevices
             if model.isPlaying, devices.count > 1 {
                 Rectangle()
-                    .fill(TimelineTheme.border)
+                    .fill(Color.primary.opacity(0.12))
                     .frame(width: 1, height: 20)
                 ForEach(devices, id: \.self) { device in
                     TimelineMuteButton(
@@ -712,7 +713,7 @@ struct TimelineMuteButton: View {
                     .font(.system(size: 10))
                 if isMuted {
                     Rectangle()
-                        .fill(TimelineTheme.foreground)
+                        .fill(Color.primary)
                         .frame(width: 18, height: 1)
                         .rotationEffect(.degrees(-45))
                 }
@@ -720,7 +721,7 @@ struct TimelineMuteButton: View {
             .frame(width: 24, height: 24)
         }
         .buttonStyle(TimelinePlainButtonStyle())
-        .foregroundStyle(isMuted ? TimelineTheme.trace : TimelineTheme.foreground)
+        .foregroundStyle(isMuted ? Color.secondary : Color.primary)
         .help(isMuted ? uiText("unmute {value1}", ["value1": String(describing: device)]) : uiText("mute {value1}", ["value1": String(describing: device)]))
     }
 }
@@ -885,13 +886,14 @@ struct TimelineSubtitleBar: View {
             .padding(10)
             .frame(maxWidth: 640)
             .textSelection(.enabled)
-            .background(TimelineTheme.chromeBackground)
-            .overlay(Rectangle().stroke(TimelineTheme.border, lineWidth: 1))
+            .background(TimelineTheme.panelShape.fill(TimelineTheme.chromeBackground))
+            .overlay(TimelineTheme.panelShape.strokeBorder(TimelineTheme.border))
             .onTapGesture { model.showAudioTranscript.toggle() }
             .popover(item: $editingLine) { line in
                 TimelineSpeakerEditor(model: model, line: line) {
                     editingLine = nil
                 }
+                .endEditingBeforePopoverCloses()
             }
         }
     }
@@ -915,13 +917,13 @@ struct TimelineSpeakerEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(uiText("CHANGE SPEAKER"))
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            Text(uiText("Change speaker"))
+                .font(.system(size: 13, weight: .semibold))
             TextField(uiText("speaker name"), text: $name)
                 .textFieldStyle(.plain)
                 .padding(.horizontal, 8)
                 .frame(width: 220, height: 28)
-                .overlay(Rectangle().stroke(TimelineTheme.border, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.18)))
                 .onSubmit { save() }
             if let error {
                 Text(error)
@@ -930,20 +932,19 @@ struct TimelineSpeakerEditor: View {
             }
             HStack(spacing: 6) {
                 Button(uiText("cancel"), action: onClose)
-                    .buttonStyle(TimelineControlStyle())
+                    .buttonStyle(.bordered)
                 Button {
                     save()
                 } label: {
                     if isSaving { ProgressView().controlSize(.mini) }
                     else { Text(uiText("save")) }
                 }
-                .buttonStyle(TimelineControlStyle(isActive: true))
+                .buttonStyle(.borderedProminent)
                 .disabled(isSaving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(12)
-        .background(TimelineTheme.ink)
-        .foregroundStyle(TimelineTheme.foreground)
+        .timelinePanelSurface()
     }
 
     private func save() {

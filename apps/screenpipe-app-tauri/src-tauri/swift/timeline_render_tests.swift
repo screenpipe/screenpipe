@@ -941,6 +941,49 @@ private func testTagToolbarRenders(shots: String) {
 }
 
 @MainActor
+private func testPanelAppearance(shots: String) {
+    let previous = NSApp.appearance
+    defer { NSApp.appearance = previous }
+    let model = populatedModel()
+    for dark in [false, true] {
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let panel = TimelineMeetingBrowser(model: model, presented: .constant(true))
+        guard let rep = render(panel, size: CGSize(width: 380, height: 360)),
+              let pixel = rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB) else {
+            failures.append("could not inspect meeting panel appearance")
+            return
+        }
+        write(rep, to: shots, name: dark ? "meetings-dark" : "meetings-light")
+        expect(dark ? pixel.redComponent < 0.25 : pixel.redComponent > 0.85,
+               "meeting panel follows the app appearance over the dark canvas")
+    }
+}
+
+@MainActor
+private func testPopoverEditorRelease() {
+    // Exercise the real close notification without activating a desktop window.
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 380, height: 300),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    let host = NSHostingController(rootView: TimelineMeetingBrowser(
+        model: populatedModel(), presented: .constant(true)).endEditingBeforePopoverCloses())
+    let popover = NSPopover()
+    popover.contentViewController = host
+    window.contentViewController = host
+    host.view.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+    let field = NSTextField(frame: CGRect(x: 0, y: 0, width: 160, height: 24))
+    host.view.addSubview(field)
+    field.selectText(nil)
+    guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else {
+        failures.append("could not focus the popover field editor")
+        return
+    }
+    NotificationCenter.default.post(name: NSPopover.willCloseNotification, object: popover)
+    expect(window.firstResponder !== editor, "release the active field editor before the window is torn down")
+    window.makeFirstResponder(nil)
+}
+
+@MainActor
 private func testDiscoveryPanels(shots: String) {
     let model = populatedModel()
     let deadline = Date().addingTimeInterval(3)
@@ -1178,6 +1221,8 @@ struct TimelineRenderTests {
 
         MainActor.assumeIsolated {
             let groups: [(String, () -> Void)] = [
+                ("panel appearance", { testPanelAppearance(shots: shots) }),
+                ("popover editor release", testPopoverEditorRelease),
                 ("discovery panels", { testDiscoveryPanels(shots: shots) }),
                 ("states render", { testStatesRender(shots: shots) }),
                 ("frame image fits embedded viewport", testFrameImageFitsEmbeddedViewport),

@@ -482,7 +482,7 @@ export function TimelineDailySummary({
 						data-testid="timeline-daily-summary-panel"
 						data-native-timeline-occluder="true"
 						className={cn(
-							"ai-panel fixed right-5 z-[150] flex max-h-[min(620px,calc(100vh-112px))] w-[min(420px,calc(100vw-32px))] flex-col overflow-hidden border border-border bg-background/95 text-foreground shadow-lg shadow-black/5 backdrop-blur-xl",
+							"ai-panel fixed right-5 z-[150] flex max-h-[min(620px,calc(100vh-112px))] w-[min(420px,calc(100vw-32px))] flex-col overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-xl",
 							embedded
 								? "top-[68px]"
 								: "top-[calc(env(safe-area-inset-top)+76px)]",
