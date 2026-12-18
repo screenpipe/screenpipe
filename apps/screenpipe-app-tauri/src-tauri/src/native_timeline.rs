@@ -195,6 +195,8 @@ pub enum TimelineAction {
     OpenDailySummary { date: String },
     OpenChat,
     ToggleSidebar,
+    OpenSettings,
+    TimelineWindow,
     OpenRecordingSettings,
     CopyFrame { frame_id: String },
     CopyText,
@@ -256,6 +258,8 @@ impl TimelineAction {
             },
             ("open_chat", _) => Self::OpenChat,
             ("toggle_sidebar", _) => Self::ToggleSidebar,
+            ("open_settings", _) => Self::OpenSettings,
+            ("timeline_window", _) => Self::TimelineWindow,
             ("open_recording_settings", _) => Self::OpenRecordingSettings,
             ("copy_frame", Some(id)) => Self::CopyFrame {
                 frame_id: id.to_string(),

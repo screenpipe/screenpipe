@@ -14,7 +14,7 @@ if (recording) {
 
 (recording ? describe : describe.skip)("Desktop preferences", function () {
   this.timeout(120_000);
-  it("opens the platform setting from General and filters connected apps", async () => {
+  it("shows compact desktop preferences and filters connected apps", async () => {
     await waitForAppReady();
     await openHomeWindow();
     // The test runner seeded a synthetic account. Use the same E2E-only
@@ -30,7 +30,6 @@ if (recording) {
       await button.click();
     };
     await click("nav-settings");
-    await click("settings-nav-general");
     const platform = await $('[data-testid="settings-platform-link"]');
     await platform.waitForExist({ timeout: t(15_000) });
     await platform.scrollIntoView({ block: "nearest" });
@@ -39,16 +38,21 @@ if (recording) {
       { timeout: t(35_000), timeoutMsg: "synthetic account could not settle before opening preferences" },
     );
     const capture = captureWindow("preferences");
-    await capture(2100);
-    await platform.click();
-    await capture(1800);
-    const label = process.platform === "win32" ? "Minimize to System Tray on Close" : "Hide Dock Icon";
-    await $('[aria-label="' + label + '"]').waitForExist({ timeout: t(10_000) });
+    const label = process.platform === "win32" ? "Show on taskbar" : "Show in Dock";
+    expect(await platform.getAttribute("aria-label")).toBe(label);
+    expect(await platform.getAttribute("role")).toBe("switch");
+    const panel = await $('[data-testid="settings-panel"]');
+    expect((await panel.$$("h3")).length).toBe(3);
+    expect(await $('[data-testid="settings-nav-general"]').isExisting()).toBe(false);
+    expect(await $('[data-testid="nav-timeline"]').isExisting()).toBe(false);
+    await capture(3200);
+    await click("settings-advanced");
+    await $('[data-testid="settings-nav-general"]').waitForExist();
+    await click("settings-back");
     await click("settings-nav-audio");
-    await capture(1800);
     await $('[data-testid="section-settings-audio"]').waitForExist();
-    await click("settings-nav-general");
-    await capture(1200);
+    await click("settings-back");
+    await capture(1600);
     await click("settings-assistants-link");
     await capture(1800);
     const filter = await $("button=Connected only");
@@ -83,7 +87,15 @@ const hasCall = process.env.SCREENPIPE_E2E_SEED?.split(",").includes("timeline-c
       { timeout: t(45_000), timeoutMsg: "the six meeting frames never reached the timeline" },
     );
     const capture = captureWindow("meetings");
+    expect(await $('[data-testid="nav-settings"]').isExisting()).toBe(false);
+    expect(await $('button[aria-label="Zoom out"]').isExisting()).toBe(false);
     await capture(1800);
+    const tools = await $('[data-testid="timeline-tools"]');
+    await tools.click();
+    await $('button[aria-label="Zoom out"]').waitForDisplayed();
+    await capture(1700);
+    await tools.click();
+    await capture(750);
     const picker = await $('[data-testid="timeline-meetings"]');
     await picker.waitForExist();
     await picker.click();

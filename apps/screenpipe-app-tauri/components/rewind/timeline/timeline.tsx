@@ -17,7 +17,7 @@ import { emit } from "@tauri-apps/api/event";
 import { PipeAIIcon } from "@/components/pipe-ai-icon";
 import { type TemplatePipe } from "@/lib/hooks/use-pipes";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { SlidersHorizontal } from "lucide-react";
+
 import { AppContextPopover } from "./app-context-popover";
 import { TimelineTagToolbar } from "./timeline-tag-toolbar";
 import { extractDomain, FaviconImg } from "./favicon-utils";
@@ -113,6 +113,7 @@ function formatUiEvent(ev: UiEventSummary): { icon: string; label: string; conte
 }
 
 interface TimelineSliderProps {
+	toolsHost?: HTMLDivElement | null;
 	frames: StreamTimeSeriesResponse[];
 	currentIndex: number;
 	startAndEndDates: TimeRange;
@@ -378,6 +379,7 @@ const PlayheadTimeChip = React.memo(function PlayheadTimeChip({
 });
 
 export const TimelineSlider = ({
+	toolsHost,
 	frames = [],
 	currentIndex,
 	onFrameChange,
@@ -533,12 +535,6 @@ export const TimelineSlider = ({
 			emit("chat-load-conversation", { conversationId: conv.id });
 		}, 300);
 	}, []);
-
-	// Filter dot tooltip state (portal-based to escape overflow clipping)
-	const [hoveredFilterDot, setHoveredFilterDot] = useState<{ name: string; x: number; y: number } | null>(null);
-	const [filtersCollapsed, setFiltersCollapsed] = useState(false);
-	// Which filter section is expanded (icon column design E)
-	const [expandedFilterSection, setExpandedFilterSection] = useState<string | null>(null);
 
 	// App context popover state
 	const [activePopoverGroup, setActivePopoverGroup] = useState<number | null>(null);
@@ -1193,25 +1189,18 @@ export const TimelineSlider = ({
 
 	return (
 		<div className="relative w-full" dir="rtl">
-			{/* Filter icon column + inline expand (design E) */}
-			<div
-				ref={(el) => { if (filtersRef) filtersRef.current = el; }}
-				className="absolute left-3 bottom-[calc(100%-60px)] z-30 flex flex-col gap-0.5 items-start"
-				dir="ltr"
-				onMouseLeave={() => setExpandedFilterSection(null)}
-			>
-				{onClearFilters && (
-					<Popover>
-						<PopoverTrigger asChild>
-							<button type="button" aria-label={ui("Filters")} title={ui("Filters")}
-								className="rounded-md border bg-background/90 p-1.5 hover:bg-muted">
-								<SlidersHorizontal className="h-3.5 w-3.5" />
-							</button>
-						</PopoverTrigger>
-						<PopoverContent side="right" align="start" collisionPadding={12} dir="ltr"
-							onWheel={event => event.stopPropagation()}
-							className="z-[200] max-h-[var(--radix-popover-content-available-height)] w-[min(360px,calc(100vw-24px))] overflow-auto rounded-lg">
-							<div className="mb-4 flex items-center justify-between">
+      {toolsHost && createPortal(
+        <div ref={filtersRef} dir="ltr" className="space-y-4">
+          <div className="flex items-center justify-between border-y py-2 text-sm">
+            {onRefresh && <button className="flex items-center gap-2 rounded p-1 hover:bg-muted" onClick={onRefresh}>
+              <RotateCcw className="size-4"/>{ui("Refresh timeline")}
+            </button>}
+            <button aria-label={ui("Zoom out")} onClick={() => setTargetZoom(z => Math.max(MIN_ZOOM, z / 1.5))}><ZoomOut className="size-4"/></button>
+            <span className="text-xs tabular-nums">{Math.round(targetZoom * 100)}%</span>
+            <button aria-label={ui("Zoom in")} onClick={() => setTargetZoom(z => Math.min(MAX_ZOOM, z * 1.5))}><ZoomIn className="size-4"/></button>
+          </div>
+          {onClearFilters && <>
+          <div className="mb-4 flex items-center justify-between">
 								<h2 className="text-sm font-semibold">{ui("Filters")}</h2>
 								<button type="button" className="text-xs underline underline-offset-4" onClick={onClearFilters}>
 									{ui("Clear filters")}
@@ -1240,368 +1229,8 @@ export const TimelineSlider = ({
 									</label>
 								))}
 							</div>
-						</PopoverContent>
-					</Popover>
-				)}
-				{/* Refresh row */}
-				{onRefresh && (
-					<button
-						className={cn(
-							"p-1.5 rounded-md transition-colors shrink-0",
-							"bg-background/80 backdrop-blur-sm border border-border",
-						)}
-						onClick={onRefresh}
-						title={ui("Refresh timeline")}
-					>
-						<RotateCcw className="w-3.5 h-3.5 text-foreground/70" />
-					</button>
-				)}
-				{/* Monitor row */}
-				{allDeviceIds.length > 1 && onDeviceChange && !filtersCollapsed && (
-					<div
-						className="flex items-center gap-0 group/filter"
-						onMouseEnter={() => setExpandedFilterSection("monitor")}
-					>
-						<button
-							className={cn(
-								"p-1.5 rounded-l-md transition-colors shrink-0",
-								"bg-background/80 backdrop-blur-sm border border-border border-r-0",
-								expandedFilterSection === "monitor" && "bg-foreground/10",
-								selectedDeviceId !== "all" && "ring-1 ring-primary/50",
-							)}
-							title={ui("Monitors")}
-						>
-							<Monitor className="w-3.5 h-3.5 text-foreground/70" />
-						</button>
-						<div
-							className={cn(
-								"flex items-center gap-1.5 overflow-hidden transition-all duration-200 ease-out",
-								"bg-background/80 backdrop-blur-sm border border-border border-l-0 rounded-r-md",
-								expandedFilterSection === "monitor" ? "max-w-[300px] px-2 py-1.5 opacity-100" : "max-w-0 px-0 py-1.5 opacity-0 border-transparent",
-							)}
-						>
-							{allDeviceIds.map((id) => (
-								<button
-									key={id}
-									onClick={() => onDeviceChange(selectedDeviceId === id ? "all" : id)}
-									className="rounded-full transition-all duration-200 hover:scale-125 shrink-0"
-									style={{
-										width: selectedDeviceId === id ? 8 : 6,
-										height: selectedDeviceId === id ? 8 : 6,
-										backgroundColor: selectedDeviceId === id
-											? "hsl(var(--primary))"
-											: selectedDeviceId === "all"
-												? "hsl(var(--foreground) / 0.4)"
-												: "hsl(var(--foreground) / 0.15)",
-									}}
-									onMouseEnter={(e) => {
-										const rect = e.currentTarget.getBoundingClientRect();
-										setHoveredFilterDot({ name: id.replace("monitor_", "Monitor "), x: rect.right + 8, y: rect.top + rect.height / 2 });
-									}}
-									onMouseLeave={() => setHoveredFilterDot(null)}
-								/>
-							))}
-						</div>
-					</div>
-				)}
-				{/* App row */}
-				{viewportAppNames.length > 1 && onAppChange && !filtersCollapsed && (
-					<div
-						className="flex items-center gap-0 group/filter"
-						onMouseEnter={() => setExpandedFilterSection("app")}
-					>
-						<button
-							className={cn(
-								"p-1.5 rounded-l-md transition-colors shrink-0",
-								"bg-background/80 backdrop-blur-sm border border-border border-r-0",
-								expandedFilterSection === "app" && "bg-foreground/10",
-								selectedAppName !== "all" && "ring-1 ring-primary/50",
-							)}
-							title={ui("Apps")}
-						>
-							<AppWindow className="w-3.5 h-3.5 text-foreground/70" />
-						</button>
-						<div
-							className={cn(
-								"flex items-center gap-1.5 overflow-hidden transition-all duration-200 ease-out",
-								"bg-background/80 backdrop-blur-sm border border-border border-l-0 rounded-r-md",
-								expandedFilterSection === "app" ? "max-w-[300px] px-2 py-1.5 opacity-100" : "max-w-0 px-0 py-1.5 opacity-0 border-transparent",
-							)}
-						>
-							{viewportAppNames.map((name) => (
-								<button
-									key={name}
-									onClick={() => onAppChange(selectedAppName === name ? "all" : name)}
-									className="rounded-full transition-all duration-200 hover:scale-125 shrink-0"
-									style={{
-										width: selectedAppName === name ? 8 : 6,
-										height: selectedAppName === name ? 8 : 6,
-										backgroundColor: selectedAppName === name
-											? appNameToColor(name)
-											: selectedAppName === "all"
-												? appNameToColor(name, 0.6)
-												: "hsl(var(--foreground) / 0.15)",
-									}}
-									onMouseEnter={(e) => {
-										const rect = e.currentTarget.getBoundingClientRect();
-										setHoveredFilterDot({ name, x: rect.right + 8, y: rect.top + rect.height / 2 });
-									}}
-									onMouseLeave={() => setHoveredFilterDot(null)}
-								/>
-							))}
-						</div>
-					</div>
-				)}
-				{/* Domain row */}
-				{viewportDomains.length > 1 && onDomainChange && !filtersCollapsed && (
-					<div
-						className="flex items-center gap-0 group/filter"
-						onMouseEnter={() => setExpandedFilterSection("domain")}
-					>
-						<button
-							className={cn(
-								"p-1.5 rounded-l-md transition-colors shrink-0",
-								"bg-background/80 backdrop-blur-sm border border-border border-r-0",
-								expandedFilterSection === "domain" && "bg-foreground/10",
-								selectedDomain !== "all" && "ring-1 ring-primary/50",
-							)}
-							title={ui("Domains")}
-						>
-							<Globe className="w-3.5 h-3.5 text-foreground/70" />
-						</button>
-						<div
-							className={cn(
-								"flex items-center gap-1.5 overflow-hidden transition-all duration-200 ease-out",
-								"bg-background/80 backdrop-blur-sm border border-border border-l-0 rounded-r-md",
-								expandedFilterSection === "domain" ? "max-w-[300px] px-2 py-1.5 opacity-100" : "max-w-0 px-0 py-1.5 opacity-0 border-transparent",
-							)}
-						>
-							{viewportDomains.map((domain) => (
-								<button
-									key={domain}
-									onClick={() => onDomainChange(selectedDomain === domain ? "all" : domain)}
-									className="rounded-full transition-all duration-200 hover:scale-125 shrink-0"
-									style={{
-										width: selectedDomain === domain ? 8 : 6,
-										height: selectedDomain === domain ? 8 : 6,
-										backgroundColor: selectedDomain === domain
-											? appNameToColor(domain)
-											: selectedDomain === "all"
-												? appNameToColor(domain, 0.6)
-												: "hsl(var(--foreground) / 0.15)",
-									}}
-									onMouseEnter={(e) => {
-										const rect = e.currentTarget.getBoundingClientRect();
-										setHoveredFilterDot({ name: domain, x: rect.right + 8, y: rect.top + rect.height / 2 });
-									}}
-									onMouseLeave={() => setHoveredFilterDot(null)}
-								/>
-							))}
-						</div>
-					</div>
-				)}
-				{/* Speaker row */}
-				{viewportSpeakers.length > 0 && onSpeakerChange && !filtersCollapsed && (
-					<div
-						className="flex items-center gap-0 group/filter"
-						onMouseEnter={() => setExpandedFilterSection("speaker")}
-					>
-						<button
-							className={cn(
-								"p-1.5 rounded-l-md transition-colors shrink-0",
-								"bg-background/80 backdrop-blur-sm border border-border border-r-0",
-								expandedFilterSection === "speaker" && "bg-foreground/10",
-								selectedSpeaker !== "all" && "ring-1 ring-primary/50",
-							)}
-							title={ui("Speakers")}
-						>
-							<Mic className="w-3.5 h-3.5 text-foreground/70" />
-						</button>
-						<div
-							className={cn(
-								"flex items-center gap-1.5 overflow-hidden transition-all duration-200 ease-out",
-								"bg-background/80 backdrop-blur-sm border border-border border-l-0 rounded-r-md",
-								expandedFilterSection === "speaker" ? "max-w-[300px] px-2 py-1.5 opacity-100" : "max-w-0 px-0 py-1.5 opacity-0 border-transparent",
-							)}
-						>
-							{viewportSpeakers.map((speaker) => (
-								<button
-									key={speaker}
-									onClick={() => onSpeakerChange(selectedSpeaker === speaker ? "all" : speaker)}
-									className="rounded-full transition-all duration-200 hover:scale-125 shrink-0"
-									style={{
-										width: selectedSpeaker === speaker ? 8 : 6,
-										height: selectedSpeaker === speaker ? 8 : 6,
-										backgroundColor: selectedSpeaker === speaker
-											? appNameToColor(speaker)
-											: selectedSpeaker === "all"
-												? appNameToColor(speaker, 0.6)
-												: "hsl(var(--foreground) / 0.15)",
-									}}
-									onMouseEnter={(e) => {
-										const rect = e.currentTarget.getBoundingClientRect();
-										setHoveredFilterDot({ name: speaker, x: rect.right + 8, y: rect.top + rect.height / 2 });
-									}}
-									onMouseLeave={() => setHoveredFilterDot(null)}
-								/>
-							))}
-						</div>
-					</div>
-				)}
-				{/* Calls row */}
-				{meetings.length > 0 && onMeetingChange && !filtersCollapsed && (
-					<div
-						className="flex items-center gap-0 group/filter"
-						onMouseEnter={() => setExpandedFilterSection("calls")}
-					>
-						<button
-							className={cn(
-								"p-1.5 rounded-l-md transition-colors shrink-0",
-								"bg-background/80 backdrop-blur-sm border border-border border-r-0",
-								expandedFilterSection === "calls" && "bg-foreground/10",
-								selectedMeeting !== "all" && "ring-1 ring-primary/50",
-							)}
-							title={ui("Calls")}
-						>
-							<Phone className="w-3.5 h-3.5 text-foreground/70" />
-						</button>
-						<div
-							className={cn(
-								"flex items-center gap-1.5 overflow-hidden transition-all duration-200 ease-out",
-								"bg-background/80 backdrop-blur-sm border border-border border-l-0 rounded-r-md",
-								expandedFilterSection === "calls" ? "max-w-[300px] px-2 py-1.5 opacity-100" : "max-w-0 px-0 py-1.5 opacity-0 border-transparent",
-							)}
-						>
-							{meetings.map((meeting) => {
-								const speakerNames = [...meeting.speakers.values()].map((s) => s.name);
-								const label = speakerNames.length > 0
-									? speakerNames.slice(0, 2).join(", ") + (speakerNames.length > 2 ? ` +${speakerNames.length - 2}` : "")
-									: `${Math.round(meeting.durationSecs / 60)}m call`;
-								const timeLabel = `${meeting.startTime.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
-								return (
-									<button
-										key={meeting.id}
-										onClick={() => onMeetingChange(selectedMeeting === meeting.id ? "all" : meeting.id)}
-										className="rounded-full transition-all duration-200 hover:scale-125 shrink-0"
-										style={{
-											width: selectedMeeting === meeting.id ? 8 : 6,
-											height: selectedMeeting === meeting.id ? 8 : 6,
-											backgroundColor: selectedMeeting === meeting.id
-												? "hsl(var(--primary))"
-												: selectedMeeting === "all"
-													? "hsl(142, 40%, 55%)"
-													: "hsl(var(--foreground) / 0.15)",
-										}}
-										onMouseEnter={(e) => {
-											const rect = e.currentTarget.getBoundingClientRect();
-											setHoveredFilterDot({ name: `${label} (${timeLabel})`, x: rect.right + 8, y: rect.top + rect.height / 2 });
-										}}
-										onMouseLeave={() => setHoveredFilterDot(null)}
-									/>
-								);
-							})}
-						</div>
-					</div>
-				)}
-				{/* Tag row */}
-				{viewportTags.length > 0 && onTagChange && !filtersCollapsed && (
-					<div
-						className="flex items-center gap-0 group/filter"
-						onMouseEnter={() => setExpandedFilterSection("tag")}
-					>
-						<button
-							className={cn(
-								"p-1.5 rounded-l-md transition-colors shrink-0",
-								"bg-background/80 backdrop-blur-sm border border-border border-r-0",
-								expandedFilterSection === "tag" && "bg-foreground/10",
-								selectedTag !== "all" && "ring-1 ring-primary/50",
-							)}
-							title={ui("Tags")}
-						>
-							<Hash className="w-3.5 h-3.5 text-foreground/70" />
-						</button>
-						<div
-							className={cn(
-								"flex items-center gap-1.5 overflow-hidden transition-all duration-200 ease-out",
-								"bg-background/80 backdrop-blur-sm border border-border border-l-0 rounded-r-md",
-								expandedFilterSection === "tag" ? "max-w-[300px] px-2 py-1.5 opacity-100" : "max-w-0 px-0 py-1.5 opacity-0 border-transparent",
-							)}
-						>
-							{viewportTags.map((tag) => (
-								<button
-									key={tag}
-									onClick={() => onTagChange(selectedTag === tag ? "all" : tag)}
-									className="rounded-full transition-all duration-200 hover:scale-125 shrink-0"
-									style={{
-										width: selectedTag === tag ? 8 : 6,
-										height: selectedTag === tag ? 8 : 6,
-										backgroundColor: selectedTag === tag
-											? appNameToColor(tag)
-											: selectedTag === "all"
-												? appNameToColor(tag, 0.6)
-												: "hsl(var(--foreground) / 0.15)",
-									}}
-									onMouseEnter={(e) => {
-										const rect = e.currentTarget.getBoundingClientRect();
-										setHoveredFilterDot({ name: `#${tag}`, x: rect.right + 8, y: rect.top + rect.height / 2 });
-									}}
-									onMouseLeave={() => setHoveredFilterDot(null)}
-								/>
-							))}
-						</div>
-					</div>
-				)}
-				{/* Zoom row */}
-				<div
-					className="flex items-center gap-0"
-					onMouseEnter={() => setExpandedFilterSection("zoom")}
-				>
-					<button
-						className={cn(
-							"p-1.5 rounded-l-md transition-colors shrink-0",
-							"bg-background/80 backdrop-blur-sm border border-border border-r-0",
-							expandedFilterSection === "zoom" && "bg-foreground/10",
-						)}
-						onClick={() => setTargetZoom((prev) => Math.min(MAX_ZOOM, prev * 1.5))}
-						title={ui("Zoom in (or pinch/Cmd+scroll)")}
-					>
-						<ZoomIn className="w-3.5 h-3.5 text-foreground/70" />
-					</button>
-					<div
-						className={cn(
-							"flex items-center gap-1 overflow-hidden transition-all duration-200 ease-out",
-							"bg-background/80 backdrop-blur-sm border border-border border-l-0 rounded-r-md",
-							expandedFilterSection === "zoom" ? "max-w-[120px] px-2 py-1.5 opacity-100" : "max-w-0 px-0 py-1.5 opacity-0 border-transparent",
-						)}
-					>
-						<button
-							onClick={() => setTargetZoom((prev) => Math.max(MIN_ZOOM, prev / 1.5))}
-							className="p-0.5 hover:bg-foreground/10 rounded transition-colors shrink-0"
-							title={ui("Zoom out")}
-						>
-							<ZoomOut className="w-3.5 h-3.5 text-foreground" />
-						</button>
-						<span className="text-[10px] text-muted-foreground font-mono whitespace-nowrap">
-							{Math.round(targetZoom * 100)}%
-						</span>
-					</div>
-				</div>
-				{/* Collapse/expand filters toggle */}
-				<button
-					className={cn(
-						"p-1.5 rounded-md transition-colors shrink-0 cursor-pointer",
-						"bg-background/80 backdrop-blur-sm border border-border hover:bg-accent",
-					)}
-					onClick={() => setFiltersCollapsed((prev) => !prev)}
-					title={filtersCollapsed ? ui("Show filters") : ui("Hide filters")}
-				>
-					{filtersCollapsed ? (
-						<PanelBottomOpen className="w-3.5 h-3.5 text-foreground/70" />
-					) : (
-						<PanelBottomClose className="w-3.5 h-3.5 text-foreground/70" />
-					)}
-				</button>
-			</div>
+						</>}
+        </div>, toolsHost)}
 
 			<div
 				ref={(el) => {
@@ -2122,21 +1751,6 @@ export const TimelineSlider = ({
 			{/* Tag toolbar — floating above selection */}
 			{selectedIndices.size > 1 && selectionRange && (
 				<TimelineTagToolbar anchorRect={selectionRect} onAskAI={onAskAI} onRunPipe={onRunPipe} templatePipes={templatePipes} />
-			)}
-
-			{/* App filter dot tooltip */}
-			{hoveredFilterDot && createPortal(
-				<div
-					className="fixed z-[9999] bg-popover border border-border rounded px-1.5 py-0.5 text-[10px] text-popover-foreground whitespace-nowrap shadow-lg pointer-events-none"
-					style={{
-						left: `${hoveredFilterDot.x}px`,
-						top: `${hoveredFilterDot.y}px`,
-						transform: "translateY(-50%)",
-					}}
-				>
-					{hoveredFilterDot.name}
-				</div>,
-				document.body
 			)}
 
 			{/* Chat conversation tooltip */}

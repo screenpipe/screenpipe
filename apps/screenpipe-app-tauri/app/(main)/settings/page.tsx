@@ -6,6 +6,7 @@
 import React, { Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { useGT } from "gt-react";
 import {
+  Power, Dock, Plug, Languages, Monitor, X, Maximize2, Minimize2,
   Brain,
   Video,
   Keyboard,
@@ -26,12 +27,15 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
-import { AppSidebar, useSidebarContext } from "@/components/app-sidebar";
+import { ManagedSwitch } from "@/components/enterprise-locked-setting";
+import { commands } from "@/lib/utils/tauri";
+import { useToast } from "@/components/ui/use-toast";
+import { Switch } from "@/components/ui/switch";
 import { useQueryState } from "nuqs";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ALL_SETTINGS_SECTIONS,
-  DEFAULT_SETTINGS_SECTION,
+
   rememberSettingsSection,
   type SettingsSection,
 } from "@/lib/settings-sections";
@@ -119,7 +123,7 @@ import { localizeDefinitions } from "@/lib/i18n/definitions";
  * which layout produced a given view. Bump this whenever the grouping or
  * ordering changes so the split is unambiguous in analysis.
  */
-const NAV_LAYOUT_VERSION = "v2-demand-ordered";
+const NAV_LAYOUT_VERSION = "desktop-3";
 
 function ReferralSection() {
   return <ReferralCard />;
@@ -127,7 +131,17 @@ function ReferralSection() {
 
 function SettingsContent() {
 
-  const { settings } = useSettings();
+  const { settings, updateSettings, isSettingsLoaded } = useSettings();
+  const { getManagedValue } = useManagedPolicy();
+  const { toast } = useToast();
+  const [saving, setSaving] = useState(false);
+  async function save(change: () => Promise<void>) {
+    if (saving || !isSettingsLoaded) return;
+    setSaving(true);
+    try { await change(); }
+    catch { toast({ title: gt("Could not save setting"), variant: "destructive" }); }
+    finally { setSaving(false); }
+  }
   const uiMessages = useMessages();
   const gt = useGT();
   const router = useRouter();
@@ -135,7 +149,7 @@ function SettingsContent() {
   const fromSection = searchParams.get("from");
   const { isSectionHidden } = useManagedPolicy();
   const showManagedAccountSession = isSectionHidden("account");
-  const { isTranslucent } = useSidebarContext();
+
   const { isMac, isWindows, isLoading: isPlatformLoading } = usePlatform();
   // macOS TCC recovery only. Non-mac must not see the nav item, search hits,
   // or deep-link content. System Settings permissions are not a Windows/Linux surface.
@@ -158,17 +172,21 @@ function SettingsContent() {
     [isSectionHidden, showPermissions],
   );
 
-  // Static default, not the remembered section: callers pass an explicit
-  // `?section=`, and reading localStorage during render would risk a hydration
-  // mismatch. Restoring the last section is the entry point's job.
-  const [section, setSection] = useQueryState<SettingsSection>("section", {
-    defaultValue: DEFAULT_SETTINGS_SECTION,
-    parse: (v) =>
-      ALL_SETTINGS_SECTIONS.includes(v as SettingsSection)
-        ? (v as SettingsSection)
-        : DEFAULT_SETTINGS_SECTION,
-    serialize: (v) => v,
+  type Page = SettingsSection | "overview" | "advanced";
+  const [section, setSection] = useQueryState<Page>("section", {
+    defaultValue: "overview",
+    parse: value => value === "advanced" || ALL_SETTINGS_SECTIONS.includes(value as SettingsSection)
+      ? value as Page : "overview",
+    serialize: value => value,
   });
+  const root = section === "overview";
+  const advanced = section === "advanced";
+  const hidden = !root && !advanced && isSettingsSectionHidden(section);
+  const [returnPage, setReturnPage] = useState<"overview" | "advanced">("overview");
+  function visit(id: Page) {
+    setReturnPage(advanced ? "advanced" : "overview");
+    setSection(id);
+  }
 
   // Connections moved to the main sidebar — redirect any old deep-link to home.
   useEffect(() => {
@@ -176,32 +194,10 @@ function SettingsContent() {
     if (raw === "connections") router.replace("/?section=connections");
   }, [router]);
 
-  // Enterprise + platform guard: if the active section is hidden by policy or
-  // unavailable on this OS, redirect to the first visible section.
   useEffect(() => {
-    if (isPlatformLoading) return;
-    if (!isSettingsSectionHidden(section)) return;
-    const fallback =
-      ALL_SETTINGS_SECTIONS.find((s) => !isSettingsSectionHidden(s)) ??
-      DEFAULT_SETTINGS_SECTION;
-    setSection(fallback as SettingsSection);
-  }, [section, isSettingsSectionHidden, isPlatformLoading, setSection]);
+    if (!isPlatformLoading && hidden) setSection("overview");
+  }, [hidden, isPlatformLoading, setSection]);
 
-  // Grouping and order follow measured demand — deliberate navigations, i.e.
-  // section views minus the forced landing that opens the panel. Two changes
-  // carry almost all of the benefit:
-  //
-  //   * Account was 15th of 16 while ranking 5th on demand, and it is the only
-  //     surface where a subscription starts. Its group now sits above App.
-  //   * "AI Presets" / "AI Settings" read as synonyms and drove ~3.8k round
-  //     trips a month between the two pages. They are now "Models & keys" and
-  //     "AI features", which say what is on each page. Same for Storage/Usage,
-  //     where "Usage" was widely read as disk usage rather than AI credits.
-  //
-  // Group headers cost attention, so six groups collapse to four while keeping
-  // every section reachable. Section ids are deliberately unchanged: deep
-  // links, enterprise policy filters and `settings-nav-*` E2E selectors all key
-  // off the id, not the label.
   const navGroups = [
     {
       label: gt("Capture & data"),
@@ -298,8 +294,7 @@ function SettingsContent() {
     if (section === "general") {
       posthog.capture("settings_general_opened");
     }
-    // Reopen here next time rather than dropping the user on a fixed page.
-    rememberSettingsSection(section);
+    if (!root && !advanced) rememberSettingsSection(section);
   }, [section]);
 
   // Reset highlight to top whenever the query changes.
@@ -315,7 +310,7 @@ function SettingsContent() {
       // searchIndex, never anything the user typed or stored.
       matched_field_label: result.matchedFieldLabel ?? null,
     });
-    setSection(result.item.id as SettingsSection);
+    visit(result.item.id as SettingsSection);
     setSearchQuery("");
     searchInputRef.current?.blur();
     // If a specific field matched (not just the section name), scroll to it once
@@ -362,12 +357,13 @@ function SettingsContent() {
         (t?.isContentEditable ?? false);
       if (editable && t !== searchInputRef.current) return;
       e.preventDefault();
+      if (!advanced) { visit("advanced"); requestAnimationFrame(() => searchInputRef.current?.focus()); }
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
+  }, [advanced]);
 
   const renderSection = () => {
     switch (section) {
@@ -391,17 +387,7 @@ function SettingsContent() {
     }
   };
 
-  // The outer flex row (sidebar shell + content) lives in the shared
-  // (main)/layout.tsx so the sidebar width survives navigation to /home.
-  return (
-    <>
-      {/* Left sidebar */}
-      <AppSidebar className="pl-4">
-        {/* Back to app */}
-        <div className={cn("px-4 py-3 border-b", isTranslucent ? "vibrant-sidebar-border" : "border-border")}>
-          <button
-            data-testid="settings-back-to-app"
-            onClick={() => {
+  function close() {
               let section = fromSection;
               let chatId: string | null = null;
               // Parse "home:<chatId>" format to restore the active chat
@@ -421,30 +407,110 @@ function SettingsContent() {
                 // Direct settings deep links have no known in-app predecessor.
                 router.replace(section ? `/home?section=${section}` : "/home");
               }
-            }}
-            className={cn(
-              "flex items-center space-x-1.5 text-sm transition-colors w-full",
-              isTranslucent ? "vibrant-nav-item" : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            <ChevronLeft className="h-3.5 w-3.5 flex-shrink-0" />
-            <span className="font-medium">Back to app</span>
-          </button>
-        </div>
 
-        {/* Search — input + floating result popover. Nav below stays mounted.
-            Uses a Radix Popover Portal so the dropdown renders to <body> and is
-            NOT clipped by the sidebar's overflow-x-hidden; width tracks the input
-            (via --radix-popover-trigger-width) with a 320px floor. */}
+  }
+
+  const toggleClass = "data-[state=checked]:bg-[#c6ff37] data-[state=checked]:border-transparent [&>span]:bg-white [&>span[data-state=checked]]:bg-black data-[state=unchecked]:bg-zinc-600";
+  const disabled = !isSettingsLoaded || saving;
+  const rules = (settings.ignoredWindows?.length ?? 0) + (settings.ignoredUrls?.length ?? 0) + Number(!!settings.ignoreIncognitoWindows);
+  const launch = isMac ? gt("Launch at login") : gt("Launch at startup");
+  const icon = isWindows ? gt("Show on taskbar") : gt("Show in Dock");
+  const mode = settings.overlayMode === "window" ? "window" : "fullscreen";
+  const heading = (label: string) => <h3 className="mt-4 mb-1 text-xs font-medium text-zinc-400">{label}</h3>;
+  function row(Icon: React.ElementType, label: string, value?: string, action?: () => void, control?: React.ReactNode, test?: string) {
+    const content = <>
+      <Icon className="size-4 shrink-0 text-zinc-400" />
+      <span className="flex-1 text-left font-medium">{label}</span>
+      {value && <span className="max-w-[42%] truncate text-xs text-zinc-400">{value}</span>}
+      {action && <ChevronLeft className="size-3.5 rotate-180 text-zinc-400" />}
+    </>;
+    return <div key={label} className="flex min-h-10 items-center gap-3 border-b border-white/[.075] text-sm">
+      {action ? <button data-testid={test} onClick={action} className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded px-1 hover:bg-white/5">{content}</button>
+        : <div className="flex flex-1 items-center gap-2.5 px-1">{content}</div>}
+      {control}
+    </div>;
+  }
+  const compact = (change: (patch: { disableAudio?: boolean; disableVision?: boolean }) => void, pending: boolean) => <>
+    {heading(gt("Desktop"))}
+    {!isSettingsSectionHidden("general") && row(Power, launch, undefined, undefined,
+      <ManagedSwitch className={toggleClass} aria-label={launch} settingKey="autoStartEnabled" checked={!!settings.autoStartEnabled}
+        disabled={disabled} onCheckedChange={checked => save(async () => {
+          await commands.setAutostart(checked);
+          await updateSettings({ autoStartEnabled: checked });
+        })} />)}
+    {!isSettingsSectionHidden("display") && !settings.disableTimeline && row(Layout, gt("Timeline mode"), undefined, undefined,
+      <div role="group" aria-label={gt("Timeline mode")} className="flex rounded-lg border border-white/10 bg-black/60 p-0.5">
+        {(["fullscreen", "window"] as const).map(value => <button key={value} aria-pressed={mode === value}
+          disabled={disabled || getManagedValue("overlayMode") !== undefined}
+          className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs hover:bg-white/10 aria-pressed:bg-zinc-800"
+          onClick={() => save(async () => {
+            if (value === mode) return;
+            await updateSettings({ overlayMode: value });
+            await commands.resetMainWindow();
+          })}>
+          {value === "window" ? <Minimize2 className="size-3"/> : <Maximize2 className="size-3"/>}
+          {value === "window" ? gt("Window") : gt("Overlay")}
+        </button>)}
+      </div>)}
+    {!isSettingsSectionHidden("shortcuts") && row(Keyboard, gt("Keyboard shortcuts"), preferenceValues.shortcuts, () => visit("shortcuts"), null, "settings-nav-shortcuts")}
+    {(isMac || isWindows) && !isSettingsSectionHidden("display") && row(Dock, icon, undefined, undefined,
+      <Switch className={toggleClass} data-testid="settings-platform-link" aria-label={icon}
+        disabled={disabled || getManagedValue(isWindows ? "minimizeToTrayOnClose" : "hideDockIcon") !== undefined}
+        checked={isWindows ? !settings.minimizeToTrayOnClose : !settings.hideDockIcon}
+        onCheckedChange={checked => save(async () => {
+          if (isWindows) await updateSettings({ minimizeToTrayOnClose: !checked });
+          else {
+            await updateSettings({ hideDockIcon: !checked });
+            await commands.resetMainWindow();
+          }
+        })} />)}
+    {!isSectionHidden("connections") && <>
+      {heading(gt("Connections"))}
+      {row(Plug, gt("AI assistants"), gt("Connect"), () => router.push("/home?section=connections"), null, "settings-assistants-link")}
+    </>}
+    {(!isSettingsSectionHidden("recording") || !isSettingsSectionHidden("storage") || !isSettingsSectionHidden("privacy")) && heading(gt("Capture & privacy"))}
+    {!isSettingsSectionHidden("recording") && <>
+      {row(Monitor, gt("Screen recording"), settings.disableVision ? gt("Off") : settings.disableScreenshots ? gt("Text only") : settings.useAllMonitors ? gt("All displays") : settings.monitorIds?.includes("default") ? gt("Main display") : gt("Selected displays"),
+        () => visit("recording"), <ManagedSwitch className={toggleClass} aria-label={gt("Screen recording")} settingKey="disableVision"
+          checked={!settings.disableVision} disabled={disabled} onCheckedChange={on => change({ disableVision: !on })}/>, "settings-nav-recording")}
+      {row(Mic, gt("Audio recording"), settings.disableAudio ? gt("Off") : settings.useSystemDefaultAudio ? gt("System default") : settings.audioDevices?.join(", ") || gt("System default"),
+        () => visit("audio"), <ManagedSwitch className={toggleClass} aria-label={gt("Audio recording")} settingKey="disableAudio"
+          checked={!settings.disableAudio} disabled={disabled} onCheckedChange={on => change({ disableAudio: !on })}/>, "settings-nav-audio")}
+      {row(Languages, gt("Languages"), settings.languages?.join(", ") || gt("Automatic"), () => {
+        visit("audio"); scrollToSettingsField(gt("Languages"));
+      })}
+    </>}
+    {!isSettingsSectionHidden("privacy") && row(Shield, gt("Exclusions"), rules === 1 ? gt("1 rule") : rules ? gt("{count} rules", { count: rules }) : gt("None"), () => {
+      visit("privacy"); scrollToSettingsField(gt("Content filters"));
+    }, null, "settings-nav-privacy")}
+    {!isSettingsSectionHidden("storage") && row(HardDrive, gt("Storage & retention"), preferenceValues.storage, () => visit("storage"), null, "settings-nav-storage")}
+    <div className="mt-3">
+      {row(SlidersHorizontal, gt("Advanced"), undefined, () => visit("advanced"), null, "settings-advanced")}
+      {row(User, gt("Account"), undefined, () => visit("account"), null, "settings-nav-account")}
+    </div>
+    {pending && <p className="my-2 text-xs text-zinc-400">{gt("Restart to apply recording changes.")}</p>}
+  </>;
+  return <div className="flex h-full min-w-0 flex-1 items-center justify-center bg-black/45 p-3 pt-7 backdrop-blur-xl">
+    <section aria-label={gt("Settings")} data-testid="settings-panel" className={cn(
+      "flex max-h-full w-full flex-col overflow-hidden rounded-lg border shadow-2xl",
+      root ? "max-w-[560px] border-white/15 bg-[#131416]/95 text-zinc-50" : "max-w-2xl bg-background text-foreground"
+    )}>
+      <header className={cn("flex h-12 shrink-0 items-center gap-2 border-b px-5", root && "border-white/10")}>
+        {!root && <button aria-label={gt("Back")} data-testid="settings-back" className="rounded p-1 hover:bg-foreground/10" onClick={() => setSection(advanced ? "overview" : returnPage)}><ChevronLeft className="size-4"/></button>}
+        <h2 className="flex-1 text-sm font-semibold">{root ? gt("Settings") : advanced ? gt("Advanced") : currentLabel}</h2>
+        <button data-testid="settings-back-to-app" aria-label={gt("Close settings")} onClick={close} className="rounded p-1 hover:bg-white/10"><X className="size-4"/></button>
+      </header>
+      <div key={section} className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">
+        {root ? (isSettingsSectionHidden("recording") ? compact(() => {}, false) : <RecordingSettings section="screen" overview={compact}/>) : advanced ? <>
         <PopoverPrimitive.Root open={!!searchQuery}>
           <PopoverPrimitive.Trigger asChild>
-            <div className="px-3 pt-3 pb-2">
+            <div className="py-2">
               <SettingsSearchInput
                 ref={searchInputRef}
                 value={searchQuery}
                 onChange={setSearchQuery}
                 onKeyDown={onSearchKeyDown}
-                translucent={isTranslucent}
+                translucent={false}
               />
             </div>
           </PopoverPrimitive.Trigger>
@@ -464,126 +530,22 @@ function SettingsContent() {
                 onHover={setActiveIndex}
                 onPick={pickResult}
                 renderIcon={(it) => (allItems.find((a) => a.id === it.id)?.icon ?? null)}
-                translucent={isTranslucent}
+                translucent={false}
               />
             </PopoverPrimitive.Content>
           </PopoverPrimitive.Portal>
         </PopoverPrimitive.Root>
 
-        {/* Nav groups — always rendered; popover overlays them when searching. */}
-        <div className="flex-1 p-2 space-y-4 overflow-y-auto">
-          {navGroups.map((group) =>
-              group.items.length === 0 ? null : (
-                <div key={group.label}>
-                  <div className="px-2 pb-1">
-                    <span className={cn(
-                      "text-[10px] font-medium normal-case tracking-wider",
-                      isTranslucent ? "vibrant-sidebar-fg-muted" : "text-muted-foreground/60",
-                    )}>
-                      {group.label}
-                    </span>
-                  </div>
-                  <div className="space-y-0.5">
-                    {group.items.map((item) => (
-                      <button
-                        key={item.id}
-                        data-testid={`settings-nav-${item.id}`}
-                        onClick={() => setSection(item.id)}
-                        className={cn(
-                          "w-full flex items-center space-x-2.5 px-3 py-2 rounded-lg text-left transition-all duration-150 group",
-                          section === item.id
-                            ? isTranslucent
-                              ? "vibrant-nav-active"
-                              : "bg-card shadow-sm border border-border text-foreground"
-                            : isTranslucent
-                              ? "vibrant-nav-item vibrant-nav-hover"
-                              : "hover:bg-card/50 text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        <div className={cn(
-                          "transition-colors flex-shrink-0",
-                          section === item.id
-                            ? isTranslucent ? "vibrant-sidebar-fg" : "text-primary"
-                            : isTranslucent ? "vibrant-sidebar-fg-muted" : "text-muted-foreground group-hover:text-foreground",
-                        )}>
-                          {item.icon}
-                        </div>
-                        <span className={cn("text-xs truncate", section === item.id && isTranslucent ? "font-semibold vibrant-sidebar-fg" : "font-medium")}>
-                          {item.label}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )
-          )}
-        </div>
-      </AppSidebar>
 
-      {/* Content area — always opaque; only the sidebar gets vibrancy */}
-      <div className="flex-1 flex flex-col min-w-0 bg-background">
-        {/* Header */}
-        <div className="flex items-center px-6 py-3 border-b border-border flex-shrink-0 pt-8">
-          <h2 className="text-sm font-medium text-foreground">{currentLabel}</h2>
-        </div>
-
-        {/* Scrollable content */}
-        <div key={section} className="flex-1 overflow-y-auto p-5 sm:p-6">
-          <div className={section === "general" ? "mx-auto max-w-3xl" : "contents"}>
-          {section === "general" && (
-            <div className="mb-7 space-y-5">
-              {!isSectionHidden("connections") && (
-                <button type="button" data-testid="settings-assistants-link" onClick={() => router.push("/home?section=connections")}
-                  className="flex w-full items-center gap-3 rounded-lg border bg-card px-4 py-3 text-left hover:bg-muted">
-                  <Brain className="h-4 w-4" />
-                  <span className="flex-1 text-sm">{gt("AI assistants and connected apps")}</span>
-                  <ChevronLeft className="h-4 w-4 rotate-180 text-muted-foreground" />
-                </button>
-              )}
-              {navGroups.map(group => {
-                const rows = group.items.filter(item => preferenceValues[item.id]);
-                if (!rows.length) return null;
-                return (
-                  <section key={group.label}>
-                    <h3 className="mb-2 text-xs font-medium text-muted-foreground">{group.label}</h3>
-                    <div className="divide-y overflow-hidden rounded-lg border bg-card">
-                      {group.items.some(item => item.id === "display") && (isMac || isWindows) && (
-                        <button type="button" data-testid="settings-platform-link" onClick={() => {
-                          void setSection("display");
-                          scrollToSettingsField(isWindows ? gt("Minimize to System Tray on Close") : gt("Hide Dock Icon"));
-                        }} className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm hover:bg-muted">
-                          <Layout className="h-4 w-4" />
-                          <span className="flex-1">{isWindows ? gt("When Home closes") : gt("App icon")}</span>
-                          <span className="text-xs text-muted-foreground">{isWindows
-                            ? settings.minimizeToTrayOnClose ? gt("System tray") : gt("Taskbar")
-                            : settings.hideDockIcon ? gt("Menu bar only") : gt("Dock and menu bar")}</span>
-                          <ChevronLeft className="h-4 w-4 rotate-180 text-muted-foreground" />
-                        </button>
-                      )}
-                      {rows.map(item => (
-                        <button key={item.id} type="button" onClick={() => {
-                          void setSection(item.id);
-                          if (item.id === "privacy") scrollToSettingsField(gt("Require API Authentication"));
-                        }}
-                          className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm hover:bg-muted">
-                          {item.icon}
-                          <span className="flex-1">{item.id === "display" ? gt("Timeline mode") : item.id === "privacy" ? gt("API authentication") : item.label}</span>
-                          <span className="text-xs text-muted-foreground">{preferenceValues[item.id]}</span>
-                          <ChevronLeft className="h-4 w-4 rotate-180 text-muted-foreground" />
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-                );
-              })}
-            </div>
-          )}
-          {renderSection()}
-          </div>
-        </div>
+          {navGroups.map(group => group.items.length > 0 && <div key={group.label}>
+            {heading(group.label)}
+            {group.items.map(item => <button key={item.id} data-testid={`settings-nav-${item.id}`} onClick={() => visit(item.id)}
+              className="flex w-full items-center gap-3 border-b py-2.5 text-sm hover:bg-muted">{item.icon}{item.label}<ChevronLeft className="ml-auto size-4 rotate-180"/></button>)}
+          </div>)}
+        </> : !hidden && <div className="pt-4">{renderSection()}</div>}
       </div>
-    </>
-  );
+    </section>
+  </div>;
 }
 
 export default function SettingsPage() {

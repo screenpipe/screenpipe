@@ -482,7 +482,10 @@ struct TimelineFilterPicker: View {
                     facet(uiText("Meeting"), model.meetings.map(\.id), \.meetingId)
                 }
             }
-            Toggle(uiText("Show captions"), isOn: $model.showSubtitles)
+            Button { model.showSubtitles.toggle() } label: {
+                Label(model.showSubtitles ? uiText("Hide captions") : uiText("Show captions"), systemImage: "captions.bubble")
+            }
+            .accessibilityLabel(model.showSubtitles ? uiText("hide captions") : uiText("show captions"))
             HStack {
                 Text("\(model.matchingIndices?.count ?? model.frames.count) " + uiText("moments"))
                     .foregroundStyle(.secondary).monospacedDigit()

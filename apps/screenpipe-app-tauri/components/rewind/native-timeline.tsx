@@ -189,6 +189,18 @@ export function NativeTimelineBridge({
       listen("timeline-open-chat", () => {
         void commands.showWindow("Chat");
       }),
+      listen("timeline-open-settings", async () => {
+        if (onToggleSidebar) {
+          window.dispatchEvent(new CustomEvent("open-settings"));
+        } else {
+          await commands.showWindow({ Home: { page: "general" } });
+          await commands.closeWindow("Main");
+        }
+      }),
+      listen("timeline-switch-window", async () => {
+        await commands.showWindow({ Home: { page: "timeline" } });
+        await commands.closeWindow("Main");
+      }),
       listen("timeline-toggle-sidebar", () => {
         onToggleSidebar?.();
       }),
