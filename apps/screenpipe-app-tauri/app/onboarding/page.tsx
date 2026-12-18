@@ -939,7 +939,10 @@ export default function OnboardingPage() {
             <EngineStartup handleNextSlide={handleNextSlide} />
           )}
           {currentSlide === "plan" && (
-            <PlanSelectionStep handleNextSlide={handleNextSlide} />
+            <PlanSelectionStep
+              returnStatus={checkoutReturnStatus}
+              handleNextSlide={handleNextSlide}
+            />
           )}
           {currentSlide === "first-task" && workflowsRolloutEnabled && <FirstTaskChoice onComplete={async (mode) => {
             await saveProductMode(mode);
