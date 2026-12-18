@@ -264,25 +264,25 @@ describe("native timeline startup API config", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("offers Home destinations to the native picker and routes a selection to the current handler", async () => {
+  it("offers starred moments and settings to the native picker and routes a selection to the current handler", async () => {
     const initial = vi.fn();
     const current = vi.fn();
     const view = (open: (id: string) => void) => (
       <>
         <NativeTimelineBridge onOpenSection={open} />
-        <NativeTimeline fallback={null} navigationSections={["home", "activity"]} />
+        <NativeTimeline fallback={null} navigationSections={["starred", "settings"]} />
       </>
     );
     const { rerender } = render(view(initial));
     await act(async () => { resolveApiReady?.(); });
     await waitFor(() => expect(mocks.emit).toHaveBeenCalledWith(
       "native-timeline-attach",
-      expect.objectContaining({ navigationSections: ["home", "activity"] }),
+      expect.objectContaining({ navigationSections: ["starred", "settings"] }),
     ));
     const select = mocks.listen.mock.calls.find(([name]) => name === "timeline-open-section")?.[1];
     rerender(view(current));
-    act(() => select?.({ payload: "activity" }));
-    expect(current).toHaveBeenCalledWith("activity");
+    act(() => select?.({ payload: "starred" }));
+    expect(current).toHaveBeenCalledWith("starred");
     expect(initial).not.toHaveBeenCalled();
   });
 

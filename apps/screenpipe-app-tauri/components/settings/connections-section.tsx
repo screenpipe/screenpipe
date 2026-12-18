@@ -3782,6 +3782,7 @@ function ApiKeyMcpPanel({
 // ---------------------------------------------------------------------------
 
 interface ConnectionsSectionProps {
+  hideTitle?: boolean;
   focusConnectionId?: string | null;
   focusCategory?: string | null;
   focusScopeVariant?: string | null;
@@ -3793,6 +3794,7 @@ interface ConnectionsSectionProps {
 }
 
 export function ConnectionsSection({
+  hideTitle = false,
   focusConnectionId,
   focusCategory,
   focusScopeVariant,
@@ -4509,7 +4511,7 @@ export function ConnectionsSection({
       {!panelOnly && <>
       {/* Header: title + inline search */}
       <div className="space-y-3">
-        <h1 className="text-2xl font-semibold tracking-tight">{ui("Connections")}</h1>
+        {!hideTitle && <h1 className="text-2xl font-semibold tracking-tight">{ui("Connections")}</h1>}
         <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-40 flex-1">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />

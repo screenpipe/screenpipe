@@ -10,7 +10,6 @@ import {
   Plus,
   MonitorPlay,
   Ellipsis, Settings, Star,
-  Search,
   Plug,
   CalendarClock,
   ListTree,
@@ -70,8 +69,6 @@ import { listen } from "@tauri-apps/api/event";
 import { useSettings } from "@/lib/hooks/use-settings";
 import { useHealthCheck } from "@/lib/hooks/use-health-check";
 import { storeUpdatesEnabled, useStorePipeUpdates } from "@/lib/hooks/use-store-pipe-updates";
-import { useRunningPipes } from "@/lib/hooks/use-running-pipes";
-import { isLocalWorkflowTask } from "@/lib/workflows/task-names";
 import { commands } from "@/lib/utils/tauri";
 import { getE2eSeedFlags } from "@/lib/e2e/native";
 import { shouldAcceptTitleSource } from "@/lib/utils/chat-title";
@@ -82,7 +79,6 @@ import {
 } from "@/lib/chat-utils";
 import { useManagedPolicy } from "@/lib/hooks/use-managed-policy";
 import { useTauriEvent } from "@/lib/hooks/use-tauri-event";
-import { PipeActivityIndicator } from "@/components/pipe-activity-indicator";
 import FirstRunGuide from "@/components/onboarding/first-run-guide";
 import {
   consumeFirstRunGuidePending,
@@ -355,8 +351,6 @@ function HomeContent() {
   const workflowsAvailable = workflowsRolloutEnabled && isManagedDeploymentResolved && !trialActivationLocked;
   const workflowsActive = workflowsAvailable && requestedMode === "workflows";
   useEffect(() => { if (workflowsActive) setWorkflowsVisited(true); }, [workflowsActive]);
-  const runningPipes = useRunningPipes();
-  const runningPipeCount = runningPipes.filter(pipe => !isLocalWorkflowTask(pipe.pipeName)).length;
   const selectChatConversation = useCallback((id: string) => {
     setActiveSection("home");
     useChatStore.getState().actions.setCurrent(id);
@@ -1044,14 +1038,6 @@ function HomeContent() {
       window.dispatchEvent(new Event("open-starred-sessions"));
       return;
     }
-    if (!trialActivationLocked && id === "commands") {
-      setCommandPaletteOpen(true);
-      return;
-    }
-    const item = mainSections.find(section => section.id === id && !section.disabled);
-    if (!item) return;
-    void setActiveSection(item.id);
-    if (item.id === "home" && !trialActivationLocked) startNewChat();
   }
 
   const renderMainSection = () => {
@@ -1227,39 +1213,7 @@ function HomeContent() {
     />
   );
 
-  const mainSections = availableSidebarIds.map((id) => ({
-    id,
-    label: SIDEBAR_SECTION_DEFS[id].label,
-    icon: SIDEBAR_SECTION_DEFS[id].icon,
-    disabled:
-      trialActivationLocked &&
-      !TRIAL_ACTIVATION_ALLOWED_SECTIONS.has(id as MainSection),
-    trailing:
-      id === "pipes" && runningPipeCount > 0 ? (
-        <PipeActivityIndicator
-          kind="running"
-          label={runningPipeCount}
-          className="ml-auto shrink-0"
-          labelClassName="text-muted-foreground/60"
-          ariaLabel={ui("{value1} running scheduled task{value2}", { value1: runningPipeCount, value2: runningPipeCount === 1 ? "" : "s" })}
-        />
-      ) : id === "meetings" && meetingState.active ? (
-        // Same live-recording dot the chrome-strip placement shows, so moving
-        // Meetings into the sidebar loses no signal.
-        <>
-          <span
-            aria-hidden="true"
-            className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-red-500"
-          />
-          <span className="sr-only">Meeting recording active</span>
-        </>
-      ) : undefined,
-  }));
-  const navigationSections = [
-    ...mainSections.filter(item => !item.disabled && item.id !== "timeline").map(item => item.id),
-    ...(!trialActivationLocked ? ["starred", "commands"] : []),
-  ];
-
+  const navigationSections = trialActivationLocked ? [] : ["starred", "settings"];
 
   // Listen for navigation events from other windows (e.g. tray, Rust-side links)
   useTauriEvent<{ url: string }>("navigate", (event) => {
@@ -1434,18 +1388,18 @@ function HomeContent() {
               {ui("Recording")}
               <RecordingStatus {...recordingStatusProps} openRequested={showRecordingControls} isTranslucent={false} />
             </div>
-            {mainSections.map(item => <button key={item.id} data-testid={`nav-${item.id}`} disabled={item.disabled}
-              aria-current={activeSection === item.id ? "page" : undefined}
-              onClick={() => {
-                openNavigationSection(item.id);
-              }}>{item.icon}{item.label}{item.trailing}</button>)}
+            {activeSection !== "timeline" && availableSidebarIds.includes("timeline") && !trialActivationLocked && (
+              <button data-testid="nav-timeline" onClick={() => {
+                setMenuOpen(false);
+                void setActiveSection("timeline");
+              }}><MonitorPlay className="size-4" />{ui("Timeline")}</button>
+            )}
             {!trialActivationLocked && <>
               {!settings.disableTimeline && !isSectionHidden("timeline") && <button onClick={() => {
                 setMenuOpen(false);
                 window.dispatchEvent(new Event("open-starred-sessions"));
               }}><Star className="size-4" />{ui("Starred moments")}</button>}
               <button data-testid="nav-settings" onClick={() => openSettings()}><Settings className="size-4" />{ui("Settings")}</button>
-              <button onClick={() => { setMenuOpen(false); setCommandPaletteOpen(true); }}><Search className="size-4"/>{ui("All commands")}</button>
               <PlanExpirationNotice user={settings.user as AppUser | null} onClick={() => openSettings("account")} />
               <UpdateBanner variant="sidebar" />
               <div id="announcement-sidebar-slot" />
