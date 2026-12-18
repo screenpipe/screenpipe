@@ -975,6 +975,42 @@ final class TimelineViewModel: ObservableObject {
         return TimelineSubtitles.lines(candidates: candidates, currentTime: now)
     }
 
+    @Published private(set) var retranscribingID: Int64?
+    @Published var retranscriptionMessage: String?
+
+    func retranscribe(_ record: TimelineMeetingRecord) {
+        guard record.meeting_end != nil, retranscribingID == nil else { return }
+        retranscribingID = record.id
+        retranscriptionMessage = nil
+        let generation = apiGeneration
+        Task {
+            defer { retranscribingID = nil }
+            do {
+                let changed = try await rest.retranscribeMeeting(record.id)
+                guard apiGeneration == generation else { return }
+                guard changed else {
+                    retranscriptionMessage = uiText("No transcript changes. Check that the meeting audio is available.")
+                    return
+                }
+                let drafts = meetingDrafts
+                let visible = showAudioTranscript
+                if let time = currentTimestamp {
+                    pendingSearchNavigation = (frameId: nil, timestamp: time)
+                }
+                // Detection IDs contain chunk IDs which may change after replacement.
+                filters.meetingId = nil
+                updateAPIConfig(config, forceReload: true)
+                meetingDrafts = drafts
+                showAudioTranscript = visible
+                retranscriptionMessage = uiText("Transcript refreshed")
+            } catch {
+                if apiGeneration == generation {
+                    retranscriptionMessage = uiText("Couldn’t retranscribe. Check the saved audio and transcription settings.")
+                }
+            }
+        }
+    }
+
     func reassignSpeaker(_ line: SubtitleLine, to rawName: String) async throws {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }

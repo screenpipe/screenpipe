@@ -223,9 +223,7 @@ function SubtitleLine({
 	isLookahead: boolean;
 }) {
 
-	const speakerLabel = entry.is_input
-		? "You"
-		: entry.speaker_name || entry.device_name || "Speaker";
+	const speakerLabel = entry.speaker_name?.trim() || (entry.is_input ? "You" : "Speaker");
 
 	const timeStr = entry.timestamp.toLocaleTimeString([], {
 		hour: "2-digit",

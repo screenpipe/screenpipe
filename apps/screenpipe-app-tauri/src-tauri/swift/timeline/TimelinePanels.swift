@@ -185,6 +185,11 @@ struct TimelineTranscriptPanel: View {
     @State private var saving = false
     @State private var editing = false
     @State private var draft = ""
+    @State private var blockText = ""
+    @State private var editingIndex: Int?
+    @FocusState private var noteFocused: Bool
+    @State private var editingSpeaker: SubtitleLine?
+    @State private var confirmRetranscription = false
     @State private var saveFailed = false
 
     var body: some View {
@@ -195,7 +200,16 @@ struct TimelineTranscriptPanel: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if let call = activeMeeting {
                         identity(call)
-                        tabs(call)
+                        tabs
+                        if model.retranscribingID != nil {
+                            HStack { ProgressView().controlSize(.small); Text(uiText("Retranscribing…")) }
+                        } else if let message = model.retranscriptionMessage {
+                            HStack {
+                                Text(message).font(.callout)
+                                Spacer()
+                                icon("xmark", "Dismiss") { model.retranscriptionMessage = nil }
+                            }
+                        }
                     }
                     if transcript || activeMeeting == nil { content } else { notes }
                 }
@@ -212,6 +226,8 @@ struct TimelineTranscriptPanel: View {
             speaker = ""
             transcript = call == nil || model.filters.meetingId != call?.id
             record = nil
+            editingSpeaker = nil
+            editingIndex = nil
             editing = false
             saveFailed = false
             failed = false
@@ -274,6 +290,13 @@ struct TimelineTranscriptPanel: View {
                 copy(transcript ? copyText : note)
             }.disabled(!transcript && note.isEmpty)
             Menu {
+                if let record {
+                    Button(uiText("Send to…")) { model.emitAction("share_meeting:\(record.id)") }
+                        .disabled(editing || saving || note.isEmpty)
+                    Button(uiText("Retranscribe…")) { confirmRetranscription = true }
+                        .disabled(record.meeting_end == nil || model.retranscribingID != nil || editing || saving)
+                    Divider()
+                }
                 Button(uiText("Copy all")) { copy(markdown(note)) }
                 Button(uiText("Copy my notes")) { copy(note) }.disabled(note.isEmpty)
                 Button(uiText("Copy transcript")) { copy(copyText) }
@@ -289,6 +312,12 @@ struct TimelineTranscriptPanel: View {
                 }
             } label: { Image(systemName: "ellipsis").frame(width: 26, height: 28) }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(uiText("Meeting actions"))
+            .confirmationDialog(uiText("Retranscribe this meeting?"), isPresented: $confirmRetranscription, titleVisibility: .visible, presenting: record) { meeting in
+                Button(uiText("Retranscribe")) { model.retranscribe(meeting) }
+                Button(uiText("Cancel"), role: .cancel) {}
+            } message: { _ in
+                Text(uiText("This will replace the transcript using saved audio and your configured transcription engine. Automatic summaries may also refresh."))
+            }
             icon("xmark", "Close") { model.showAudioTranscript = false }
         }.padding(.horizontal, 18).padding(.vertical, 10)
     }
@@ -314,7 +343,7 @@ struct TimelineTranscriptPanel: View {
         }.font(.system(size: 13))
     }
 
-    private func tabs(_ call: TimelineMeeting) -> some View {
+    private var tabs: some View {
         HStack(spacing: 18) {
             ForEach([false, true], id: \.self) { audio in
                 Button { transcript = audio } label: {
@@ -327,45 +356,33 @@ struct TimelineTranscriptPanel: View {
                 }.buttonStyle(TimelinePlainButtonStyle()).accessibilityAddTraits(audio == transcript ? .isSelected : [])
             }
             Spacer()
-            icon("clock.arrow.circlepath", "Show in timeline") { model.setIndex(call.frameIndexRange.upperBound) }
         }.overlay(alignment: .bottom) { Divider() }
     }
 
     @ViewBuilder private var notes: some View {
         if loading { ProgressView().controlSize(.small) }
         else if let record {
-            if editing {
-                Text(uiText("My notes")).font(.headline)
-                TextEditor(text: $draft).font(.system(size: 14)).scrollContentBackground(.hidden)
-                    .padding(8).frame(minHeight: 180)
-                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
-                    .onChange(of: draft) { value in
-                        if editing && !saveFailed { model.meetingDrafts[record.id] = (record.note, value) }
-                    }
-                    .disabled(saving)
-                if saveFailed { Text(uiText("Couldn’t save. Copy your edits, cancel, then reopen the meeting to check for changes.")).foregroundStyle(.secondary) }
-                HStack {
-                    Button(uiText("Cancel")) { editing = false; model.meetingDrafts[record.id] = nil }
-                    Spacer()
-                    Button(uiText("Save")) { save(draft, for: record) }.buttonStyle(.borderedProminent).disabled(saveFailed)
-                }.disabled(saving)
-            } else {
-                if let text = record.note, !text.isEmpty {
-                    VStack(alignment: .leading, spacing: 9) {
-                        ForEach(Array(text.components(separatedBy: "\n").enumerated()), id: \.offset) { index, line in
+            let blocks = MeetingText.blocks(record.note ?? "")
+            VStack(alignment: .leading, spacing: 9) {
+                if editing && editingIndex == nil {
+                    editor(record)
+                } else {
+                    ForEach(blocks, id: \.offset) { index, line in
+                        if editingIndex == index && editing {
+                            editor(record)
+                        } else {
                             noteLine(line, index: index, record: record)
+                                .disabled(editing || saving)
                         }
-                    }.textSelection(.enabled)
+                    }
+                    if !editing {
+                        Button(uiText("Add a note…")) {
+                            beginEdit(record, index: (record.note ?? "").components(separatedBy: "\n").count)
+                        }.buttonStyle(.plain).foregroundStyle(.secondary).disabled(saving)
+                    } else if let index = editingIndex, index >= (record.note ?? "").components(separatedBy: "\n").count {
+                        editor(record)
+                    }
                 }
-                Button {
-                    draft = record.note ?? ""
-                    editing = true
-                    saveFailed = false
-                } label: {
-                    Label(uiText((record.note ?? "").isEmpty ? "Add a note…" : "Edit notes"), systemImage: "square.and.pencil")
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
-                }.buttonStyle(TimelinePlainButtonStyle()).disabled(saving)
             }
         } else {
             Text(uiText(failed ? "Couldn’t load meeting notes." : "No saved meeting matches this recording."))
@@ -374,14 +391,48 @@ struct TimelineTranscriptPanel: View {
         }
     }
 
+    private func beginEdit(_ record: TimelineMeetingRecord, index: Int) {
+        draft = record.note ?? ""
+        let lines = draft.components(separatedBy: "\n")
+        blockText = lines.indices.contains(index) ? lines[index] : ""
+        editingIndex = index
+        editing = true
+        saveFailed = false
+    }
+
+    private func editor(_ record: TimelineMeetingRecord) -> some View {
+        let field = Binding<String>(get: {
+            editingIndex == nil ? draft : blockText
+        }, set: { value in
+            blockText = value
+            draft = editingIndex.map { MeetingText.replacing($0, in: record.note ?? "", with: value) } ?? value
+            if !saveFailed { model.meetingDrafts[record.id] = (record.note, draft) }
+        })
+        return VStack(alignment: .leading, spacing: 6) {
+            TextField(uiText("Add a note…"), text: field, axis: .vertical)
+                .textFieldStyle(.plain).font(.system(size: 14)).lineSpacing(4)
+                .focused($noteFocused).onAppear { noteFocused = true }
+                .disabled(saving)
+            if saveFailed {
+                Text(uiText("Couldn’t save. Copy your edits, cancel, then reopen the meeting to check for changes."))
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button(uiText("Cancel")) { editing = false; editingIndex = nil; model.meetingDrafts[record.id] = nil }
+                Button(uiText("Save")) { save(draft, for: record) }
+                    .keyboardShortcut(.return, modifiers: .command).disabled(saveFailed)
+            }.controlSize(.small).disabled(saving)
+        }
+    }
+
     @ViewBuilder private func noteLine(_ line: String, index: Int, record: TimelineMeetingRecord) -> some View {
-        if line.hasPrefix("#") {
-            Text(String(line.drop(while: { $0 == "#" || $0 == " " }))).font(.system(size: 16, weight: .semibold))
-                .padding(.top, index == 0 ? 0 : 6)
-        } else if line.hasPrefix("> ") {
+        if line.hasPrefix("> ") {
             let quote = String(line.dropFirst(2))
             VStack(alignment: .leading, spacing: 5) {
-                Text(quote).font(.system(size: 14)).lineSpacing(3)
+                editableBlock(record, index) {
+                    Text(quote).font(.system(size: 14)).lineSpacing(3)
+                }
                 if let source = entries.first(where: { $0.text.localizedCaseInsensitiveContains(quote) }) {
                     Button { model.setIndex(source.frameIndex) } label: {
                         Text(source.speaker + "  ·  " + TimelineTheme.playheadFormatter.string(from: source.date) + " ↗")
@@ -391,16 +442,35 @@ struct TimelineTranscriptPanel: View {
             }.padding(.leading, 12).overlay(alignment: .leading) { Rectangle().fill(Color.secondary.opacity(0.35)).frame(width: 2) }
         } else if line.hasPrefix("- [ ] ") || line.lowercased().hasPrefix("- [x] ") {
             let checked = !line.hasPrefix("- [ ] ")
-            Toggle(isOn: Binding(get: { checked }, set: { value in
-                var lines = (record.note ?? "").components(separatedBy: "\n")
-                lines[index] = (value ? "- [x] " : "- [ ] ") + line.dropFirst(6)
-                save(lines.joined(separator: "\n"), for: record)
-            })) { Text(String(line.dropFirst(6))).strikethrough(checked) }.disabled(saving)
-        } else if !line.isEmpty {
-            let text = line.hasPrefix("- ") ? "• " + String(line.dropFirst(2)) : line
-            Text((try? AttributedString(markdown: text)) ?? AttributedString(text))
-                .font(.system(size: 14)).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Toggle(isOn: Binding(get: { checked }, set: { value in
+                    let updated = (value ? "- [x] " : "- [ ] ") + line.dropFirst(6)
+                    save(MeetingText.replacing(index, in: record.note ?? "", with: updated), for: record)
+                })) { Text(String(line.dropFirst(6))) }.labelsHidden()
+                editableBlock(record, index) {
+                    Text(String(line.dropFirst(6))).strikethrough(checked)
+                }
+            }
+        } else {
+            editableBlock(record, index) {
+                if line.hasPrefix("#") {
+                    Text(String(line.drop(while: { $0 == "#" || $0 == " " })))
+                        .font(.system(size: 16, weight: .semibold)).padding(.top, index == 0 ? 0 : 6)
+                } else {
+                    let text = line.hasPrefix("- ") ? "• " + String(line.dropFirst(2)) : line
+                    Text((try? AttributedString(markdown: text)) ?? AttributedString(text))
+                        .font(.system(size: 14)).lineSpacing(4)
+                }
+            }
         }
+    }
+
+    private func editableBlock<Content: View>(_ record: TimelineMeetingRecord, _ index: Int,
+                                               @ViewBuilder label: () -> Content) -> some View {
+        Button { beginEdit(record, index: index) } label: {
+            label().fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityHint(uiText("Edit"))
     }
 
     private func save(_ value: String, for original: TimelineMeetingRecord) {
@@ -412,10 +482,12 @@ struct TimelineTranscriptPanel: View {
                 model.meetingDrafts[original.id] = nil
                 guard record?.id == original.id else { return }
                 record = updated
+                editingIndex = nil
                 editing = false
             } catch {
                 guard record?.id == original.id else { return }
                 draft = value
+                model.meetingDrafts[original.id] = (original.note, value)
                 editing = true
                 saveFailed = true
             }
@@ -426,11 +498,12 @@ struct TimelineTranscriptPanel: View {
         let all = entries
         let visible = all.filter {
             (speaker.isEmpty || speaker == $0.speaker) &&
-            (query.isEmpty || $0.speaker.localizedCaseInsensitiveContains(query) || $0.text.localizedCaseInsensitiveContains(query))
+            MeetingText.matches(query, speaker: $0.speaker, text: $0.text)
         }
         HStack {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(uiText("Find a phrase"), text: $query).textFieldStyle(.plain)
+            TextField(uiText("Find a phrase or @speaker"), text: $query).textFieldStyle(.plain)
+                .onChange(of: query) { if $0.hasPrefix("@") { speaker = "" } }
         }.padding(10).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
         HStack {
             Text(uiText("Excerpts").uppercased()).font(.caption).foregroundStyle(.secondary)
@@ -439,6 +512,7 @@ struct TimelineTranscriptPanel: View {
                 Text(uiText("All speakers")).tag("")
                 ForEach(Array(Set(all.map(\.speaker))).sorted(), id: \.self) { Text($0).tag($0) }
             }.labelsHidden().fixedSize().pickerStyle(.menu)
+                .onChange(of: speaker) { if !$0.isEmpty && query.hasPrefix("@") { query = "" } }
         }
         if visible.isEmpty {
             Text(uiText(all.isEmpty ? "no speech near this moment" : "No matching speech")).foregroundStyle(.secondary)
@@ -455,14 +529,24 @@ struct TimelineTranscriptPanel: View {
                         }.font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
                     }.buttonStyle(TimelinePlainButtonStyle()).accessibilityLabel(uiText("Jump to {time}", ["time": time]))
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(entry.speaker).font(.system(size: 13, weight: .semibold))
+                        Button(entry.speaker) { editingSpeaker = entry.line }
+                            .buttonStyle(TimelinePlainButtonStyle())
+                            .font(.system(size: 13, weight: .semibold))
+                            .help(uiText("Change speaker"))
+                            .disabled(entry.line.audioChunkId <= 0)
                         Text(entry.text).font(.system(size: 14)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
                     }.textSelection(.enabled)
                 }
             }
         }
+        .popover(item: $editingSpeaker) { line in
+            TimelineSpeakerEditor(model: model, line: line) {
+                editingSpeaker = nil
+                speaker = ""
+                if query.hasPrefix("@") { query = "" }
+            }.endEditingBeforePopoverCloses()
+        }
     }
-
 
     /// The playhead sitting inside a detected call switches this to the whole
     /// call, which is the transcript a person actually wants then.
@@ -472,11 +556,11 @@ struct TimelineTranscriptPanel: View {
     }
 
     struct TranscriptEntry: Identifiable {
-        var id: String
-        var speaker: String
-        var text: String
-        var isInput: Bool
-        var date: Date
+        var line: SubtitleLine
+        var id: String { line.id }
+        var speaker: String { line.speaker }
+        var text: String { line.text }
+        var date: Date { line.start }
         var frameIndex: Int
     }
 
@@ -500,18 +584,11 @@ struct TimelineTranscriptPanel: View {
                 let text = audio.transcription.trimmingCharacters(in: .whitespaces)
                 if text.isEmpty { continue }
                 guard seen.insert(audio.audioChunkId).inserted else { continue }
-                let speaker: String
-                if let name = audio.speakerName, !name.isEmpty {
-                    speaker = name
-                } else {
-                    speaker = audio.isInput ? uiText("You") : uiText("Speaker")
-                }
                 out.append(TranscriptEntry(
-                    id: "\(audio.audioChunkId)",
-                    speaker: speaker,
-                    text: text,
-                    isInput: audio.isInput,
-                    date: date,
+                    line: SubtitleLine(id: String(audio.audioChunkId), audioChunkId: audio.audioChunkId,
+                        speakerId: audio.speakerId, speaker: audio.displaySpeaker, text: text,
+                        isInput: audio.isInput, start: date, duration: audio.durationSecs,
+                        opacity: 1, isPending: false, isLookahead: false),
                     frameIndex: index
                 ))
             }

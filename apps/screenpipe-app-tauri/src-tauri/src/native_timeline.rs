@@ -196,6 +196,7 @@ pub enum TimelineAction {
     OpenChat,
     ToggleSidebar,
     OpenSection { section: String },
+    ShareMeeting { id: i64 },
     OpenSettings,
     OpenShortcuts,
     TimelineWindow,
@@ -259,6 +260,10 @@ impl TimelineAction {
                 date: date.to_string(),
             },
             ("open_chat", _) => Self::OpenChat,
+            ("share_meeting", Some(id)) => match id.parse::<i64>() {
+                Ok(id) if id > 0 => Self::ShareMeeting { id },
+                _ => Self::Unknown { raw: raw.to_string() },
+            },
             ("open_section", Some(section)) => Self::OpenSection {
                 section: section.to_string(),
             },
@@ -613,6 +618,8 @@ mod tests {
                 }
             }
         );
+        assert_eq!(TimelineAction::parse("share_meeting:42"), TimelineAction::ShareMeeting { id: 42 });
+        assert!(matches!(TimelineAction::parse("share_meeting:-1"), TimelineAction::Unknown { .. }));
         assert_eq!(
             TimelineAction::parse("open_daily_summary:2026-08-16"),
             TimelineAction::OpenDailySummary {

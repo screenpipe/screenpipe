@@ -923,7 +923,7 @@ struct TimelineFrameFacets {
                 domains.insert(d)
             }
             for audio in device.audio {
-                if let name = audio.speakerName, !name.isEmpty { speakers.insert(name) }
+                speakers.insert(audio.displaySpeaker)
             }
         }
         if domains.isEmpty, let carried = TimelineURL.domain(from: carriedURL) {
@@ -1210,6 +1210,46 @@ struct TimelineDeleteRangeResultPayload: Codable, Equatable {
 
 // MARK: - Meetings
 
+extension AudioData {
+    var displaySpeaker: String {
+        let name = speakerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? uiText(isInput ? "You" : "Speaker") : name
+    }
+}
+
+enum MeetingText {
+    static func matches(_ query: String, speaker: String, text: String) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if term.hasPrefix("@") {
+            let name = term.dropFirst().trimmingCharacters(in: .whitespaces)
+            return name.isEmpty || speaker.localizedCaseInsensitiveContains(name)
+        }
+        return term.isEmpty || speaker.localizedCaseInsensitiveContains(term)
+            || text.localizedCaseInsensitiveContains(term)
+    }
+
+    static func replacing(_ index: Int, in note: String, with text: String) -> String {
+        var lines = note.components(separatedBy: "\n")
+        if lines.indices.contains(index) { lines[index] = text }
+        else if note.isEmpty { return text }
+        else { lines.append(text) }
+        return lines.joined(separator: "\n")
+    }
+
+    // Keep source indices intact for checklist updates and inline edits.
+    static func blocks(_ note: String) -> [(offset: Int, element: String)] {
+        var lastHeading: String?
+        return note.components(separatedBy: "\n").enumerated().filter { _, line in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return false }
+            let heading = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "#* :")).lowercased()
+            let isHeading = trimmed.hasPrefix("#") || heading == "summary" || (trimmed.hasPrefix("**") && trimmed.hasSuffix("**"))
+            defer { lastHeading = isHeading ? heading : nil }
+            return !isHeading || heading != lastHeading
+        }
+    }
+}
+
 struct TimelineMeeting: Equatable, Identifiable {
     var id: String
     var start: Date
@@ -1224,6 +1264,7 @@ struct TimelineMeeting: Equatable, Identifiable {
 
     func matches(_ query: String, in frames: [StreamTimeSeriesResponse]) -> Bool {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if term.hasPrefix("@") { return speakers.contains { MeetingText.matches(term, speaker: $0, text: "") } }
         if term.isEmpty || speakers.contains(where: { $0.localizedCaseInsensitiveContains(term) }) { return true }
         return frameIndexRange.contains { index in
             frames.indices.contains(index) && TimelineFrames.allAudio(frames[index]).contains {
@@ -1330,7 +1371,7 @@ enum TimelineMeetingDetection {
             var names: [String] = []
             var seen = Set<String>()
             for e in cluster {
-                let name = e.audio.speakerName ?? (e.audio.isInput ? "You" : "Speaker")
+                let name = e.audio.displaySpeaker
                 if seen.insert(name).inserted { names.append(name) }
             }
             let indices = cluster.map { $0.index }
@@ -1491,16 +1532,7 @@ enum TimelineSubtitles {
 
     private static func makeLine(_ item: Candidate, opacity: Double, isLookahead: Bool) -> SubtitleLine {
         let text = item.audio.transcription.trimmingCharacters(in: .whitespaces)
-        let speaker: String
-        if item.audio.isInput {
-            speaker = "You"
-        } else if let name = item.audio.speakerName, !name.isEmpty {
-            speaker = name
-        } else if !item.audio.deviceName.isEmpty {
-            speaker = item.audio.deviceName
-        } else {
-            speaker = "Speaker"
-        }
+        let speaker = item.audio.displaySpeaker
         return SubtitleLine(
             id: "\(item.audio.audioChunkId)-\(item.frameDate.timeIntervalSince1970)",
             audioChunkId: item.audio.audioChunkId,

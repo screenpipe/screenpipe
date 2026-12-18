@@ -711,6 +711,18 @@ extension TimelineRESTClient {
         return TimelineMeetingRecord.match(try JSONDecoder().decode([TimelineMeetingRecord].self, from: data), to: call)
     }
 
+    func retranscribeMeeting(_ id: Int64) async throws -> Bool {
+        struct Result: Decodable {
+            let meeting_id: Int64
+            let transcript_updated_at: String?
+        }
+        let url = config.httpBase.appendingPathComponent("meetings/\(id)/retranscribe")
+        var request = authorized(url, method: "POST", body: Data("{}".utf8))
+        request.timeoutInterval = 1800
+        let result = try JSONDecoder().decode(Result.self, from: await perform(request))
+        return result.meeting_id == id && result.transcript_updated_at != nil
+    }
+
     func saveNote(_ text: String, for record: TimelineMeetingRecord) async throws -> TimelineMeetingRecord {
         let url = config.httpBase.appendingPathComponent("meetings/\(record.id)")
         let latest = try await perform(authorized(url))

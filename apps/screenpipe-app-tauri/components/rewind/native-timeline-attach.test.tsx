@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   emit: vi.fn(),
+  fetchMeeting: vi.fn(),
   listen: vi.fn(),
   ensureApiReady: vi.fn(),
   nativeTimelineIsAvailable: vi.fn(),
@@ -53,7 +54,7 @@ vi.mock("@/lib/api", () => ({
   ensureApiReady: mocks.ensureApiReady,
   getApiPort: () => 3130,
   getApiKey: () => "isolated-key",
-  localFetch: vi.fn(),
+  localFetch: mocks.fetchMeeting,
 }));
 
 vi.mock("@/lib/hooks/use-timeline-store", () => {
@@ -68,6 +69,11 @@ vi.mock("@/lib/hooks/use-timeline-store", () => {
 
 vi.mock("@/components/rewind/timeline/daily-summary", () => ({
   TimelineDailySummary: () => null,
+}));
+
+vi.mock("@/components/connected-share-dialog", () => ({
+  ConnectedShareDialog: ({ artifact }: { artifact: { sections: { body: string }[] } }) =>
+    <div role="dialog">{artifact.sections[0].body}</div>,
 }));
 
 vi.mock("@/lib/chat-utils", () => ({ showChatWithPrefill: vi.fn() }));
@@ -278,6 +284,25 @@ describe("native timeline startup API config", () => {
     act(() => select?.({ payload: "activity" }));
     expect(current).toHaveBeenCalledWith("activity");
     expect(initial).not.toHaveBeenCalled();
+  });
+
+  it("previews only the selected meeting notes without sending or including the transcript", async () => {
+    render(<NativeTimelineBridge />);
+    const share = mocks.listen.mock.calls.find(([event]) => event === "timeline-share-meeting")?.[1];
+    mocks.fetchMeeting.mockReset().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        id: 42, meeting_start: "2026-01-02T03:04:00Z", meeting_app: "Meet",
+        note: "Confirm delivery", transcript: "private conversation",
+      }),
+    });
+    await act(async () => { await share({ payload: -1 }); });
+    expect(mocks.fetchMeeting).not.toHaveBeenCalled();
+    await act(async () => { await share({ payload: 42 }); });
+    expect(mocks.fetchMeeting).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchMeeting).toHaveBeenCalledWith("/meetings/42");
+    expect(screen.getByRole("dialog")).toHaveTextContent("Confirm delivery");
+    expect(screen.queryByText("private conversation")).toBeNull();
   });
 
   it("routes the native timeline sidebar shortcut back to its Home shell", async () => {
