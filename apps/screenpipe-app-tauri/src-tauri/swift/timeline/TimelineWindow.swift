@@ -848,6 +848,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         closeOnEscape: Bool = false,
         showActivityReturn: Bool = false,
         showNavigationLoading: Bool = false,
+        navigationSections: [String] = [],
         underlay: Bool = false
     ) -> Bool {
         self.hostPointer = hostPointer
@@ -873,6 +874,9 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         }
         guard let window, let model else { return false }
         model.start()
+        if model.navigationSections != navigationSections {
+            model.navigationSections = navigationSections
+        }
         model.setActionWindowLabel(hostWindowLabel)
         Self.deliverPendingSearchNavigation(to: model, windowLabel: hostWindowLabel)
         originChrome.setActivityReturnVisible(showActivityReturn)
@@ -1154,6 +1158,7 @@ public func timeline_show(_ json: UnsafePointer<CChar>?) -> Int32 {
         if let value = obj["closeOnEscape"] as? Bool { closeOnEscape = value }
         if let value = obj["showActivityReturn"] as? Bool { showActivityReturn = value }
         if let value = obj["showNavigationLoading"] as? Bool { showNavigationLoading = value }
+        let navigationSections = obj["navigationSections"] as? [String] ?? []
         let underlay = (obj["underlay"] as? Bool) ?? false
         if let r = obj["rect"] as? [String: Any] {
             let host = (obj["hostWindow"] as? Int) ?? -1
@@ -1178,6 +1183,7 @@ public func timeline_show(_ json: UnsafePointer<CChar>?) -> Int32 {
                     closeOnEscape: closeOnEscape,
                     showActivityReturn: showActivityReturn,
                     showNavigationLoading: showNavigationLoading,
+                    navigationSections: navigationSections,
                     underlay: underlay
                 ) ? 0 : -1
             }

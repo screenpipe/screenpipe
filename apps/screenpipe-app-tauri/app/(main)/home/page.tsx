@@ -1038,6 +1038,22 @@ function HomeContent() {
     return () => window.removeEventListener("try-in-chat", handler);
   }, [setActiveSection]);
 
+  function openNavigationSection(id: string) {
+    setMenuOpen(false);
+    if (!trialActivationLocked && id === "starred") {
+      window.dispatchEvent(new Event("open-starred-sessions"));
+      return;
+    }
+    if (!trialActivationLocked && id === "commands") {
+      setCommandPaletteOpen(true);
+      return;
+    }
+    const item = mainSections.find(section => section.id === id && !section.disabled);
+    if (!item) return;
+    void setActiveSection(item.id);
+    if (item.id === "home" && !trialActivationLocked) startNewChat();
+  }
+
   const renderMainSection = () => {
     if (isSectionHidden(activeSection) && activeSection !== "help") {
       return (
@@ -1070,6 +1086,7 @@ function HomeContent() {
                   <Timeline embedded onDismiss={() => { void setActiveSection("home"); }} />
                 }
                 showActivityReturn={activityReturnVisible}
+                navigationSections={navigationSections}
               />
             </div>
             {trialActivationLocked &&
@@ -1238,6 +1255,11 @@ function HomeContent() {
         </>
       ) : undefined,
   }));
+  const navigationSections = [
+    ...mainSections.filter(item => !item.disabled && item.id !== "timeline").map(item => item.id),
+    ...(!trialActivationLocked ? ["starred", "commands"] : []),
+  ];
+
 
   // Listen for navigation events from other windows (e.g. tray, Rust-side links)
   useTauriEvent<{ url: string }>("navigate", (event) => {
@@ -1331,6 +1353,7 @@ function HomeContent() {
       <StarredTimeline />
       {/* Routes actions the native timeline window cannot perform itself. */}
       <NativeTimelineBridge
+        onOpenSection={openNavigationSection}
         onReturnToActivity={returnToActivity}
         onToggleSidebar={toggleSidebar}
       />
@@ -1414,9 +1437,7 @@ function HomeContent() {
             {mainSections.map(item => <button key={item.id} data-testid={`nav-${item.id}`} disabled={item.disabled}
               aria-current={activeSection === item.id ? "page" : undefined}
               onClick={() => {
-                setMenuOpen(false);
-                setActiveSection(item.id);
-                if (item.id === "home" && !trialActivationLocked) startNewChat();
+                openNavigationSection(item.id);
               }}>{item.icon}{item.label}{item.trailing}</button>)}
             {!trialActivationLocked && <>
               {!settings.disableTimeline && !isSectionHidden("timeline") && <button onClick={() => {

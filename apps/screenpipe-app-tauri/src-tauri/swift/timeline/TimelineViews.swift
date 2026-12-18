@@ -494,6 +494,7 @@ struct TimelineControlBar: View {
     @State private var meetingsOpen = false
     @State private var filtersOpen = false
     @State private var showFacets = false
+    @State private var showingNavigation = false
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -528,7 +529,7 @@ struct TimelineControlBar: View {
                     .endEditingBeforePopoverCloses()
             }
             divider
-            Button { showFacets = false; filtersOpen.toggle() } label: {
+            Button { showingNavigation = false; showFacets = false; filtersOpen.toggle() } label: {
                 Image(systemName: "ellipsis")
                     .foregroundStyle(model.filters.isActive ? TimelineTheme.phosphor : TimelineTheme.foreground)
             }
@@ -539,6 +540,8 @@ struct TimelineControlBar: View {
                 Group {
                     if showFacets {
                         TimelineFilterPicker(model: model, presented: $showFacets)
+                    } else if showingNavigation {
+                        navigation
                     } else {
                         tools
                     }
@@ -572,6 +575,40 @@ struct TimelineControlBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
+    }
+
+    // Keep the destination picker in this popover. A second menu in the
+    // webview can be covered by the native timeline child window.
+    private var navigation: some View {
+        VStack(spacing: 2) {
+            HStack {
+                Button { showingNavigation = false } label: {
+                    Image(systemName: "chevron.left").frame(width: 24, height: 24)
+                }.buttonStyle(.plain).accessibilityLabel(uiText("Back"))
+                Spacer()
+                Text(uiText("Navigation")).font(.headline)
+                Spacer()
+                Button { filtersOpen = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel(uiText("Close timeline tools"))
+            }.padding(8)
+            Divider()
+            ForEach(model.navigationSections, id: \.self) { id in
+                switch id {
+                case "home": tool(uiText("Chat"), "bubble.left") { route("open_section:home") }
+                case "meetings": tool(uiText("Meetings"), "video") { route("open_section:meetings") }
+                case "activity": tool(uiText("Activity"), "list.bullet") { route("open_section:activity") }
+                case "pipes": tool(uiText("Automations"), "timer") { route("open_section:pipes") }
+                case "connections": tool(uiText("Connections"), "link") { route("open_section:connections") }
+                case "starred": tool(uiText("Starred moments"), "star") { route("open_section:starred") }
+                case "commands": tool(uiText("All commands"), "command") { route("open_section:commands") }
+                default: EmptyView()
+                }
+            }
+            tool(uiText("Settings"), "gearshape") { route("open_settings") }
+        }
+        .font(.system(size: 13, weight: .medium))
+        .padding(10).frame(width: 296)
+        .timelinePanelSurface()
     }
 
     private var tools: some View {
@@ -608,8 +645,8 @@ struct TimelineControlBar: View {
                 model.emitAction("open_daily_summary:\(TimelineDateNavigation.dayKey(date))")
             }.accessibilityLabel(uiText("daily summary"))
             tool(uiText("Keyboard shortcuts"), "keyboard") { route("open_shortcuts") }
-            if embedded {
-                tool(uiText("Navigation"), "ellipsis") { route("toggle_sidebar") }
+            if embedded && !model.navigationSections.isEmpty {
+                tool(uiText("Navigation"), "arrow.triangle.branch") { showingNavigation = true }
             } else {
                 tool(uiText("Chat"), "bubble.left") { route("open_chat") }
             }

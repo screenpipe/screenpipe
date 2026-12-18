@@ -258,6 +258,28 @@ describe("native timeline startup API config", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("offers Home destinations to the native picker and routes a selection to the current handler", async () => {
+    const initial = vi.fn();
+    const current = vi.fn();
+    const view = (open: (id: string) => void) => (
+      <>
+        <NativeTimelineBridge onOpenSection={open} />
+        <NativeTimeline fallback={null} navigationSections={["home", "activity"]} />
+      </>
+    );
+    const { rerender } = render(view(initial));
+    await act(async () => { resolveApiReady?.(); });
+    await waitFor(() => expect(mocks.emit).toHaveBeenCalledWith(
+      "native-timeline-attach",
+      expect.objectContaining({ navigationSections: ["home", "activity"] }),
+    ));
+    const select = mocks.listen.mock.calls.find(([name]) => name === "timeline-open-section")?.[1];
+    rerender(view(current));
+    act(() => select?.({ payload: "activity" }));
+    expect(current).toHaveBeenCalledWith("activity");
+    expect(initial).not.toHaveBeenCalled();
+  });
+
   it("routes the native timeline sidebar shortcut back to its Home shell", async () => {
     const onToggleSidebar = vi.fn();
     render(<NativeTimelineBridge onToggleSidebar={onToggleSidebar} />);

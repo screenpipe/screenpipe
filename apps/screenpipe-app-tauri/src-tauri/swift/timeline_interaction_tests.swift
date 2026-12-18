@@ -225,6 +225,45 @@ private func press(_ control: FoundControl) {
     pump(0.15)
 }
 
+/// Exercise the embedded picker separately from the standalone toolbar.
+@MainActor
+private func testEmbeddedNavigation() {
+    let model = TimelineViewModel(config: TimelineAPIConfig(port: 0))
+    model.navigationSections = ["home", "activity"]
+    let host = NSPanel(contentRect: NSRect(x: -5000, y: -5000, width: 900, height: 600),
+                       styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+    host.contentView = NSHostingView(rootView: TimelineControlBar(model: model, embedded: true))
+    host.orderBack(nil)
+    defer { host.orderOut(nil) }
+    pump(0.7)
+    guard let tools = findButtons(in: host).first(where: { $0.label == "Timeline tools" }) else {
+        failures.append("missing embedded tools")
+        return
+    }
+    press(tools)
+    pump(0.6)
+    guard let panel = NSApp.windows.first(where: { $0.isVisible && findButtons(in: $0).contains { $0.label == "Navigation" } }) else {
+        failures.append("missing Navigation in embedded tools")
+        return
+    }
+    func select(_ title: String) {
+        guard panel.isVisible, let button = findButtons(in: panel).first(where: { $0.label == title }) else {
+            failures.append("missing visible navigation item " + title)
+            return
+        }
+        press(button)
+        pump(0.4)
+    }
+    _ = TimelineActionBridge.shared.drainEmitted()
+    select("Navigation")
+    expect(!findButtons(in: panel).contains { $0.label == "Automations" }, "omit unavailable destinations")
+    select("Back")
+    select("Navigation")
+    select("Activity")
+    expect(TimelineActionBridge.shared.drainEmitted() == ["open_section:activity"], "select the destination exactly once")
+    expect(!panel.isVisible, "dismiss after selecting a destination")
+}
+
 // MARK: - Tests
 
 /// The regression: an `NSViewRepresentable` layered over the timeline took every
@@ -1330,6 +1369,7 @@ private func runTests() {
         ("first mouse reaches content", { testFirstMouseReachesContent(window: window) }),
         ("control bar buttons respond",
          { testControlBarButtonsRespond(window: window, model: model) }),
+        ("embedded navigation", testEmbeddedNavigation),
         ("meeting opens at first frame", {
             if NSApp.isActive || CommandLine.arguments.contains("--record-meeting") { testMeetingTranscript(window: window, model: model, shots: shots) }
         }),
