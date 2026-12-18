@@ -1815,6 +1815,15 @@ mod imp {
         audio_status: Option<String>,
     }
 
+    impl RecordingMeasurement {
+        fn from_raw_frame(status: Option<&str>) -> Self {
+            Self {
+                frame_status: status.map(str::to_owned),
+                audio_status: None,
+            }
+        }
+    }
+
     // The recurring native watcher owns this measurement even when Home has
     // been destroyed. Enrollment during startup/IPC remains measurement-free:
     // the recorder cannot start until its seat has been authorized.
@@ -2517,7 +2526,10 @@ mod imp {
                         .try_state::<crate::recording::RecordingState>()
                         .is_some_and(|state| state.server.try_lock().is_ok_and(|g| g.is_none()));
                 let measurement = if server_absent_raw_only {
-                    RecordingMeasurement::default()
+                    let status = app
+                        .try_state::<crate::recording::RecordingState>()
+                        .and_then(|state| state.capture.try_lock().ok()?.as_ref()?.raw_frame_status());
+                    RecordingMeasurement::from_raw_frame(status)
                 } else {
                     measure_recording(&http, &api, logs.as_deref()).await
                 };
@@ -3303,6 +3315,57 @@ mod imp {
                 received,
                 server,
             )
+        }
+
+        #[tokio::test]
+        async fn native_health_raw_manager_rejects_cached_pixels_and_recovers() {
+            use screenpipe_engine::{routes::health::raw_frame_status, vision_manager::VisionManager};
+            let dir = tempfile::tempdir().unwrap();
+            let config = screenpipe_engine::RecordingConfig::from_settings(
+                &Default::default(),
+                dir.path().to_owned(),
+                None,
+            );
+            let metrics = std::sync::Arc::new(screenpipe_screen::PipelineMetrics::new());
+            let manager = VisionManager::new_with_optional_db(
+                config.to_vision_manager_config(dir.path().display().to_string(), metrics.clone()),
+                None,
+                tokio::runtime::Handle::current(),
+            );
+            assert_eq!(raw_frame_status(&manager), "not_started");
+            metrics.record_capture_loop_heartbeat();
+            let now = metrics.snapshot().last_capture_loop_heartbeat_ts;
+            metrics.record_raw_snapshot(1, now);
+            assert_eq!(raw_frame_status(&manager), "stale");
+            metrics.record_raw_snapshot(now, now);
+            metrics.record_raw_snapshot(1, now);
+            assert_eq!(raw_frame_status(&manager), "ok");
+            manager.shutdown().await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn native_health_raw_frames_reach_heartbeat_without_a_server() {
+            let http = reqwest::Client::new();
+            for frame in [None, Some("not_started"), Some("ok"), Some("stale"), Some("disabled")] {
+                let (_, url, received, server) = native_health_fixture(
+                    axum::http::StatusCode::NOT_FOUND,
+                    "",
+                    axum::http::StatusCode::OK,
+                ).await;
+                let measurement = super::RecordingMeasurement::from_raw_frame(frame);
+                super::send_enrollment_heartbeat(
+                    (&http).into(),
+                    &url,
+                    "test-device",
+                    &super::EnterprisePolicyCredential::LicenseKey("test-key".into()),
+                    Some(&measurement),
+                ).await.unwrap();
+                let sent = received.lock().unwrap().take().unwrap();
+                assert_eq!(sent["recording_status"], serde_json::json!({
+                    "frame_status": frame.unwrap_or("unknown"), "audio_status": "unknown",
+                }));
+                server.abort();
+            }
         }
 
         #[tokio::test]

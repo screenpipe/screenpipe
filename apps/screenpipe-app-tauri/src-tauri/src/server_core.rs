@@ -627,7 +627,7 @@ impl ServerCore {
         let audio_manager = Arc::new(audio_manager);
 
         // --- Shared state ---
-        let vision_metrics = Arc::new(screenpipe_screen::PipelineMetrics::new());
+        let vision_metrics = app.state::<crate::recording::RecordingState>().vision_metrics.clone();
 
         let initial_power_pref = config
             .power_mode

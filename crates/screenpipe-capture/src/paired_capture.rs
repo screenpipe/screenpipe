@@ -305,7 +305,11 @@ pub async fn paired_capture_with_snapshot(
 #[derive(Debug)]
 pub enum PairedCaptureOutcome {
     Indexed(PairedCaptureResult),
-    Raw { duration_ms: u64 },
+    Raw {
+        duration_ms: u64,
+        /// Native pixel observation time, only after the JPEG reached the ledger.
+        screenshot_at: Option<chrono::DateTime<chrono::Utc>>,
+    },
     Skipped,
 }
 
@@ -434,7 +438,8 @@ where
                 };
                 match (screenshot, ax) {
                     (Some(screenshot), Some((_, _, ax))) if paired => {
-                        append(captured_at, context, vec![screenshot, ax])
+                        let saved = append(captured_at, context, vec![screenshot, ax]);
+                        (saved, saved.then_some(captured_at))
                     }
                     (screenshot, ax) => {
                         context["ax_captured_at"] = serde_json::Value::Null;
@@ -443,7 +448,7 @@ where
                         let ax_saved = ax.is_some_and(|(timestamp, context, entry)| {
                             append(timestamp, context, vec![entry])
                         });
-                        screenshot_saved || ax_saved
+                        (screenshot_saved || ax_saved, screenshot_saved.then_some(captured_at))
                     }
                 }
             }))
@@ -467,16 +472,16 @@ where
             .map(Some)
         })
     };
-    let ledger_saved = if let Some(appended) = ledger_append {
+    let (ledger_saved, screenshot_at) = if let Some(appended) = ledger_append {
         match appended.await {
             Ok(saved) => saved,
             Err(error) => {
                 warn!(%error, "raw screen capture append task failed");
-                false
+                (false, None)
             }
         }
     } else {
-        false
+        (false, None)
     };
 
     let measure = ledger_enabled && (!ctx.screenshot_disabled || stored_tree_snapshot.is_some());
@@ -533,6 +538,7 @@ where
         };
         return Ok(if persisted {
             PairedCaptureOutcome::Raw {
+                screenshot_at,
                 duration_ms: start.elapsed().as_millis() as u64,
             }
         } else {
@@ -1577,7 +1583,7 @@ mod tests {
         tree.window_name = "Contact me@example.com".into();
         assert!(matches!(
             paired_capture_with_optional_db(&ctx, Some(&tree), None, false, None).await?,
-            PairedCaptureOutcome::Raw { .. }
+            PairedCaptureOutcome::Raw { screenshot_at: Some(at), .. } if at == ctx.captured_at
         ));
         let jpeg = raw_capture_ledger::encode_base64(&writer.encode_jpeg(&ctx.image)?);
         assert!(
@@ -1588,7 +1594,7 @@ mod tests {
         ctx.screenshot_disabled = true;
         assert!(matches!(
             paired_capture_with_optional_db(&ctx, Some(&tree), None, false, None).await?,
-            PairedCaptureOutcome::Raw { .. }
+            PairedCaptureOutcome::Raw { screenshot_at: None, .. }
         ));
         ctx.screenshot_disabled = false;
         ctx.captured_at += chrono::Duration::seconds(1);

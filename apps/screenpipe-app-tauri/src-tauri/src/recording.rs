@@ -339,6 +339,9 @@ pub(crate) struct InterruptedMeeting {
 /// then `capture`, then `server`. `capture` may be locked independently (it's
 /// self-contained). Never hold `server` while waiting on `capture`.
 pub struct RecordingState {
+    /// The HTTP server can outlive capture and raw-only capture can outlive
+    /// the server. Both must observe the same vision pipeline clocks.
+    pub vision_metrics: Arc<screenpipe_screen::PipelineMetrics>,
     /// Serializes full server stop/start cycles. DB-wedge recovery holds this
     /// across its generation check, teardown, and respawn so a delayed hook
     /// cannot tear down a server that a manual restart just replaced.

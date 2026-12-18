@@ -28,6 +28,7 @@ use screenpipe_engine::{
     RecordingConfig,
 };
 use screenpipe_events::{send_event, PermissionEvent, PermissionKind};
+use tauri::Manager;
 use tokio::sync::broadcast;
 use tracing::{error, info, warn};
 
@@ -44,6 +45,10 @@ pub struct CaptureSession {
     shutdown_tx: broadcast::Sender<()>,
     runtime_lifetime: Option<tokio::sync::oneshot::Sender<()>>,
     without_database: bool,
+    #[cfg(feature = "enterprise-support")]
+    raw_vision: Option<std::sync::Weak<VisionManager>>,
+    #[cfg(feature = "enterprise-support")]
+    vision_disabled: bool,
     disk_pressure_data_dir: PathBuf,
     vision_task: Option<tokio::task::JoinHandle<()>>,
     schedule_task: Option<tokio::task::JoinHandle<()>>,
@@ -91,6 +96,18 @@ impl CaptureSession {
 
     pub(crate) fn wants_raw_only() -> bool {
         crate::enterprise_policy::raw_only_capture_enabled()
+    }
+
+    #[cfg(feature = "enterprise-support")]
+    pub(crate) fn raw_frame_status(&self) -> Option<&'static str> {
+        if !self.without_database {
+            return None;
+        }
+        if self.vision_disabled {
+            return Some("disabled");
+        }
+        let manager = self.raw_vision.as_ref().and_then(std::sync::Weak::upgrade);
+        Some(manager.as_deref().map_or("not_started", screenpipe_engine::routes::health::raw_frame_status))
     }
 
     pub(crate) fn runs_without_database(&self) -> bool {
@@ -154,6 +171,8 @@ impl CaptureSession {
         let mut linker_tx: Option<screenpipe_engine::frame_linker_actor::LinkerSender> = None;
         let mut vision_task = None;
         let mut vision_manager_handle = None;
+        #[cfg(feature = "enterprise-support")]
+        let mut raw_vision = None;
 
         // --- Vision ---
         // Gate on screen recording permission before calling any ScreenCaptureKit API.
@@ -193,9 +212,10 @@ impl CaptureSession {
             let db = server.map(|s| s.db.clone());
             let output_path = data_path.to_string_lossy().into_owned();
             let metrics = server.map_or_else(
-                || Arc::new(screenpipe_screen::PipelineMetrics::new()),
+                || _app.state::<crate::recording::RecordingState>().vision_metrics.clone(),
                 |s| s.vision_metrics.clone(),
             );
+            metrics.reset_raw_snapshot_clock();
             let vision_config = config.to_vision_manager_config(output_path, metrics);
 
             // Only the timeline streaming endpoint reads the hot frame cache.
@@ -226,6 +246,10 @@ impl CaptureSession {
                     .with_high_fps_controller(server.high_fps_controller.clone());
             }
             let vision_manager = Arc::new(vision_manager);
+            #[cfg(feature = "enterprise-support")]
+            if server.is_none() {
+                raw_vision = Some(Arc::downgrade(&vision_manager));
+            }
             if let Some(server) = server {
                 server
                     .vision_manager_handle
@@ -492,6 +516,10 @@ impl CaptureSession {
             shutdown_tx,
             runtime_lifetime: None,
             without_database: server.is_none(),
+            #[cfg(feature = "enterprise-support")]
+            raw_vision,
+            #[cfg(feature = "enterprise-support")]
+            vision_disabled: config.disable_vision,
             disk_pressure_data_dir: data_path,
             vision_task,
             schedule_task,
