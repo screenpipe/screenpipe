@@ -126,6 +126,7 @@ for file in \
   "$script_dir/autonomous-worker.ps1:autonomous-worker.ps1" \
   "$script_dir/github-app-token.mjs:github-app-token.mjs" \
   "$script_dir/autonomous-bootstrap.ps1:autonomous-bootstrap.ps1" \
+  "$script_dir/record-acceptance-demo.ps1:record-acceptance-demo.ps1" \
   "$script_dir/dispatch-autonomous.sh:dispatch-autonomous.sh" \
   "$script_dir/select-vm-placement.sh:select-vm-placement.sh"; do
   source_path="${file%%:*}"
