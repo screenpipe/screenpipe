@@ -83,5 +83,5 @@ Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Pr
 
 $password = $null
 $passwordChars = $null
-& shutdown.exe /r /t 10 /f /c 'Start Screenpipe autonomous Windows worker'
+& shutdown.exe /r /t 0 /f /c 'Start Screenpipe autonomous Windows worker'
 if ($LASTEXITCODE -ne 0) { throw "restart scheduling exited with code $LASTEXITCODE" }
