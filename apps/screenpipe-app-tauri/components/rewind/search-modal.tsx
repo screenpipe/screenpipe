@@ -812,30 +812,45 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     window_name: moment.title, url: moment.url ?? "", text: moment.excerpt,
     text_positions: [], confidence: 0,
   })), [screenMoments]);
-  const startMomentSearch = useCallback(async (filters?: Partial<MomentSearchScope>) => {
+  const startMomentSearch = useCallback(async (filters?: Partial<MomentSearchScope>, previous?: MomentSearchState) => {
     if (!canSearchMoments || (momentRequest.current && !filters)) return;
     momentRequest.current?.abort();
     const controller = new AbortController();
     momentRequest.current = controller;
-    setSelectedMomentId(undefined);
-    setExpandedAudioId(undefined);
-    setSearchSteps([]);
-    setMomentSearch({ phase: "finding", moments: [] });
-    focusInput();
+    if (previous) {
+      setMomentSearch({ ...previous, loadingMore: true, retryMore: false });
+    } else {
+      setSelectedMomentId(undefined);
+      setExpandedAudioId(undefined);
+      setSearchSteps([]);
+      setMomentSearch({ phase: "finding", moments: [] });
+      if (gridRef.current) gridRef.current.scrollTop = 0;
+      focusInput();
+    }
     const scope = { screenOnly: contentFilter === "screen", app: appFilter, domain: domainFilter, date: timeFilter, ...filters };
     try {
       const result = await searchWithScreenpipeAuto(query, scope, controller.signal, moments => {
-        if (!controller.signal.aborted) setMomentSearch({ phase: "searching", moments });
+        if (!controller.signal.aborted) setMomentSearch(previous
+          ? { ...previous, loadingMore: true, moments }
+          : { phase: "searching", moments });
       }, step => {
         if (!controller.signal.aborted) setSearchSteps(steps => [...steps, step]);
-      });
+      }, previous);
       if (!controller.signal.aborted) setMomentSearch(result);
     } catch {
-      if (!controller.signal.aborted) setMomentSearch({ phase: "error", moments: [] });
+      if (!controller.signal.aborted) setMomentSearch(previous
+        ? { ...previous, retryMore: true }
+        : { phase: "error", moments: [] });
     } finally {
       if (momentRequest.current === controller) momentRequest.current = null;
     }
   }, [appFilter, canSearchMoments, contentFilter, domainFilter, focusInput, query, timeFilter]);
+
+  const loadMoreMoments = () => {
+    if (momentSearch?.more && !momentSearch.loadingMore && !momentRequest.current) {
+      void startMomentSearch(undefined, momentSearch);
+    }
+  };
 
   const [speakerTimeFilter, setSpeakerTimeFilter] = useState<string | null>(null);
 
@@ -2799,7 +2814,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   };
 
   const renderMomentResults = (state: MomentSearchState) => {
-    const busy = state.phase === "finding" || state.phase === "searching";
+    const busy = state.loadingMore || state.phase === "finding" || state.phase === "searching";
     return (
       <>
         {(busy || searchSteps.length > 0) && (
@@ -2827,7 +2842,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
         {renderScreenFacets(momentFrames.some(result => Boolean(result.url)))}
         {screenMoments.length > 0 && (
           <div>
-            <div data-frame-grid className="grid gap-2.5" style={FRAME_GRID_STYLE}>
+            <div data-frame-grid className="grid gap-2.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 200px), 1fr))" }}>
               {screenMoments.map((moment, index) => renderFrameCard({
                 result: momentFrames[index], excerpt: moment.excerpt,
                 index, momentId: moment.id, isActive: selectedMoment?.id === moment.id,
@@ -2846,6 +2861,19 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
                 selected={selectedMoment?.id === moment.id} expanded={expandedAudioId === moment.id}
                 onSelect={() => toggleAudioMoment(moment.id)} onOpen={() => openMoment(moment)} />
             ))}
+          </div>
+        )}
+        {state.more && (
+          <div className="flex justify-center py-2 text-xs text-muted-foreground">
+            {state.loadingMore ? (
+              <span role="status" className="flex items-center gap-2">
+                <Loader2 aria-hidden size={14} className="motion-safe:animate-spin" />
+                {ui("Looking for more matches…")}
+              </span>
+            ) : (
+              <button type="button" className="rounded-md px-3 py-1.5 hover:bg-muted hover:text-foreground"
+                onClick={loadMoreMoments}>{state.retryMore ? ui("Try again") : ui("Show more")}</button>
+            )}
           </div>
         )}
       </>
@@ -3817,7 +3845,11 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             if (isAtTop || isAtBottom) e.preventDefault();
           }}
           onTouchMove={(e) => e.stopPropagation()}
-          onScroll={momentSearch || speechOnly ? undefined : handleScroll}
+          onScroll={momentSearch ? e => {
+            const grid = e.currentTarget;
+            if (grid.scrollTop > 0 && grid.scrollHeight - grid.scrollTop - grid.clientHeight < 120
+                && !momentSearch.retryMore) loadMoreMoments();
+          } : speechOnly ? undefined : handleScroll}
         >
           {momentSearch ? renderMomentResults(momentSearch) : renderResults()}
         </div>

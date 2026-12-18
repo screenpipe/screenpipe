@@ -1,6 +1,8 @@
 // screenpipe — AI that knows everything you've seen, said, or heard
 // https://screenpipe.com
 
+export const SEARCH_BATCH = 24;
+
 // Shared with the standalone Pi extension. Keep this module dependency-free.
 export function messageAuthor(query: string) {
   const match = query.match(/\b(?:messages?|dms?|texts?|emails?|chats?)\s+(?:of|from|by|with)\s+@?([\p{L}\p{N}_.-]+(?:\s+[\p{L}\p{N}_.-]+){0,2})/iu);

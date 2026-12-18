@@ -1,7 +1,7 @@
 // screenpipe — AI that knows everything you've seen, said, or heard
 // https://screenpipe.com
 
-import { aroundMatch, messageAuthor, messageText, senderEvidence } from "./message-evidence";
+import { SEARCH_BATCH, aroundMatch, messageAuthor, messageText, senderEvidence } from "./message-evidence";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type Scope = {
@@ -60,10 +60,17 @@ export default function searchCaptures(pi: ExtensionAPI) {
   const knownRefs = new Map<string, string>();
   let scope: Scope | undefined;
   let calls = 0;
+  let offset = 0;
+  let asOf = Date.now();
   let author: string | undefined;
   pi.on("before_agent_start", (event) => { if (!scope) {
     scope = readScope(event.prompt);
-    if (scope) author = messageAuthor(JSON.parse(event.prompt).query ?? "");
+    if (scope) {
+      const input = JSON.parse(event.prompt);
+      author = messageAuthor(input.query ?? "");
+      if (Number.isSafeInteger(input.offset) && input.offset > 0) offset = input.offset;
+      if (Number.isFinite(input.asOf)) asOf = Math.min(input.asOf, asOf);
+    }
   } });
   pi.registerTool({
     name: "search_captures",
@@ -89,7 +96,7 @@ export default function searchCaptures(pi: ExtensionAPI) {
         return respond("The selected filters limit this search to screen captures.");
       }
       const query = author || args.query?.trim().slice(0, 160);
-      const now = Date.now();
+      const now = asOf;
       const end = Math.min(args.end_time ? Date.parse(args.end_time) : scope.end ? Date.parse(scope.end) : now,
         scope.end ? Date.parse(scope.end) : now);
       const start = Math.max(args.start_time ? Date.parse(args.start_time) : scope.start ? Date.parse(scope.start) : query ? 0 : end - DEFAULT_WINDOW_MS,
@@ -101,7 +108,7 @@ export default function searchCaptures(pi: ExtensionAPI) {
         content_type: args.kind === "screen" ? "ocr" : args.kind === "messages" ? "parsed" : "audio",
         start_time: new Date(start).toISOString(),
         end_time: new Date(end).toISOString(),
-        limit: query ? "20" : "8",
+        limit: String(SEARCH_BATCH), offset: String(offset),
         max_content_length: query ? "0" : "480",
       });
       if (query) params.set("q", query);
@@ -129,7 +136,7 @@ export default function searchCaptures(pi: ExtensionAPI) {
       }
       const visible: unknown[] = [];
       const hits: Array<{ ref: string; row: CaptureRow }> = [];
-      const seen = new Set<string>();
+      const seen = new Map<string, number>();
       for (const row of data) {
         if (!row?.content || !matchesScope(row, args, scope, start, end)) continue;
         const c = row.content;
@@ -139,8 +146,12 @@ export default function searchCaptures(pi: ExtensionAPI) {
         if (author && row.type === "OCR") text = senderEvidence(text, String(c.window_name ?? ""), author, String(c.app_name ?? ""));
         if (!text || (author && row.type === "Audio")) continue;
         const snippet = aroundMatch(text, query);
-        if (seen.has(snippet)) continue;
-        seen.add(snippet);
+        // Conversation titles can stay identical for months. Collapse bursts only.
+        const at = Date.parse(String(c.timestamp));
+        const key = JSON.stringify([c.app_name, snippet]);
+        const previous = seen.get(key);
+        if (previous !== undefined && Math.abs(previous - at) <= 10_000) continue;
+        seen.set(key, at);
         const identity = row.type !== "Audio" ? `screen:${c.frame_id}` : `audio:${c.chunk_id}:${c.start_time ?? 0}`;
         const ref = knownRefs.get(identity) ?? String(knownRefs.size + 1);
         knownRefs.set(identity, ref);
@@ -150,15 +161,14 @@ export default function searchCaptures(pi: ExtensionAPI) {
             app_name: c.app_name, window_name: c.window_name, browser_url: c.browser_url, text: snippet } } });
         // Pi forwards content to Auto. Details are only used by the local UI.
         visible.push({ ref, kind: args.kind, at: c.timestamp, app: row.type !== "Audio" ? c.app_name : undefined,
-          text: snippet });
-        if (hits.length >= 8) break;
+          text: snippet.slice(0, 320) });
       }
       return {
         content: [{ type: "text" as const, text: JSON.stringify({
           results: visible, start: params.get("start_time"), end: params.get("end_time"),
           ...(!visible.length && query && { hint: "No literal matches. Try one different term, or omit query and inspect a relevant time window." }),
         }) }],
-        details: { hits, searched: true, checkedConversation },
+        details: { hits, searched: true, checkedConversation, hasMore: data.length >= SEARCH_BATCH },
       };
     },
   });
