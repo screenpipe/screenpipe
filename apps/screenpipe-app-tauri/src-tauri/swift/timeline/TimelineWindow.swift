@@ -195,6 +195,9 @@ struct TimelineKeyHandler {
         }
 
         switch event.characters {
+        case "f" where !command && !control && !option && !shift:
+            model.filterRequest &+= 1
+            return true
         case "/" where !command:
             model.resetFilters()
             model.emitAction("open_search")
