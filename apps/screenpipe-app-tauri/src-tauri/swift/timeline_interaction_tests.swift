@@ -393,13 +393,60 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     resetModel(model)
 }
 
+/// A short call with a real, decodable document at each end. Use a day
+/// distinct from the general interaction fixture so the picker only lists
+/// this call, regardless of the runner's time zone.
+@MainActor
+private func loadMeetingDocuments(_ model: TimelineViewModel, shots: String) throws {
+    let day = Calendar.current.startOfDay(for: Date()).addingTimeInterval(-36 * 3600)
+    var records = fixtureFrames(count: 24, base: day)
+    for (index, pair) in [("Invoice 4821", "Freight                                   $80.00"),
+                          ("Delivery review", "Confirm the freight charge by Friday.")].enumerated() {
+        let file = URL(fileURLWithPath: shots).appendingPathComponent("document-\(index).png")
+        let page = NSImage(size: NSSize(width: 1280, height: 800))
+        page.lockFocus()
+        NSColor(white: 0.96, alpha: 1).setFill()
+        NSRect(origin: .zero, size: page.size).fill()
+        let rows: [(String, CGFloat, NSFont)] = [
+            ("STUDIO   /   OPERATIONS", 572, .monospacedSystemFont(ofSize: 18, weight: .medium)),
+            (pair.0, 463, .systemFont(ofSize: 62, weight: .bold)),
+            (pair.1, 352, .systemFont(ofSize: 28, weight: .regular)),
+            ("Pending approval", 276, .systemFont(ofSize: 22, weight: .medium)),
+        ]
+        for (text, y, font) in rows {
+            (text as NSString).draw(at: NSPoint(x: 180, y: y),
+                withAttributes: [.font: font, .foregroundColor: NSColor(white: 0.12, alpha: 1)])
+        }
+        page.unlockFocus()
+        guard let tiff = page.tiffRepresentation,
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:])
+        else { throw CocoaError(.fileWriteUnknown) }
+        try png.write(to: file)
+        for i in records.indices where (i >= 12 ? 0 : 1) == index {
+            records[i].devices[0].frameId = String(800_000 + i)
+            records[i].devices[0].metadata.filePath = file.path
+            records[i].devices[0].metadata.appName = "Preview"
+            records[i].devices[0].metadata.windowName = pair.0
+            records[i].devices[0].metadata.browserUrl = nil
+        }
+    }
+    model.injectForTesting(frames: records)
+    if let index = model.frames.firstIndex(where: { $0.devices.first?.frameId == "800004" }) {
+        model.setIndex(index)
+    }
+}
+
 /// Capture just this test process's content views, including the SwiftUI
 /// popover in its own window. Never request access to the rest of the desktop.
 @MainActor
 private func testMeetingTranscript(window: NSWindow, model: TimelineViewModel, shots: String) {
     resetModel(model)
     let deadline = Date().addingTimeInterval(4)
-    while model.meetings.isEmpty && Date() < deadline { pump(0.05) }
+    do { try loadMeetingDocuments(model, shots: shots) }
+    catch { failures.append("could not write fixture documents: \(error)"); return }
+    while !model.meetings.contains(where: { $0.frameIndexRange.contains(model.currentIndex) })
+        && Date() < deadline { pump(0.05) }
+    expect(model.currentImageFrameId == "800004", "the delivery review opens before the jump")
     guard let button = findButtons(in: window).first(where: { $0.label == "Meetings" }) else {
         failures.append("Meetings not found for transcript navigation")
         return
@@ -455,6 +502,7 @@ private func testMeetingTranscript(window: NSWindow, model: TimelineViewModel, s
     press(transcript)
     capture(2.5)
     expect(model.showAudioTranscript, "the selected call must open its transcript")
+    expect(model.currentImageFrameId == "800023", "the invoice is visible at the start of the call")
     let selected = model.meetings.first { $0.id == model.filters.meetingId }
     expect(selected != nil && selected?.frameIndexRange.upperBound == model.currentIndex,
            "the transcript must start on the selected meeting’s first frame")
