@@ -154,6 +154,9 @@ async fn timeline_call_contains_both_sides_and_real_frames() {
     assert_eq!(page.frames.len(), 6);
     assert!(page.frames.iter().all(|f| !f.ocr_entries.is_empty()));
     let audio: Vec<_> = page.frames.iter().flat_map(|f| &f.audio_entries).collect();
+    assert!(audio
+        .iter()
+        .all(|a| a.speaker_id.is_none() && a.speaker_name.is_none()));
     assert!(audio.iter().any(|a| a.is_input));
     assert!(audio.iter().any(|a| !a.is_input));
     assert!(audio.iter().any(|a| a.transcription.contains("4821")));
