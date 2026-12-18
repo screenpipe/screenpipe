@@ -1574,8 +1574,8 @@
       "criticality": "medium",
       "confidence": "strong",
       "ux": "real-user-flow",
-      "tests": 1,
-      "notes": "Opt-in desktop walkthrough from General to platform-specific appearance controls, Audio & meetings and the connected apps filter."
+      "tests": 2,
+      "notes": "Windows also finds a seeded call by speech and filters the transcript. Opt-in desktop walkthrough from General to platform-specific appearance controls, Audio & meetings and the connected apps filter."
     },
     {
       "spec": "first-run-agent-handoff.spec.ts",

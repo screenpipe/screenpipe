@@ -297,13 +297,13 @@ jobs:
       run: bun run test:e2e:onboarding-first-run
 
     - name: Exercise platform preferences and connection filters
-      if: "!cancelled() && inputs.suite == 'onboarding' && steps.desktop_build.outcome == 'success'"
+      if: "!cancelled() && (inputs.suite == 'onboarding' || inputs.suite == 'windows-onboarding') && steps.desktop_build.outcome == 'success'"
       timeout-minutes: 12
       shell: pwsh
       working-directory: ./apps/screenpipe-app-tauri
       env:
         SCREENPIPE_WINDOW_CAPTURE: "1"
-        SCREENPIPE_E2E_SEED: "onboarding,no-recording,cloud-authenticated"
+        SCREENPIPE_E2E_SEED: "onboarding,no-recording,cloud-authenticated,timeline-call"
       run: bun run wdio run e2e/wdio.conf.ts --spec e2e/specs/desktop-preferences.spec.ts
 
     - name: Run E2E Tests
