@@ -687,21 +687,13 @@ struct TimelineControlBar: View {
                     }
                 }
             }
-            if model.displayFrame?.devices.first != nil || model.frames.count > 1 {
+            if let device = model.displayFrame?.devices.first {
                 HStack(spacing: 4) {
                     Text(uiText("Frame")).foregroundStyle(.secondary).padding(.leading, 8)
                     Spacer()
-                    if let device = model.displayFrame?.devices.first {
-                        quickAction(uiText("Copy frame text"), "doc.on.doc", .copyText) { route("copy_text") }
-                            .disabled(device.metadata.text.isEmpty)
-                        quickAction(uiText("Copy frame image"), "photo", .copyImage) { route("copy_frame:\(device.frameId)") }
-                    }
-                    if model.frames.count > 1 {
-                        quickAction(uiText("Select range"), "selection.pin.in.out", .range) {
-                            model.selectDefaultRange()
-                            filtersOpen = false
-                        }
-                    }
+                    quickAction(uiText("Copy frame text"), "doc.on.doc", .copyText) { route("copy_text") }
+                        .disabled(device.metadata.text.isEmpty)
+                    quickAction(uiText("Copy frame image"), "photo", .copyImage) { route("copy_frame:\(device.frameId)") }
                 }
             }
             Divider().padding(.vertical, 2)

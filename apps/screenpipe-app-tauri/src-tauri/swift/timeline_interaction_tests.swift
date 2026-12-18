@@ -388,12 +388,13 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     buttons = findButtons(in: panel)
     expect(buttons.contains { $0.label == "Filters" }, "filters are available inside tools")
     for name in ["Keyboard shortcuts", "Settings", "Zoom out", "Zoom in", "Jump to now",
-                 "Copy frame text", "Copy frame image", "Select range"] {
+                 "Copy frame text", "Copy frame image"] {
         expect(buttons.contains { $0.label == name }, "missing accessible timeline action: " + name)
     }
+    expect(!buttons.contains { $0.label == "Select range" }, "range selection stays off the Frame row")
     let helpSelector = NSSelectorFromString("accessibilityHelp")
     for (name, hint) in [("Settings", "⌘,"), ("Copy frame image", "⇧⌘C"), ("Zoom in", "="),
-                         ("Zoom out", "-"), ("Jump to now", "N"), ("Select range", "R")] {
+                         ("Zoom out", "-"), ("Jump to now", "N")] {
         let button = buttons.first { $0.label == name }?.element
         let help = button?.responds(to: helpSelector) == true
             ? button?.perform(helpSelector)?.takeUnretainedValue() as? String : nil
