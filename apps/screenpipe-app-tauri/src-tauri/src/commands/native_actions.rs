@@ -1461,7 +1461,7 @@ fn native_shortcut_action_callback_inner(action_ptr: *const std::os::raw::c_char
         && matches!(
             action.as_str(),
             "open_timeline"
-                | "open_chat"
+                | "open_tray_menu"
                 | "open_search"
                 | "open_settings"
                 | "open_overlay_settings"
@@ -1562,15 +1562,9 @@ fn native_shortcut_action_callback_inner(action_ptr: *const std::os::raw::c_char
                         let _ = ShowRewindWindow::Main.show(&app_for_show);
                     });
                 }
-                "open_chat" => {
-                    track_native_overlay_event(
-                        &app_clone,
-                        "shortcut_reminder_chat_clicked",
-                        serde_json::json!({}),
-                    );
-                    let _ = app_clone.run_on_main_thread(move || {
-                        let _ = ShowRewindWindow::Chat.show(&app_for_show);
-                    });
+                #[cfg(target_os = "macos")]
+                "open_tray_menu" => {
+                    crate::tray::show_menu_at_pointer(&app_clone);
                 }
                 "open_search" => {
                     track_native_overlay_event(

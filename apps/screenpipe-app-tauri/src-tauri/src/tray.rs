@@ -1262,9 +1262,6 @@ pub fn setup_tray(app: &AppHandle, update_item: Option<&tauri::menu::MenuItem<Wr
         // Setup click handlers
         setup_tray_click_handlers(&main_tray)?;
 
-        // Set autosaveName so macOS remembers position after user Cmd+drags it
-        set_autosave_name(&main_tray);
-
         // Recording/device state must refresh in every build. Enterprise builds
         // intentionally omit the self-update menu item, but they still need the
         // poller or the startup "Starting…" menu is never rebuilt.
@@ -1291,7 +1288,12 @@ pub(crate) fn sync_search_visibility(app: &AppHandle) -> Result<()> {
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn sync_search_visibility(app: &AppHandle) -> Result<()> {
     if let Some(tray) = app.tray_by_id("screenpipe_main") {
-        tray.set_visible(!crate::search_only::is_active())?;
+        let visible = !crate::search_only::is_active();
+        tray.set_visible(visible)?;
+        #[cfg(target_os = "macos")]
+        if visible {
+            remember_position(&tray);
+        }
     }
     Ok(())
 }
@@ -1421,7 +1423,9 @@ fn recreate_tray_on_main_thread(app: &AppHandle) {
                 // The handler from setup_tray() is keyed by tray ID and persists
                 // across tray icon recreation. Re-registering causes double-firing.
 
-                info!("tray icon recreated at rightmost position");
+                #[cfg(target_os = "macos")]
+                remember_position(&new_tray);
+                info!("tray icon recreated");
             }
             Err(e) => {
                 error!("failed to recreate tray icon: {}", e);
@@ -1456,20 +1460,42 @@ pub fn recreate_tray(app: &AppHandle) {
     });
 }
 
-/// Set autosaveName on the NSStatusItem so macOS remembers the user's
-/// preferred position (after they Cmd+drag it out from behind the notch).
-/// Uses Tauri's `with_inner_tray_icon` → `ns_status_item()` for direct access.
-/// Set autosaveName on our NSStatusItem so macOS remembers user's Cmd+drag position.
-/// Safe: wrapped in catch_unwind to prevent abort crashes.
+/// Use only our own status item, on AppKit's main thread. Hiding an icon
+/// destroys the NSStatusItem, so reapply the name when it becomes visible.
 #[cfg(target_os = "macos")]
-fn set_autosave_name(_tray: &TrayIcon<Wry>) {
-    // no-op for now: autosaveName through NSStatusBar iteration was crash-prone.
-    // The tray icon position is handled by the recreate trick instead.
-    // TODO: implement safely once we can reliably identify our NSStatusItem.
+fn remember_position(tray: &TrayIcon<Wry>) {
+    if let Err(error) = tray.with_inner_tray_icon(|inner| {
+        if let Some(item) = inner.ns_status_item() {
+            item.setAutosaveName(Some(&objc2_foundation::NSString::from_str("screenpipe_main")));
+        }
+    }) {
+        warn!("could not set menu bar autosave name: {error}");
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn set_autosave_name(_tray: &TrayIcon<Wry>) {}
+/// Open the installed menu at the floating overlay, even if the status item
+/// is obscured. Never recreate an icon or bypass a hidden-tray policy.
+#[cfg(target_os = "macos")]
+pub(crate) fn show_menu_at_pointer(app: &AppHandle) {
+    if tray_suppressed_by_policy() || crate::search_only::is_active() {
+        return;
+    }
+    let Some(tray) = app.tray_by_id("screenpipe_main") else { return };
+    let result = tray.with_inner_tray_icon(|inner| {
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+        let Some(menu) = inner.ns_status_item().and_then(|item| item.menu(mtm)) else {
+            return;
+        };
+        menu.popUpMenuPositioningItem_atLocation_inView(
+            None,
+            objc2_app_kit::NSEvent::mouseLocation(),
+            None,
+        );
+    });
+    if let Err(error) = result {
+        warn!("could not open overlay menu: {error}");
+    }
+}
 
 fn recording_status_text(
     status: RecordingStatus,

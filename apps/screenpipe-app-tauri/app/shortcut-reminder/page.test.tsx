@@ -372,6 +372,7 @@ describe("recording health hover detail", () => {
     fireEvent.mouseEnter(await screen.findByTestId("shortcut-reminder-root"));
     const brand = await screen.findByTitle("Screenpipe — right-click for options");
     expect(brand).toBeVisible();
+    expect(screen.queryByTitle("Open chat")).toBeNull();
     expect(brand.parentElement?.lastElementChild).toBe(brand);
     fireEvent.contextMenu(brand);
 

@@ -160,8 +160,6 @@ pub struct TimelineSelectionContext {
     pub screen_text_samples: Vec<String>,
     #[serde(default)]
     pub audio_transcriptions: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub question: Option<String>,
     #[serde(default)]
     pub frame_count: usize,
 }
@@ -611,7 +609,6 @@ mod tests {
                     apps: vec!["Mail".to_string()],
                     screen_text_samples: vec!["hello".to_string()],
                     audio_transcriptions: vec!["world".to_string()],
-                    question: None,
                     frame_count: 4,
                 }
             }
