@@ -1558,6 +1558,26 @@
       "notes": "Opt-in packaged-desktop regression: causes real SQLITE_CORRUPT in the isolated E2E database, then proves the engine API and database owners stop while the desktop stays alive and does not respawn across the watchdog window."
     },
     {
+      "spec": "desktop-preferences.spec.ts",
+      "platforms": [
+        "windows",
+        "macos"
+      ],
+      "layers": [
+        "settings",
+        "real-ui-e2e"
+      ],
+      "features": [
+        "settings-ai",
+        "settings-recording"
+      ],
+      "criticality": "medium",
+      "confidence": "strong",
+      "ux": "real-user-flow",
+      "tests": 1,
+      "notes": "Opt-in desktop walkthrough from General to platform-specific appearance controls, Audio & meetings and the connected apps filter."
+    },
+    {
       "spec": "first-run-agent-handoff.spec.ts",
       "platforms": [
         "windows",
@@ -2172,8 +2192,8 @@
       "criticality": "high",
       "confidence": "strong",
       "ux": "real-user-flow",
-      "tests": 9,
-      "notes": "Fresh-install setup walk: signed-out users restoring a post-login step return to login; after account creation, the acquisition slide is reachable in the shipped order and counted by the progress bar, offers no free-text field, one tap persists through to store.bin via the real settings command, skip records nothing, and existing lifetime owners stay out of mandatory checkout."
+      "tests": 10,
+      "notes": "Checks the sample answer against both sources and returns to setup. Fresh-install setup walk: signed-out users restoring a post-login step return to login; after account creation, the acquisition slide is reachable in the shipped order and counted by the progress bar, offers no free-text field, one tap persists through to store.bin via the real settings command, skip records nothing, and existing lifetime owners stay out of mandatory checkout."
     },
     {
       "spec": "onboarding-redirect.spec.ts",
