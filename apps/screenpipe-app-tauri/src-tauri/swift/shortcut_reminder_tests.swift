@@ -134,6 +134,13 @@ private func testMarginScales() {
 /// neighboring audio cell must never open the brand menu.
 private func testExpandedBrandCellAtRight() {
     let bounds = NSRect(x: 0, y: 0, width: 160, height: 62)
+    for (index, name) in ["search", "star", "timeline", "audio", "brand"].enumerated() {
+        let hit = dockControl(
+            at: NSPoint(x: CGFloat(index * 32 + 16), y: 47),
+            in: bounds, expanded: true, disclosureDown: true, horizontal: .center, scale: 1
+        )
+        expect(hit?.0 == name && hit?.1 == index, "hover should match visible control: \(name)")
+    }
     let topBrand = dockControl(
         at: NSPoint(x: 145, y: 47),
         in: bounds,
@@ -142,7 +149,7 @@ private func testExpandedBrandCellAtRight() {
         horizontal: .center,
         scale: 1
     )
-    expect(topBrand?.0 == "brand" && topBrand?.1 == 5, "brand should be last in top dock")
+    expect(topBrand?.0 == "brand" && topBrand?.1 == 4, "brand should be last in top dock")
 
     let search = dockControl(
         at: NSPoint(x: 15, y: 47),
@@ -520,7 +527,7 @@ private func testClampWithoutDisplaysIsIdentity() {
 
 /// Selecting a UI locale must translate labels and leave shortcut tokens intact.
 private func testLocalizedDisclosure() {
-    let sources = ["right-click", "star work session", "{minutes} min left · click to end", "timeline", "Screenpipe menu", "search", "mic capture", "live", "idle", "settings"]
+    let sources = ["right-click", "star work session", "{minutes} min left · click to end", "timeline", "search", "mic capture", "live", "idle", "settings"]
     let translations = Dictionary(uniqueKeysWithValues: sources.map { source in
         (SHA256.hash(data: Data(source.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined(), "localized " + source)
     })
@@ -528,7 +535,7 @@ private func testLocalizedDisclosure() {
     String(data: payload, encoding: .utf8)!.withCString { UILocalization.shared.update($0) }
     defer { "{\"locale\":\"en\",\"messages\":{}}".withCString { UILocalization.shared.update($0) } }
     let metrics = OverlayMetrics()
-    for (control, label) in [("star", "star work session"), ("timeline", "timeline"), ("menu", "Screenpipe menu"), ("search", "search"), ("settings", "settings")] {
+    for (control, label) in [("star", "star work session"), ("timeline", "timeline"), ("search", "search"), ("settings", "settings")] {
         let content = disclosureContent(for: control, overlayShortcut: "⌥Space", searchShortcut: "⌥S", starShortcut: "⌥B", metrics: metrics)
         expect(content?.0 == "localized " + label, "untranslated overlay control: \(control)")
         if control == "star" { expect(content?.1 == "⌥B", "star shortcut was not preserved") }
@@ -677,7 +684,7 @@ private func testOverlappingMeetingRows() {
 @main
 struct ShortcutReminderTests {
     static func main() {
-        expectClose(overlayExpandedWidth(simplified: false), 192, "full dock keeps its width")
+        expectClose(overlayExpandedWidth(simplified: false), 160, "full dock fits five controls")
         expectClose(overlayExpandedWidth(simplified: true), 96, "simplified dock fits three controls")
         for scale: CGFloat in [1, 1.5, 2] {
             let hit = overlayHoverRect(in: NSRect(x: 0, y: 0, width: 400, height: 200), expanded: true, disclosureDown: true, horizontal: .center, scale: scale, simplified: true)
