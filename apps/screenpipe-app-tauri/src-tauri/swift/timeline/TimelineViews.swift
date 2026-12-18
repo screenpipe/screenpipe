@@ -460,6 +460,7 @@ struct TimelineControlBar: View {
 
     @State private var meetingsOpen = false
     @State private var filtersOpen = false
+    @State private var showFacets = false
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -489,7 +490,7 @@ struct TimelineControlBar: View {
                 TimelineMeetingBrowser(model: model, presented: $meetingsOpen)
             }
             divider
-            Button { filtersOpen.toggle() } label: {
+            Button { showFacets = false; filtersOpen.toggle() } label: {
                 Image(systemName: "ellipsis")
                     .foregroundStyle(model.filters.isActive ? TimelineTheme.phosphor : TimelineTheme.foreground)
             }
@@ -497,30 +498,13 @@ struct TimelineControlBar: View {
             .accessibilityLabel(uiText("Timeline tools"))
             .help(uiText("Timeline tools"))
             .popover(isPresented: $filtersOpen) {
-                VStack(spacing: 0) {
-                    HStack(spacing: 6) {
-                        jumpToNow
-                        if model.hasAudioNearby { playbackGroup }
-                        dailySummaryAction
-                        Spacer()
-                        Button { model.zoom.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }
-                            .accessibilityLabel(uiText("Zoom out"))
-                        Button { model.zoom.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }
-                            .accessibilityLabel(uiText("Zoom in"))
-                    }.padding(12)
-                    Divider()
-                    TimelineFilterPicker(model: model, presented: $filtersOpen)
-                    Divider()
-                    HStack {
-                        if embedded {
-                            Button(uiText("Navigation")) { route("toggle_sidebar") }
-                        }
-                        Spacer()
-                        Button(uiText("Chat")) { route("open_chat") }
-                        Button(uiText("Settings")) { route("open_settings") }
-                    }.padding(12)
+                Group {
+                    if showFacets {
+                        TimelineFilterPicker(model: model, presented: $showFacets)
+                    } else {
+                        tools
+                    }
                 }
-                .frame(width: 380)
                 .environment(\.colorScheme, .dark)
             }
             if !embedded {
@@ -536,6 +520,73 @@ struct TimelineControlBar: View {
                     .accessibilityLabel(uiText("Hide timeline"))
             }
         }
+    }
+
+    private func tool(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).frame(width: 18)
+                Text(title)
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+
+    private var tools: some View {
+        VStack(spacing: 2) {
+            HStack {
+                Text(uiText("Timeline")).font(.headline)
+                Spacer()
+                Button { filtersOpen = false } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel(uiText("Close timeline tools"))
+            }.padding(8)
+            if model.hasAudioNearby { playbackGroup }
+            tool(uiText("Filters"), "slider.horizontal.3") { showFacets = true }
+            HStack {
+                Button { model.zoom.zoomOut() } label: { Image(systemName: "minus") }
+                    .accessibilityLabel(uiText("Zoom out"))
+                Spacer()
+                Text("\(Int((model.zoom.target * 100).rounded()))%").monospacedDigit()
+                Spacer()
+                Button { model.zoom.zoomIn() } label: { Image(systemName: "plus") }
+                    .accessibilityLabel(uiText("Zoom in"))
+            }.padding(.horizontal, 8).frame(height: 32)
+            tool(uiText("Jump to now"), "clock") { model.jumpToNow() }
+            tool(model.showSubtitles ? uiText("Hide captions") : uiText("Show captions"), "captions.bubble") {
+                model.showSubtitles.toggle()
+            }
+            .accessibilityLabel(model.showSubtitles ? uiText("hide captions") : uiText("show captions"))
+            if let device = model.displayFrame?.devices.first {
+                tool(uiText("Copy frame text"), "doc.on.doc") { route("copy_text") }
+                    .disabled(device.metadata.text.isEmpty)
+                tool(uiText("Copy frame image"), "photo") { route("copy_frame:\(device.frameId)") }
+            }
+            if model.frames.count > 1 {
+                tool(uiText("Select range"), "tag") {
+                    let anchor = model.currentIndex
+                    model.extendSelection(anchor: anchor, to: anchor > 0 ? max(0, anchor - 5) : min(5, model.frames.count - 1))
+                    filtersOpen = false
+                }
+            }
+            tool(uiText("Daily summary"), "book") {
+                let date = model.currentTimestamp ?? model.currentDate
+                model.emitAction("open_daily_summary:\(TimelineDateNavigation.dayKey(date))")
+            }.accessibilityLabel(uiText("daily summary"))
+            tool(uiText("Keyboard shortcuts"), "keyboard") { route("open_shortcuts") }
+            if embedded {
+                tool(uiText("Navigation"), "ellipsis") { route("toggle_sidebar") }
+            } else {
+                tool(uiText("Chat"), "bubble.left") { route("open_chat") }
+            }
+            tool(uiText("Settings"), "gearshape") { route("open_settings") }
+        }
+        .font(.system(size: 13, weight: .medium))
+        .padding(10).frame(width: 296)
     }
 
     private func route(_ action: String) {
@@ -587,19 +638,11 @@ struct TimelineControlBar: View {
         }
     }
 
-    private var jumpToNow: some View {
-            Button { model.jumpToNow() } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(TimelineControlStyle(grouped: true))
-            .accessibilityLabel(uiText("Jump to now"))
-            .help(uiText("Jump to now"))
-    }
-
     private var playbackGroup: some View {
         HStack(spacing: 2) {
             Button { model.togglePlayback() } label: {
-                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
+                Label(model.isPlaying ? uiText("Pause") : uiText("Play"),
+                      systemImage: model.isPlaying ? "pause.fill" : "play.fill")
             }
             .buttonStyle(TimelineControlStyle(grouped: true))
             .accessibilityLabel(model.isPlaying ? uiText("Pause") : uiText("Play"))
@@ -636,25 +679,6 @@ struct TimelineControlBar: View {
         model.playbackSpeed == floor(model.playbackSpeed)
             ? String(Int(model.playbackSpeed))
             : String(model.playbackSpeed)
-    }
-
-    private var dailySummaryAction: some View {
-        Button {
-            let date = model.currentTimestamp ?? model.currentDate
-            model.emitAction(
-                "open_daily_summary:\(TimelineDateNavigation.dayKey(date))"
-            )
-        } label: {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: "calendar")
-                Image(systemName: "sparkles")
-                    .font(.system(size: 7, weight: .bold))
-                    .offset(x: 4, y: -4)
-            }
-        }
-        .buttonStyle(TimelineControlStyle(grouped: true))
-        .accessibilityLabel(uiText("daily summary"))
-        .help(uiText("Generate a summary for this day"))
     }
 
     private var searchAction: some View {

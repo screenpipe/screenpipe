@@ -430,7 +430,7 @@ function SettingsContent() {
       {value && <span className="max-w-[42%] truncate text-xs text-zinc-400">{value}</span>}
       {action && <ChevronLeft className="size-3.5 rotate-180 text-zinc-400" />}
     </>;
-    return <div key={label} className="flex min-h-10 items-center gap-3 border-b border-white/[.075] text-sm">
+    return <div key={label} data-preference-row="" className="flex min-h-10 items-center gap-3 border-b border-white/[.075] text-sm">
       {action ? <button data-testid={test} onClick={action} className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded px-1 hover:bg-white/5">{content}</button>
         : <div className="flex flex-1 items-center gap-2.5 px-1">{content}</div>}
       {control}
@@ -484,7 +484,7 @@ function SettingsContent() {
           checked={!settings.disableAudio} disabled={disabled} onCheckedChange={on => change({ disableAudio: !on })}/>, "settings-nav-audio")}
       {row(Languages, gt("Languages"), settings.languages?.join(", ") || gt("Automatic"), () => {
         setDetail("languages");
-      })}
+      }, null, "settings-languages")}
     </>}
     {!isSettingsSectionHidden("privacy") && row(Shield, gt("Exclusions"), rules === 1 ? gt("1 rule") : rules ? gt("{count} rules", { count: rules }) : gt("None"), () => {
       setDetail("exclusions");

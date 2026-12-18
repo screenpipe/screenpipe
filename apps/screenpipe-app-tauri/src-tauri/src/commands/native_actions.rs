@@ -231,8 +231,11 @@ fn native_timeline_action_callback_inner(action_ptr: *const std::os::raw::c_char
         TimelineAction::OpenChat => {
             emit_timeline_event(&app, target.as_deref(), "timeline-open-chat", ());
         }
+        TimelineAction::OpenShortcuts => {
+            emit_timeline_event(&app, target.as_deref(), "timeline-open-settings", "shortcuts");
+        }
         TimelineAction::OpenSettings => {
-            emit_timeline_event(&app, target.as_deref(), "timeline-open-settings", ());
+            emit_timeline_event(&app, target.as_deref(), "timeline-open-settings", "general");
         }
         TimelineAction::TimelineWindow => {
             emit_timeline_event(&app, target.as_deref(), "timeline-switch-window", ());

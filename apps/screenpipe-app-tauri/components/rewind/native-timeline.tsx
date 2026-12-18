@@ -189,11 +189,12 @@ export function NativeTimelineBridge({
       listen("timeline-open-chat", () => {
         void commands.showWindow("Chat");
       }),
-      listen("timeline-open-settings", async () => {
+      listen<string>("timeline-open-settings", async ({ payload }) => {
+        const section = payload === "shortcuts" ? "shortcuts" : "general";
         if (onToggleSidebar) {
-          window.dispatchEvent(new CustomEvent("open-settings"));
+          window.dispatchEvent(new CustomEvent("open-settings", { detail: { section } }));
         } else {
-          await commands.showWindow({ Home: { page: "general" } });
+          await commands.showWindow({ Home: { page: section } });
           await commands.closeWindow("Main");
         }
       }),
