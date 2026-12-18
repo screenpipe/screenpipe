@@ -200,3 +200,47 @@ it("looks for a matching Messages conversation even when the agent checked only 
   const result = await searchWithScreenpipeAuto("messages of Shruti", scope, signal(), vi.fn());
   expect(result.moments.map(m => m.excerpt)).toEqual(["Shruti Shah"]);
 });
+
+it("fills nine slots from a cited conversation and continues without repeating the first page", async () => {
+  const calls: number[] = [];
+  runAgent.mockImplementation(async ({ onEvent, prompt }) => {
+    const offset = JSON.parse(prompt).offset ?? 0;
+    calls.push(offset);
+    const hits = Array.from({ length: offset ? 6 : 12 }, (_, i) => ({
+      ref: String(i + 1), row: { type: "OCR", content: { ...screen.content, frame_id: offset + i + 1,
+        timestamp: new Date(Date.parse(timestamp) - (offset + i) * 15000).toISOString(),
+        app_name: "Messages", window_name: "Shruti Shah", text: "Shruti Shah" } },
+    }));
+    onEvent({ type: "tool_execution_end", toolName: "search_captures",
+      result: { details: { searched: true, checkedConversation: true, hasMore: !offset, hits } } });
+    return '{"refs":["1"]}';
+  });
+  const first = await searchWithScreenpipeAuto("messages of Shruti", scope, signal(), vi.fn());
+  expect(first.moments).toHaveLength(9);
+  const next = await searchWithScreenpipeAuto("messages of Shruti", scope, signal(), vi.fn(), undefined, first);
+  expect(calls).toEqual([0, 24]);
+  expect(next.moments).toHaveLength(18);
+  expect(new Set(next.moments.map(m => m.id)).size).toBe(18);
+  expect(next.more).toBeUndefined();
+});
+
+it("backfills sparse results and serves the next nine from verified overflow", async () => {
+  runAgent.mockReset();
+  runAgent.mockImplementation(async ({ onEvent, prompt }) => {
+    const { offset } = JSON.parse(prompt);
+    const hits = Array.from({ length: offset ? 15 : 3 }, (_, i) => ({
+      ref: String(i + 1), row: { ...screen, content: { ...screen.content,
+        frame_id: offset + i + 1, text: "Export option " + (offset + i) } },
+    }));
+    onEvent({ type: "tool_execution_end", toolName: "search_captures",
+      result: { details: { searched: true, hasMore: !offset, hits } } });
+    return JSON.stringify({ refs: hits.map(hit => hit.ref) });
+  });
+  const first = await searchWithScreenpipeAuto("export", scope, signal(), vi.fn());
+  expect(first.moments).toHaveLength(9);
+  expect(runAgent).toHaveBeenCalledTimes(2);
+  const next = await searchWithScreenpipeAuto("export", scope, signal(), vi.fn(), undefined, first);
+  expect(next.moments).toHaveLength(18);
+  expect(runAgent).toHaveBeenCalledTimes(2);
+  expect(next.more).toBeUndefined();
+});

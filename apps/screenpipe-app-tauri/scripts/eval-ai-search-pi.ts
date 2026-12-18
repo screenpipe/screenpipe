@@ -83,7 +83,8 @@ async function evaluate(scenario: Scenario) {
         searches.push(url.searchParams);
         if (scenario === "conversation") {
           const content = { frame_id: 51, app_name: "Messages", window_name: "Chat: Shruti Shah", timestamp: stamp, text: hidden };
-          return Response.json({ data: [content, { ...content, frame_id: 52 }].map(content => ({ type: "OCR", content })) });
+          return Response.json({ data: [content, { ...content, frame_id: 52 },
+            { ...content, frame_id: 53, timestamp: new Date(Date.parse(stamp) - 60_000).toISOString() }].map(content => ({ type: "OCR", content })) });
         }
         if (scenario === "messages") {
           if (searches.length === 1) return new Response(null, { status: 503 });
@@ -174,6 +175,7 @@ async function evaluate(scenario: Scenario) {
   const events: PiEvent[] = [];
   const scoped = scenario === "scoped";
   child.stdin.write(`${JSON.stringify({ type: "prompt", message: JSON.stringify({
+    offset: scenario === "conversation" ? 24 : 0,
     query: scenario === "messages" || scenario === "conversation" ? "messages of shruti" : "Where did we decide to put the export button?",
     scope: { screenOnly: false, app: scoped ? "Linear" : null, domain: scoped ? "linear.app" : null,
       start: scoped ? lowerBound : null, end: scoped ? upperBound : null },
@@ -211,8 +213,9 @@ async function evaluate(scenario: Scenario) {
       case "conversation":
         assert.equal(searches.length, 1);
         assert.equal(searches[0].get("window_name"), "shruti");
-        assert.deepEqual(hits.map(hit => hit.row.content.text), ["Chat: Shruti Shah"]);
-        assert.deepEqual(JSON.parse(text ?? "{}").refs, ["1"]);
+        assert.equal(searches[0].get("offset"), "24");
+        assert.deepEqual(hits.map(hit => hit.row.content.frame_id), [51, 53]);
+        assert.deepEqual(JSON.parse(text ?? "{}").refs, ["1", "2"]);
         break;
       case "messages":
         assert.equal(searches.length, 2);
