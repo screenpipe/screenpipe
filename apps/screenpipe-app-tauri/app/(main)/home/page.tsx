@@ -1385,11 +1385,21 @@ function HomeContent() {
             <button type="button" data-testid="desktop-menu" aria-label={ui("Navigation")}
               className={cn("fixed top-1 z-[46] grid size-8 place-items-center rounded-lg hover:bg-foreground/10",
                 reserveTrafficLights ? "left-[78px]" : "left-2",
-                activeSection === "timeline" && !menuOpen && "sr-only focus:not-sr-only")}>
+                activeSection === "timeline" && "invisible pointer-events-none")}>
               <Ellipsis className="size-4" />
             </button>
           </PopoverTrigger>
-          <PopoverContent align="start" collisionPadding={12} className="z-[210] max-h-[85vh] w-60 overflow-y-auto rounded-lg p-2 text-sm [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-3 [&>button]:rounded-md [&>button]:px-3 [&>button]:py-2 [&>button:hover]:bg-muted">
+          <PopoverContent
+            align="start"
+            collisionPadding={12}
+            onCloseAutoFocus={event => {
+              if (activeSection !== "timeline") return;
+              const tools = document.querySelector<HTMLButtonElement>('[data-testid="timeline-tools"]');
+              if (!tools) return;
+              event.preventDefault();
+              tools.focus({ preventScroll: true });
+            }}
+            className="z-[210] max-h-[85vh] w-60 overflow-y-auto rounded-lg p-2 text-sm [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-3 [&>button]:rounded-md [&>button]:px-3 [&>button]:py-2 [&>button:hover]:bg-muted">
             {workflowsAvailable && <ProductSwitcher mode="screenpipe" onChange={mode => { setMenuOpen(false); changeMode(mode); }} />}
             <div className="flex items-center justify-between border-b px-3 py-2">
               {ui("Recording")}

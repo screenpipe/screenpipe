@@ -96,6 +96,7 @@ const hasCall = process.env.SCREENPIPE_E2E_SEED?.split(",").includes("timeline-c
     const capture = captureWindow("meetings");
     expect(await $('[data-testid="nav-settings"]').isExisting()).toBe(false);
     expect(await $('button[aria-label="Zoom out"]').isExisting()).toBe(false);
+    expect(await $('[data-testid="desktop-menu"]').isDisplayed()).toBe(false);
     await capture(1800);
     const tools = await $('[data-testid="timeline-tools"]');
     await tools.click();
