@@ -45,7 +45,6 @@ import { usePlatform } from "@/lib/hooks/use-platform";
 import { useIsFullscreen } from "@/lib/hooks/use-is-fullscreen";
 import { FeedbackSection } from "@/components/settings/feedback-section";
 import { PipeStoreView } from "@/components/pipe-store";
-import { ConnectionsSection } from "@/components/settings/connections-section";
 import { MeetingNotesSection } from "@/components/meeting-notes";
 import { StandaloneChat } from "@/components/standalone-chat";
 import { MemoryStatusNotice } from "@/components/memory-status-notice";
@@ -134,12 +133,16 @@ const TRIAL_ACTIVATION_ALLOWED_SECTIONS = new Set<MainSection>([
   "timeline",
   "connections",
 ]);
-type ConnectionFocusRequest = {
-  id: string | null;
-  category: string | null;
-  scopeVariant: string | null;
-  requestId: number;
-};
+
+function connectionSettingsUrl(focus: URLSearchParams | Record<string, unknown>, from?: string) {
+  const params = new URLSearchParams({ section: "connections" });
+  if (from) params.set("from", from);
+  for (const key of ["connectionId", "category", "scopeVariant"]) {
+    const value = focus instanceof URLSearchParams ? focus.get(key) : focus[key];
+    if (typeof value === "string" && value) params.set(key, value);
+  }
+  return `/settings?${params}`;
+}
 
 // All valid URL sections for the home page
 const ALL_SECTIONS = [
@@ -226,14 +229,6 @@ function HomeContent() {
       setActivityReturnVisible(false);
     }
   }, [activeSection, activityReturnVisible]);
-  const [connectionFocusRequest, setConnectionFocusRequest] = useState<ConnectionFocusRequest | null>(null);
-  const [connectionCategory, setConnectionCategory] = useQueryState("category");
-  useEffect(() => {
-    if (activeSection === "connections" && connectionCategory === "Calendar") {
-      setConnectionFocusRequest({ id: null, category: "Calendar", scopeVariant: null, requestId: Date.now() });
-      void setConnectionCategory(null, { history: "replace" });
-    }
-  }, [activeSection, connectionCategory, setConnectionCategory]);
 
   useEffect(() => {
     if (!trialActivationLocked) return;
@@ -391,6 +386,10 @@ function HomeContent() {
 
   // Redirect settings sections to the standalone settings page
   useEffect(() => {
+    if (activeSection === "connections") {
+      window.location.replace(connectionSettingsUrl(new URLSearchParams(window.location.search)));
+      return;
+    }
     const settingsSection = resolveSettingsSection(activeSection);
     if (settingsSection) {
       router.replace(settingsSection === "general" ? "/settings" : `/settings?section=${settingsSection}`);
@@ -993,37 +992,27 @@ function HomeContent() {
     setActiveSection("home");
   });
 
-  const openSettings = useCallback((section: string = "overview") => {
+  const openSettings = useCallback((section: string = "overview", focus: URLSearchParams | Record<string, unknown> = {}) => {
     setMenuOpen(false);
     const chatId = activeSection === "home" ? useChatStore.getState().currentId : null;
     const fromParam = chatId ? `home:${chatId}` : activeSection;
+    if (section === "connections") {
+      router.push(connectionSettingsUrl(focus, fromParam));
+      return;
+    }
     router.push(`/settings?section=${section === "general" ? "overview" : section}&from=${encodeURIComponent(fromParam)}`);
   }, [router, activeSection]);
-  const clearConnectionFocusRequest = useCallback(() => {
-    setConnectionFocusRequest(null);
-  }, []);
 
   // Listen for open-settings events from child components (e.g. connections strip)
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail;
       const section = detail?.section ?? "overview";
-      // connections is a top-level main-sidebar section now, not in settings
-      if (section === "connections") {
-        setConnectionFocusRequest({
-          id: typeof detail?.connectionId === "string" ? detail.connectionId : null,
-          category: typeof detail?.category === "string" ? detail.category : null,
-          scopeVariant: typeof detail?.scopeVariant === "string" ? detail.scopeVariant : null,
-          requestId: Date.now(),
-        });
-        setActiveSection("connections");
-        return;
-      }
-      openSettings(section);
+      openSettings(section, detail);
     };
     window.addEventListener("open-settings", handler);
     return () => window.removeEventListener("open-settings", handler);
-  }, [openSettings, setActiveSection]);
+  }, [openSettings]);
 
   // "Try in Chat" from connections page — switch to chat view so the
   // pre-filled prompt (set by standalone-chat.tsx) becomes visible.
@@ -1096,15 +1085,7 @@ function HomeContent() {
       case "pipes":
         return <PipeStoreView />;
       case "connections":
-        return (
-          <ConnectionsSection
-            focusConnectionId={connectionFocusRequest?.id ?? null}
-            focusCategory={connectionFocusRequest?.category ?? null}
-            focusScopeVariant={connectionFocusRequest?.scopeVariant ?? null}
-            focusRequestId={connectionFocusRequest?.requestId ?? 0}
-            onFocusRequestConsumed={clearConnectionFocusRequest}
-          />
-        );
+        return null; // Legacy links redirect to Settings above.
       case "meetings":
         return (
           <MeetingNotesSection
@@ -1238,6 +1219,10 @@ function HomeContent() {
       if (destination) rememberWorkflowReview({ key: url.searchParams.get("reviewRequest")!, ...destination });
     }
     if (!section) return;
+    if (section === "connections") {
+      openSettings(section, url.searchParams);
+      return;
+    }
     const settingsSection = resolveSettingsSection(section);
     if (settingsSection) {
       openSettings(settingsSection);
@@ -1349,7 +1334,8 @@ function HomeContent() {
             );
           },
           goToSection: (id) => {
-            void setActiveSection(id);
+            if (id === "connections") openSettings(id);
+            else void setActiveSection(id);
           },
           toggleSidebar,
           openShortcutGuide: () => setShortcutGuideOpen(true),

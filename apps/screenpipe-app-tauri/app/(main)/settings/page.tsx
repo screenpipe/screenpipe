@@ -34,7 +34,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { ConnectionsSection } from "@/components/settings/connections-section";
 import { DiskUsageSection } from "@/components/settings/disk-usage-section";
 import { Switch } from "@/components/ui/switch";
-import { useQueryState } from "nuqs";
+import { parseAsString, useQueryState, useQueryStates } from "nuqs";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   ALL_SETTINGS_SECTIONS,
@@ -150,6 +150,15 @@ function SettingsContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const fromSection = searchParams.get("from");
+  const [focus, setFocus] = useQueryStates({
+    connectionId: parseAsString,
+    category: parseAsString,
+    scopeVariant: parseAsString,
+  });
+  // nuqs batches URL writes. Flush the last one before leaving Settings so a
+  // quick Back → Connections → Close cannot rewrite the restored Home URL.
+  const pendingUrl = useRef<Promise<URLSearchParams> | null>(null);
+  const consumeFocus = useCallback(() => { pendingUrl.current = setFocus(null); }, [setFocus]);
   const { isSectionHidden } = useManagedPolicy();
   const showManagedAccountSession = isSectionHidden("account");
 
@@ -176,12 +185,15 @@ function SettingsContent() {
   );
 
   type Page = SettingsSection | "connections" | "overview" | "advanced";
-  const [section, setSection] = useQueryState<Page>("section", {
+  const [section, updateSection] = useQueryState<Page>("section", {
     defaultValue: "overview",
     parse: value => value === "connections" || value === "advanced" || ALL_SETTINGS_SECTIONS.includes(value as SettingsSection)
       ? value as Page : "overview",
     serialize: value => value,
   });
+  const setSection = useCallback((next: Page) => {
+    pendingUrl.current = updateSection(next);
+  }, [updateSection]);
   type Detail = "screen" | "audio" | "languages" | "exclusions" | "retention";
   const [detail, setDetail] = useState<Detail>();
   const titles = { screen: gt("Screen recording"), audio: gt("Audio recording"), languages: gt("Languages"),
@@ -369,7 +381,14 @@ function SettingsContent() {
 
   const renderSection = () => {
     switch (section) {
-      case "connections":   return <ConnectionsSection hideTitle />;
+      case "connections":
+        return <ConnectionsSection hideTitle
+          focusConnectionId={focus.connectionId}
+          focusCategory={focus.category}
+          focusScopeVariant={focus.scopeVariant}
+          focusRequestId={focus.connectionId || focus.category ? 1 : 0}
+          onFocusRequestConsumed={consumeFocus}
+        />;
       case "general":       return <GeneralSettings />;
       case "display":       return <DisplaySection />;
       case "ai":            return <AIPresets />;
@@ -390,27 +409,15 @@ function SettingsContent() {
     }
   };
 
-  function close() {
-              let section = fromSection;
-              let chatId: string | null = null;
-              // Parse "home:<chatId>" format to restore the active chat
-              if (fromSection?.startsWith("home:")) {
-                section = "home";
-                chatId = fromSection.slice(5);
-              }
-              if (chatId) {
-                localStorage.setItem("pending-chat-conversation", chatId);
-              }
-              // Settings is pushed from the Home shell. Consume that entry so
-              // the next native back gesture continues through the user's UI
-              // history instead of bouncing straight back into Settings.
-              if (fromSection) {
-                router.back();
-              } else {
-                // Direct settings deep links have no known in-app predecessor.
-                router.replace(section ? `/home?section=${section}` : "/home");
-              }
-
+  async function close() {
+    if (pendingUrl.current) await pendingUrl.current;
+    if (fromSection?.startsWith("home:")) {
+      const chatId = fromSection.slice(5);
+      if (chatId) localStorage.setItem("pending-chat-conversation", chatId);
+    }
+    // Only the Home shell pushes Settings with a known predecessor.
+    if (fromSection) router.back();
+    else router.replace("/home");
   }
 
   const disabled = !isSettingsLoaded || saving;
@@ -492,7 +499,7 @@ function SettingsContent() {
   return <div className="flex h-full min-w-0 flex-1 items-center justify-center bg-black/45 p-3 pt-7 backdrop-blur-xl">
     <section aria-label={gt("Settings")} data-testid="settings-panel" className={cn(
       "flex max-h-full w-full flex-col overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-xl",
-      root || advanced ? "max-w-[560px]" : "max-w-2xl"
+      root || advanced || section === "connections" ? "max-w-[560px]" : "max-w-2xl"
     )}>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-5">
         {(!root || detail) && <button aria-label={gt("Back")} data-testid="settings-back" className="rounded-md p-1.5 hover:bg-accent" onClick={() => detail ? setDetail(undefined) : setSection(advanced ? "overview" : returnPage)}><ChevronLeft className="size-4"/></button>}

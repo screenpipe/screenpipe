@@ -78,6 +78,22 @@ if (recording) {
     expect(await filter.getAttribute("aria-pressed")).toBe("false");
     await click("settings-back");
     await $('[data-testid="settings-nav-connections"]').waitForExist();
+    await click("settings-back-to-app");
+    await $('[data-testid="desktop-menu"]').waitForExist();
+    await browser.execute(() => {
+      window.dispatchEvent(new CustomEvent("open-settings", {
+        detail: { section: "connections", category: "Calendar" },
+      }));
+    });
+    const category = await $('[data-testid="settings-panel"] select[aria-label="App category"]');
+    await browser.waitUntil(async () => (await category.getValue()) === "Calendar");
+    await click("settings-back");
+    await click("settings-nav-connections");
+    const reopened = await $('[data-testid="settings-panel"] select[aria-label="App category"]');
+    await reopened.waitForDisplayed();
+    expect(await reopened.getValue()).not.toBe("Calendar");
+    await click("settings-back-to-app");
+    await $('[data-testid="desktop-menu"]').waitForExist();
     expect(await browser.execute(() => document.body.innerText.includes("Session expired"))).toBe(false);
   });
 });
