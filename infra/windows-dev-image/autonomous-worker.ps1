@@ -106,7 +106,7 @@ function Wait-InteractiveDesktop {
       $_.SessionId -eq $sessionId -and $_.ProcessName -match '^(CloudExperienceHost|CloudExperienceHostBroker|oobe|WWAHost)'
     }
     if ($explorer -and -not $oobeUi) {
-      Start-Sleep -Seconds 15
+      Start-Sleep -Seconds 3
       return
     }
     Start-Sleep -Seconds 2
@@ -178,14 +178,23 @@ try {
   }
   Invoke-Checked 'gh.exe' @('auth', 'setup-git')
 
-  Invoke-Checked 'git.exe' @('-C', $repository, 'fetch', '--force', $task.pushRemote, $task.baseSha)
+  $fetchRefs = @($task.baseSha)
+  if ($task.resumeLocalHead -and $task.resumeLocalHead -ne $task.baseSha) {
+    $fetchRefs += $task.resumeLocalHead
+  }
+  Invoke-Checked 'git.exe' (@('-C', $repository, '-c', 'gc.auto=0', 'fetch', '--force', '--no-tags', '--depth=200', $task.pushRemote) + $fetchRefs)
+  & git.exe -C $repository cat-file -e "$($task.baseSha)^{commit}"
+  if ($LASTEXITCODE -ne 0) { throw "base commit is not present in the guest repository: $($task.baseSha)" }
   $startCommit = $task.baseSha
   if ($task.resumeLocalHead) {
-    Invoke-Checked 'git.exe' @('-C', $repository, 'fetch', '--force', $task.pushRemote, $task.resumeLocalHead)
     & git.exe -C $repository cat-file -e "$($task.resumeLocalHead)^{commit}"
     if ($LASTEXITCODE -ne 0) { throw "resume commit is not present in the guest repository: $($task.resumeLocalHead)" }
     & git.exe -C $repository merge-base --is-ancestor $task.baseSha $task.resumeLocalHead
-    if ($LASTEXITCODE -ne 0) { throw 'resume commit does not descend from the requested base' }
+    if ($LASTEXITCODE -ne 0) {
+      Invoke-Checked 'git.exe' (@('-C', $repository, '-c', 'gc.auto=0', 'fetch', '--force', '--no-tags', '--unshallow', $task.pushRemote) + $fetchRefs)
+      & git.exe -C $repository merge-base --is-ancestor $task.baseSha $task.resumeLocalHead
+      if ($LASTEXITCODE -ne 0) { throw 'resume commit does not descend from the requested base' }
+    }
     $startCommit = $task.resumeLocalHead
     Write-Host "Resuming guest commit: $startCommit"
   }
@@ -209,6 +218,10 @@ Execution contract:
 - Change image provisioning, dispatch tooling, skills, and references only when needed for the user request above.
 - Use the immutable image and exact task blob model; do not clone or modify the release builder.
 - Run the narrowest checks that prove the requested behavior and git diff --check. Use repository-supported wrappers for src-tauri, never raw Cargo or Tauri.
+- Combine multiple src-tauri test filters into a single 'bun run test:tauri "<filterA>|<filterB>" -- --nocapture' call so pre_build.js and linking run once instead of N times.
+- Prefer pwsh.exe (PowerShell 7) for interactive commands; in .ps1 scripts executed by powershell.exe (Windows PowerShell 5.1 / .NET Framework), avoid .NET Core-only APIs such as [IO.Path]::GetRelativePath.
+- Non-interactive Tauri signing ('bun tauri signer generate --ci' / 'bun tauri signer sign') requires a non-empty '--password' / 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD'; empty passwords block on stdin.
+- For multi-matrix installer scripts, compile fixtures once and pass '-InstallOnly' on subsequent matrices rather than rebuilding installers per matrix.
 - Do not push or open the PR yourself; leave the intended changes committed and the worktree clean. The outer worker performs deterministic delivery after validation.
 - Finish with a concise summary and exact test results.
 "@
@@ -241,7 +254,7 @@ exit /b %ERRORLEVEL%
     if ($errors.Count) { $parseFailed = $true; $errors | ForEach-Object { Write-Error $_.Message } }
   }
   if ($parseFailed) { throw 'PowerShell parsing failed' }
-  Invoke-Checked 'bash.exe' @('-n', (Join-Path $repository 'infra/windows-dev-image/build.sh'), (Join-Path $repository 'infra/windows-dev-image/dispatch-autonomous.sh'))
+  Invoke-Checked 'bash.exe' @('-n', (Join-Path $repository 'infra/windows-dev-image/build.sh'), (Join-Path $repository 'infra/windows-dev-image/dispatch-autonomous.sh'), (Join-Path $repository 'infra/windows-dev-image/select-vm-placement.sh'))
   Invoke-Checked 'git.exe' @('-C', $repository, 'diff', '--check', "$($task.baseSha)..HEAD")
   $testedHead = (git.exe -C $repository rev-parse HEAD).Trim()
   $testedTree = (git.exe -C $repository rev-parse 'HEAD^{tree}').Trim()
@@ -313,7 +326,7 @@ $($task.prBody)
   } else {
     Start-Process $prUrl
   }
-  Start-Sleep -Seconds 20
+  Start-Sleep -Seconds 6
   $resultState = 'succeeded'
 } catch {
   $failure = $_.Exception.Message
@@ -362,6 +375,6 @@ $($task.prBody)
   $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
   Set-ItemProperty $winlogon AutoAdminLogon '0' -ErrorAction SilentlyContinue
   Remove-ItemProperty $winlogon DefaultPassword -ErrorAction SilentlyContinue
-  Start-Sleep -Seconds 5
+  Start-Sleep -Seconds 1
   Stop-Computer -Force
 }

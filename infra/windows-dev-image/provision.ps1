@@ -22,7 +22,7 @@ New-Item -Path $oobePolicy -Force | Out-Null
 Set-ItemProperty -Path $oobePolicy -Name DisablePrivacyExperience -Type DWord -Value 1
 
 New-Item -ItemType Directory -Force -Path $toolsRoot, $cacheRoot, $devRoot, 'C:\src', $targetRoot | Out-Null
-if (-not $RuntimeScriptPayloads -or $RuntimeScriptPayloads.Count -ne 4) {
+if (-not $RuntimeScriptPayloads -or $RuntimeScriptPayloads.Count -lt 4) {
   throw 'autonomous runtime scripts were not supplied by the image builder'
 }
 foreach ($entry in $RuntimeScriptPayloads.GetEnumerator()) {
@@ -48,11 +48,11 @@ $env:Path = 'C:\ProgramData\chocolatey\bin;' + [Environment]::GetEnvironmentVari
 choco feature enable -n allowGlobalConfirmation | Out-Null
 $chocolateyPackages = @(
   'git', 'git-lfs', '7zip', 'jq', 'cmake', 'ninja',
-  'powershell-core', 'llvm', 'ffmpeg', 'gh', 'azure-cli'
+  'powershell-core', 'llvm', 'ffmpeg', 'gh', 'azure-cli', 'python3'
 )
 $chocolateyCommands = @(
   'git.exe', 'git-lfs.exe', '7z.exe', 'jq.exe', 'cmake.exe', 'ninja.exe',
-  'pwsh.exe', 'clang.exe', 'ffmpeg.exe', 'gh.exe', 'az.cmd'
+  'pwsh.exe', 'clang.exe', 'ffmpeg.exe', 'gh.exe', 'az.cmd', 'python.exe'
 )
 for ($attempt = 1; $attempt -le 5; $attempt++) {
   & choco.exe install @chocolateyPackages --no-progress
@@ -132,8 +132,19 @@ if (-not (Test-Path (Join-Path $sccacheRoot 'sccache.exe'))) {
 
 $llvmBin = 'C:\Program Files\LLVM\bin'
 $npmRoot = Join-Path $toolsRoot 'npm'
+$pythonDir = Get-ChildItem 'C:\' -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue |
+  Sort-Object Name -Descending |
+  Select-Object -First 1 -ExpandProperty FullName
+if (-not $pythonDir -or -not (Test-Path (Join-Path $pythonDir 'python.exe'))) {
+  throw 'Chocolatey python3 did not produce C:\Python3*\python.exe'
+}
+if (-not (Test-Path (Join-Path $pythonDir 'python3.exe'))) {
+  Copy-Item (Join-Path $pythonDir 'python.exe') (Join-Path $pythonDir 'python3.exe') -Force
+}
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 $requiredPaths = @(
+  $pythonDir,
+  (Join-Path $pythonDir 'Scripts'),
   'C:\Program Files\Git\cmd',
   'C:\Program Files\Git\bin',
   'C:\Program Files\Git\usr\bin',
@@ -172,6 +183,28 @@ Invoke-Checked 'git.exe' @('config', '--system', 'core.longpaths', 'true')
 Invoke-Checked 'git.exe' @('lfs', 'install', '--system')
 
 Invoke-Checked 'npm.cmd' @('install', '--global', "@openai/codex@$codexVersion")
+
+$nsisDir = Join-Path $env:LOCALAPPDATA 'tauri\NSIS'
+if (-not (Test-Path (Join-Path $nsisDir 'makensis.exe'))) {
+  $nsisZip = Join-Path $env:TEMP 'nsis-3.11.zip'
+  $nsisExtract = Join-Path $env:TEMP 'nsis-extract'
+  Invoke-WebRequest 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip' -OutFile $nsisZip
+  if ((Get-FileHash $nsisZip -Algorithm SHA1).Hash -ne 'EF7FF767E5CBD9EDD22ADD3A32C9B8F4500BB10D') {
+    throw 'NSIS 3.11 archive SHA1 mismatch'
+  }
+  Remove-Item $nsisExtract -Recurse -Force -ErrorAction SilentlyContinue
+  Expand-Archive $nsisZip -DestinationPath $nsisExtract -Force
+  New-Item -ItemType Directory -Force -Path (Split-Path -Parent $nsisDir) | Out-Null
+  Move-Item (Join-Path $nsisExtract 'nsis-3.11') $nsisDir -Force
+  $pluginDir = Join-Path $nsisDir 'Plugins\x86-unicode\additional'
+  New-Item -ItemType Directory -Force -Path $pluginDir | Out-Null
+  $utilsDll = Join-Path $pluginDir 'nsis_tauri_utils.dll'
+  Invoke-WebRequest 'https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll' -OutFile $utilsDll
+  if ((Get-FileHash $utilsDll -Algorithm SHA1).Hash -ne 'B993F0CDAA2EBDAA1D8C22DCFCDEEC0EDCD2E15E') {
+    Remove-Item $utilsDll -Force -ErrorAction SilentlyContinue
+  }
+  Remove-Item $nsisZip, $nsisExtract -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 $credentialLauncher = @'
 # screenpipe — AI that knows everything you've seen, said, or heard
@@ -234,6 +267,10 @@ try {
     Get-Content $warmLog -Tail 200
     throw "Screenpipe debug-dev cache warm failed with code $LASTEXITCODE"
   }
+  Invoke-Checked (Join-Path $bunRoot 'bun.exe') @('run', 'build:persistence-supervisor', '--target', 'x86_64-pc-windows-msvc')
+  if (Test-Path (Join-Path $appRoot 'src-tauri\windows\updater-service\Cargo.toml')) {
+    Invoke-Checked (Join-Path $bunRoot 'bun.exe') @('run', 'build:updater-service', '--target', 'x86_64-pc-windows-msvc')
+  }
   $warmCommit = (& git.exe -C $sourceRoot rev-parse HEAD).Trim()
 } finally {
   Pop-Location
@@ -248,6 +285,7 @@ $manifest = [ordered]@{
   cargo = (& (Join-Path $cargoHome 'bin\cargo.exe') --version | Out-String).Trim()
   sccache = (& (Join-Path $sccacheRoot 'sccache.exe') --version | Out-String).Trim()
   node = (& 'C:\Program Files\nodejs\node.exe' --version | Out-String).Trim()
+  python = (& 'python.exe' --version | Out-String).Trim()
   warmCommit = $warmCommit
   sourcePath = $sourceRoot
   cargoTargetDir = $targetRoot
