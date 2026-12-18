@@ -7,7 +7,7 @@
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GetLastError};
 use windows_sys::Win32::Networking::WinHttp::{
@@ -30,6 +30,40 @@ use crate::{Error, config};
 const WINHTTP_CALLBACK_FLAG_HANDLES: u32 = 0x0000_0c00;
 
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const AUTO_PROXY_RESET_INTERVAL: Duration = Duration::from_secs(30);
+const WINHTTP_RESET_STATE: u32 = 0x0000_0001;
+const WINHTTP_RESET_SCRIPT_CACHE: u32 = 0x0000_0008;
+const WINHTTP_RESET_OUT_OF_PROC: u32 = 0x0002_0000;
+
+static LAST_AUTO_PROXY_RESET: Mutex<Option<Instant>> = Mutex::new(None);
+
+#[link(name = "winhttp")]
+unsafe extern "system" {
+    fn WinHttpResetAutoProxy(session: *mut c_void, flags: u32) -> u32;
+}
+
+// Reset volatile proxy information for the current network and the shared
+// persistent PAC script cache. Microsoft requires at least 30 seconds between
+// reset calls, so concurrent recoveries coalesce here.
+fn reset_auto_proxy(session: &Handle) -> Result<(), u32> {
+    let mut last_reset = LAST_AUTO_PROXY_RESET.lock().unwrap_or_else(PoisonError::into_inner);
+    if last_reset.is_some_and(|last| last.elapsed() < AUTO_PROXY_RESET_INTERVAL) {
+        return Ok(());
+    }
+    // SAFETY: The session is a valid handle returned by WinHttpOpen.
+    let error = unsafe {
+        WinHttpResetAutoProxy(
+            session.0,
+            WINHTTP_RESET_STATE | WINHTTP_RESET_SCRIPT_CACHE | WINHTTP_RESET_OUT_OF_PROC,
+        )
+    };
+    if error == 0 {
+        *last_reset = Some(Instant::now());
+        Ok(())
+    } else {
+        Err(error)
+    }
+}
 
 // Owned WinHTTP handle
 struct Handle(*mut c_void);
@@ -289,21 +323,10 @@ impl ResolverBackend for WinHttpResolver {
             return result;
         }
 
-        log::warn!("windows_http_proxy stage=pac_download mode={mode} cause_code=12167 recovery=lookup_started");
-        // WinHttpGetProxyForUrlEx ignores its no-cache flags. A one-time URL
-        // key bypasses only the failed explicit PAC download entry, without
-        // flushing WinHTTP's shared caches or changing system proxy state.
-        let recovery_auto_config_url = auto_config_url.as_ref().map(|pac_url| {
-            let separator = if pac_url.contains('?') { '&' } else { '?' };
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            to_wide(&format!("{pac_url}{separator}screenpipe_pac_recovery={nonce}"))
-        });
-        if let Some(recovery_url) = &recovery_auto_config_url {
-            options.lpszAutoConfigUrl = recovery_url.as_ptr();
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
         }
+        log::warn!("windows_http_proxy stage=pac_download mode={mode} cause_code=12167 recovery=lookup_started");
         let fresh = match Self::open_session() {
             Ok(session) => session,
             Err(Error::Os(code)) => {
@@ -314,6 +337,15 @@ impl ResolverBackend for WinHttpResolver {
             }
             Err(error) => return Err(error),
         };
+        if let Err(code) = reset_auto_proxy(&fresh) {
+            log::warn!(
+                "windows_http_proxy stage=pac_download mode={mode} cause_code=12167 recovery=lookup_failed outcome_code={code}"
+            );
+            return Err(Error::Os(code as i32));
+        }
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let recovered = self.request_with_logon(&fresh, &url, options, cancel);
         match &recovered {
             Ok(_) => log::info!(

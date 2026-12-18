@@ -232,7 +232,7 @@ mod tests {
                 let mut reader = BufReader::new(&mut stream);
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
-                assert!(line.starts_with("GET /proxy.pac"), "{line:?}");
+                assert_eq!(line.trim_end(), "GET /proxy.pac?token=fixture HTTP/1.1");
                 while line != "\r\n" {
                     line.clear();
                     assert_ne!(reader.read_line(&mut line).unwrap(), 0);
@@ -345,7 +345,9 @@ mod tests {
                 }}"
         ));
         let _reset = ResetPac;
-        proxyres::config::set_auto_config_url_override(Some(&format!("http://{pac}/proxy.pac")));
+        proxyres::config::set_auto_config_url_override(Some(&format!(
+            "http://{pac}/proxy.pac?token=fixture"
+        )));
         let body = crate::Client::new()
             .get("http://pac-recovery-fixture.invalid/check")
             .timeout(Duration::from_secs(12))
