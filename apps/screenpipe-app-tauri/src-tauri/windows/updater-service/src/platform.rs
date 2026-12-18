@@ -298,7 +298,10 @@ fn apply_staged_update(
         return Err("service stop requested before installer launch".into());
     }
 
-    run_update_installer(&staged_package)?;
+    let install_dir = app_path
+        .parent()
+        .ok_or("installed app path has no parent directory")?;
+    run_update_installer(&staged_package, install_dir)?;
 
     let updated_version = pe_product_version(app_path)?;
     let expected = parse_pe_or_semver(&request.version).ok_or("invalid requested semver")?;
@@ -324,9 +327,13 @@ fn wait_for_app_exit(app_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn run_update_installer(staged_package: &Path) -> Result<()> {
+fn run_update_installer(staged_package: &Path, install_dir: &Path) -> Result<()> {
     let mut installer = Command::new(staged_package)
         .args(["/S", "/P", "/UPDATE", "/SPALLUSERS"])
+        // NSIS requires /D to be the final argument. Pin it to the verified
+        // existing Program Files directory so an update cannot migrate the
+        // machine install to the template's default destination.
+        .arg(format!("/D={}", install_dir.display()))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -138,9 +138,10 @@ if (-not $InstallOnly) {
   if ($hadPayload) { Copy-Item -LiteralPath $releasePayload -Destination $savedPayload -Force }
   $keyPath = Join-Path $fixtureDir "updater-e2e.key"
   $pubPath = "$keyPath.pub"
+  $fixtureKeyPassword = "screenpipe-updater-e2e-fixture"
   Push-Location $appRoot
   try {
-    & bunx tauri signer generate -w $keyPath --force --ci | Out-Host
+    & bun tauri signer generate -w $keyPath --force --ci --password $fixtureKeyPassword | Out-Host
     if ($LASTEXITCODE -or -not (Test-Path -LiteralPath $pubPath)) { throw "disposable updater key generation failed" }
     $rawPub = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((Get-Content -LiteralPath $pubPath -Raw).Trim()))
     $env:SCREENPIPE_UPDATER_E2E = "1"
@@ -150,10 +151,9 @@ if (-not $InstallOnly) {
     $installerA = Build-Fixture "A" "91.0.0" $payloadA
     $installerB = Build-Fixture "B" "92.0.0" $payloadB
     $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -LiteralPath $keyPath -Raw).Trim()
-    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
-    & bunx tauri signer sign $installerB | Out-Host
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $fixtureKeyPassword
+    & bun tauri signer sign $installerB | Out-Host
     if ($LASTEXITCODE -or -not (Test-Path -LiteralPath "$installerB.sig")) { throw "signing fixture B failed" }
-    Copy-Item -LiteralPath "$installerB.sig" -Destination $installerBSig -Force
     $legacyInstallerA = Build-Fixture "legacy-machine-A" "91.0.0" $payloadA $true
     $legacyInstallerB = Build-Fixture "legacy-machine-B" "92.0.0" $payloadB $true
   } finally {
@@ -202,6 +202,15 @@ function Invoke-Uninstaller([string] $Path) {
   for ($i = 0; $i -lt 100 -and (Test-Path -LiteralPath $Path); $i++) { Start-Sleep -Milliseconds 100 }
   if (Test-Path -LiteralPath $Path) { throw "spawned NSIS uninstaller child did not complete" }
   if (-not (Test-Path -LiteralPath $sentinel)) { throw "uninstall removed actual app-data sentinel" }
+}
+
+function Get-RelativePath([string] $BasePath, [string] $TargetPath) {
+  # Windows PowerShell 5.1 runs on .NET Framework, which predates
+  # System.IO.Path.GetRelativePath. Uri.MakeRelativeUri is equivalent here.
+  $baseFull = [IO.Path]::GetFullPath($BasePath).TrimEnd('\') + '\'
+  $targetFull = [IO.Path]::GetFullPath($TargetPath)
+  $relative = ([Uri]$baseFull).MakeRelativeUri([Uri]$targetFull).ToString()
+  return [Uri]::UnescapeDataString($relative).Replace('/', '\')
 }
 
 if ($Matrix -ne "claim-failures") {
@@ -325,7 +334,9 @@ Start-Service -Name 'ScreenpipeUpdater'
   # Program Files scope and registers dormant ScreenpipeUpdater.
   $sysTaskName = "ScreenpipeLocalSystemInstallProof"
   Unregister-ScheduledTask -TaskName $sysTaskName -Confirm:$false -ErrorAction SilentlyContinue
-  $sysAction = New-ScheduledTaskAction -Execute $installerA -Argument "/S `"/D=$installDir`""
+  # NSIS consumes the entire remainder of the command line for its mandatory
+  # final /D argument, so quoting the /D token itself makes it unrecognizable.
+  $sysAction = New-ScheduledTaskAction -Execute $installerA -Argument "/S /D=$installDir"
   $sysPrincipal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
   Register-ScheduledTask -TaskName $sysTaskName -Action $sysAction -Principal $sysPrincipal -Force | Out-Null
   try {
@@ -531,7 +542,7 @@ if ($Matrix -ne "current") {
   }
 
   $machineExecutable = Join-Path $installDir "screenpipe-app.exe"
-  $relativeMachineExecutable = [IO.Path]::GetRelativePath($migratedInstallDir, $machineExecutable)
+  $relativeMachineExecutable = Get-RelativePath $migratedInstallDir $machineExecutable
   $relativeStartup = '"' + $relativeMachineExecutable + '" --relative-owner-must-remain'
   Set-ItemProperty $startupKey -Name "screenpipe enterprise" -Value $relativeStartup
   Push-Location $migratedInstallDir
