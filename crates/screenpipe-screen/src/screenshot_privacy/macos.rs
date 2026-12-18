@@ -86,10 +86,6 @@ fn observe_streaming_masks(
     dimensions: (u32, u32),
     policy: &Policy,
 ) -> anyhow::Result<SceneMetadata> {
-    ensure!(
-        cidre::ax::is_process_trusted(),
-        "Accessibility permission unavailable for streaming window events"
-    );
     let windows = snapshot(display)?;
     let detector = policy.sources.ignore_incognito_windows.then(|| {
         screenpipe_a11y::incognito::create_detector(policy.sources.enhanced_incognito_detection)
@@ -104,7 +100,6 @@ fn observe_streaming_masks(
         .into_iter()
         .filter(|surface| {
             policy.excluded_ids.contains(&surface.id)
-                || (is_dock(surface) && dock_masks.is_none())
                 || !window_allowed(
                     &policy.filters,
                     detector.as_deref(),
@@ -1088,7 +1083,6 @@ impl PreparedFrame {
     ) -> Self {
         #[cfg(feature = "screenshot-benchmark")]
         let benchmark_sequence = Some(pixels.1);
-        let base = scene.as_ref().map(|_| pixels);
         Self {
             #[cfg(feature = "screenshot-benchmark")]
             benchmark_sequence,
@@ -1096,7 +1090,7 @@ impl PreparedFrame {
             scene: scene.unwrap_or_default(),
             width,
             height,
-            base,
+            base: Some(pixels),
             operations: Vec::new(),
             captured_at,
             native_timestamp,
@@ -1332,9 +1326,7 @@ async fn prepare(
     let allowed: Vec<bool> = before
         .iter()
         .map(|s| {
-            native(s).is_some()
-                && !policy.excluded_ids.contains(&s.id)
-                && !(Some(s.pid) == dock_pid && s.layer == 20 && dock_before.is_none())
+            !policy.excluded_ids.contains(&s.id)
                 && window_allowed(filters, detector.as_deref(), &s.app, &s.title, s.pid)
         })
         .collect();
@@ -1411,14 +1403,18 @@ async fn prepare(
             // Restore only the affected part of an allowed foreground surface.
             // Capturing its native pixels preserves translucent corners without
             // revealing excluded pixels or repainting unrelated foreground UI.
-            let window = native(surface).ok_or_else(|| anyhow!("allowed window disappeared"))?;
-            let filter = sc::ContentFilter::with_desktop_independent_window(window);
-            let pixels = sample_window_layer(&filter, rect.width as usize, rect.height as usize)
-                .await
-                .map_err(|error| error.context("allowed foreground restoration sampling"))?;
-            captured_at = captured_at.max(pixels.captured_at);
-            native_timestamp &= pixels.native_timestamp;
-            operations.push(Draw::Restore(rect, pixels));
+            if let Some(window) = native(surface) {
+                let filter = sc::ContentFilter::with_desktop_independent_window(window);
+                let pixels =
+                    sample_window_layer(&filter, rect.width as usize, rect.height as usize)
+                        .await
+                        .map_err(|error| {
+                            error.context("allowed foreground restoration sampling")
+                        })?;
+                captured_at = captured_at.max(pixels.captured_at);
+                native_timestamp &= pixels.native_timestamp;
+                operations.push(Draw::Restore(rect, pixels));
+            }
         }
     }
     if let Some(masks) = &dock_before {
@@ -1456,7 +1452,7 @@ async fn prepare(
         .map_err(|e| anyhow!("window revalidation: {e:?}"))?;
     let after_windows = after.windows();
     for (s, ok) in before.iter().zip(&allowed) {
-        if *ok {
+        if *ok && native(s).is_some() {
             if !after_windows.iter().any(|w| {
                 w.id() == s.id
                     && w.is_on_screen()
@@ -1767,15 +1763,15 @@ mod tests {
         assert_eq!(image.get_pixel(3, 3).0, [0, 0, 0, 255]);
         assert_eq!(image.get_pixel(7, 3).0, [0, 255, 255, 255]);
 
-        let warming_up = PreparedFrame::streaming(policy, None, 8, 8, make_pixels(), at, true)
+        let unconfirmed = PreparedFrame::streaming(policy, None, 8, 8, make_pixels(), at, true)
             .render(0)
             .unwrap();
-        assert_eq!(warming_up.captured_at, at);
-        assert!(warming_up
+        assert_eq!(unconfirmed.captured_at, at);
+        assert!(unconfirmed
             .image
             .into_rgba8()
             .pixels()
-            .all(|pixel| pixel.0 == [0, 0, 0, 255]));
+            .all(|pixel| pixel.0 == [0, 255, 255, 255]));
     }
 
     #[test]

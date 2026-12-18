@@ -70,9 +70,13 @@ archival, compression, indexing, redaction backlog, sync, or other background
 work. Persist captures durably through the existing writer; processing budgets
 bound background work, never capture admission. When processing cannot keep up,
 retain the recording and defer that work. Preserve privacy, user pause controls,
-and genuine disk/data-integrity protections. Tests must prove continued durable
-recording and recovery under processing failure, backlog, and restart; replace
-expectations that require recordings to be rejected or dropped for those reasons.
+and genuine disk/data-integrity protections. Privacy filters and redaction block
+or mask only confirmed matches: never deny, black out, or drop a capture because
+an app, window, URL, or region could not be confirmed, and never treat an
+allowlist on one axis (such as browser domains or scoped windows) as denying
+unrelated or unconfirmed surfaces. Tests must prove continued durable recording
+and recovery under processing failure, backlog, and restart; replace expectations
+that require recordings to be rejected or dropped for those reasons.
 
 Capture and encode per frame (`screenpipe-screen`, `-capture`, `-a11y`), audio
 device callbacks (`screenpipe-audio`), and SQLite writes (`screenpipe-db` via

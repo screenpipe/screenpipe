@@ -816,7 +816,8 @@ fn evaluate_focus(filter: &FilterState) -> Option<(bool, Option<String>)> {
             let cfg = filter.config.read().ok()?;
             let url = snap.browser_url.as_deref().unwrap_or("");
             let url_blocked = !url.is_empty() && cfg.filters.is_url_blocked(url);
-            let title_blocked = cfg.filters.is_title_suggesting_blocked_url(&snap.window_name);
+            let title_blocked =
+                url.is_empty() && cfg.filters.is_title_suggesting_blocked_url(&snap.window_name);
             if url_blocked || title_blocked {
                 Some((true, Some("ignored_url".to_string())))
             } else {

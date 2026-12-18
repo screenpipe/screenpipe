@@ -1098,16 +1098,8 @@ impl PersistentCapture {
                 None,
                 |texture, width, height, qpc, deadline| {
                     let (masks, certain) = latest_masks(width, height, qpc)?;
-                    let Some(masks) = masks.as_deref().map(Vec::as_slice) else {
-                        return Ok((
-                            DynamicImage::ImageRgba8(RgbaImage::from_pixel(
-                                width,
-                                height,
-                                image::Rgba([0, 0, 0, 255]),
-                            )),
-                            None,
-                        ));
-                    };
+                    let has_mask_plan = masks.is_some();
+                    let masks = masks.as_deref().map_or(&[][..], Vec::as_slice);
                     if renderer.is_none() {
                         *renderer = Some(gpu_d3d11::Renderer::new(&self.d3d.device)?);
                         tracing::info!("D3D11 streaming screenshot masking active");
@@ -1130,7 +1122,7 @@ impl PersistentCapture {
                                 None
                             }
                         });
-                    verified = certain;
+                    verified = has_mask_plan && certain;
                     Ok((image, snapshot))
                 },
             )?

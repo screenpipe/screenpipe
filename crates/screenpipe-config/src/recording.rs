@@ -233,55 +233,41 @@ pub enum UrlRule {
     Structured(DomainRule),
 }
 
-fn invalid_domain_rule() -> DomainRule {
-    DomainRule {
-        domain: String::new(),
-        include_subdomains: false,
-        excluded_subdomains: Vec::new(),
-    }
-}
-
-/// Preserve malformed structured policies as an invalid sentinel. The runtime
-/// policy compiler recognizes the empty hostname and fails capture closed;
-/// rejecting the whole settings store here could make a caller fall back to
-/// defaults and accidentally widen capture.
-fn deserialize_domain_rules_fail_closed<'de, D>(
-    deserializer: D,
-) -> Result<Vec<DomainRule>, D::Error>
+/// Deserialize structured domain rules, ignoring null or malformed entries so a
+/// bad config item never disables recording across the machine.
+fn deserialize_domain_rules<'de, D>(deserializer: D) -> Result<Vec<DomainRule>, D::Error>
 where
     D: Deserializer<'de>,
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     let Some(values) = value.as_array() else {
-        return Ok(vec![invalid_domain_rule()]);
+        return Ok(Vec::new());
     };
     Ok(values
         .iter()
-        .map(|value| {
-            serde_json::from_value::<DomainRule>(value.clone())
-                .unwrap_or_else(|_| invalid_domain_rule())
-        })
+        .filter_map(|value| serde_json::from_value::<DomainRule>(value.clone()).ok())
         .collect())
 }
 
 /// Accept both the historical string array and structured rules in the same
-/// `ignoredUrls` field. Invalid structured values become a sentinel so the
-/// runtime fails capture closed instead of silently discarding a privacy rule.
-fn deserialize_url_rules_fail_closed<'de, D>(deserializer: D) -> Result<Vec<UrlRule>, D::Error>
+/// `ignoredUrls` field, ignoring null, empty, or malformed entries.
+fn deserialize_url_rules<'de, D>(deserializer: D) -> Result<Vec<UrlRule>, D::Error>
 where
     D: Deserializer<'de>,
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     let Some(values) = value.as_array() else {
-        return Ok(vec![UrlRule::Structured(invalid_domain_rule())]);
+        return Ok(Vec::new());
     };
 
     Ok(values
         .iter()
-        .map(|value| {
-            serde_json::from_value::<UrlRule>(value.clone())
-                .unwrap_or_else(|_| UrlRule::Structured(invalid_domain_rule()))
-        })
+        .filter_map(
+            |value| match serde_json::from_value::<UrlRule>(value.clone()).ok()? {
+                UrlRule::Legacy(pattern) if pattern.trim().is_empty() => None,
+                rule => Some(rule),
+            },
+        )
         .collect())
 }
 
@@ -642,16 +628,17 @@ pub struct RecordingSettings {
     #[serde(
         rename = "ignoredUrls",
         default,
-        deserialize_with = "deserialize_url_rules_fail_closed"
+        deserialize_with = "deserialize_url_rules"
     )]
     pub ignored_urls: Vec<UrlRule>,
 
-    /// Strict browser hostname allowlist. Browser windows without a positively
-    /// detected matching URL are skipped; native apps follow app/window rules.
+    /// Browser hostname allowlist. Confirmed browser URLs on non-matching
+    /// hostnames are skipped; native apps and unconfirmed browser tabs remain
+    /// unaffected.
     #[serde(
         rename = "includedUrls",
         default,
-        deserialize_with = "deserialize_domain_rules_fail_closed"
+        deserialize_with = "deserialize_domain_rules"
     )]
     pub included_urls: Vec<DomainRule>,
 
@@ -1300,26 +1287,30 @@ mod tests {
     }
 
     #[test]
-    fn malformed_domain_rule_survives_as_fail_closed_sentinel() {
+    fn malformed_or_null_url_rules_are_ignored_without_blocking_capture() {
         let json = r#"{"includedUrls":[{"domain":"worktrace.ai","includeSubdomains":"yes"}]}"#;
         let settings = serde_json::from_str::<RecordingSettings>(json).unwrap();
-        assert_eq!(settings.included_urls, vec![invalid_domain_rule()]);
+        assert!(settings.included_urls.is_empty());
 
         let wrong_shape =
             serde_json::from_str::<RecordingSettings>(r#"{"includedUrls":"worktrace.ai"}"#)
                 .unwrap();
-        assert_eq!(wrong_shape.included_urls, vec![invalid_domain_rule()]);
+        assert!(wrong_shape.included_urls.is_empty());
+
+        let null_rules = serde_json::from_str::<RecordingSettings>(
+            r#"{"includedUrls":null,"ignoredUrls":null}"#,
+        )
+        .unwrap();
+        assert!(null_rules.included_urls.is_empty());
+        assert!(null_rules.ignored_urls.is_empty());
 
         let malformed_block = serde_json::from_str::<RecordingSettings>(
-            r#"{"ignoredUrls":["legacy.example",{"domain":12}]}"#,
+            r#"{"ignoredUrls":["legacy.example","",{"domain":12}]}"#,
         )
         .unwrap();
         assert_eq!(
             malformed_block.ignored_urls,
-            vec![
-                UrlRule::Legacy("legacy.example".to_string()),
-                UrlRule::Structured(invalid_domain_rule())
-            ]
+            vec![UrlRule::Legacy("legacy.example".to_string())]
         );
     }
 

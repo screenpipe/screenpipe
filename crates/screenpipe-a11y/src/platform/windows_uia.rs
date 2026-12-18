@@ -207,7 +207,7 @@ pub(crate) struct RetainedCaptureStats {
     pub notices: usize,
     pub pending: bool,
     pub overflowed: bool,
-    pub url_fresh: bool,
+    pub document_found: bool,
     pub fresh_url: Option<String>,
     pub document_pending_discovery: bool,
 }
@@ -932,7 +932,7 @@ impl UiaContext {
             semantic: capture.semantic,
             calls: Cell::new(0),
         };
-        let (document_found, url_fresh, fresh_url) =
+        let (document_found, _url_fresh, fresh_url) =
             if let Some(kind) = browser_document_kind.filter(|_| max_calls >= 2) {
                 match capture.tree.refresh_matching(
                     &provider,
@@ -1134,7 +1134,7 @@ impl UiaContext {
                 notices: notice_count,
                 pending: capture.tree.has_runnable_work(max_nodes),
                 overflowed,
-                url_fresh,
+                document_found,
                 fresh_url,
                 document_pending_discovery,
             }),

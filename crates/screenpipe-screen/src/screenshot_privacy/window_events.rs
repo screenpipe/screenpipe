@@ -25,7 +25,18 @@ pub(super) struct Watcher<T> {
 
 impl<T: Send + Sync + 'static> Watcher<T> {
     pub(super) fn start(mut read: impl FnMut() -> anyhow::Result<T> + Send + 'static) -> Self {
-        let latest = Arc::new(Mutex::new((None, false)));
+        let initial = match read() {
+            Ok(snapshot) => (Some(Arc::new(snapshot)), true),
+            Err(error) => {
+                tracing::warn!(
+                    error = %format!("{error:#}"),
+                    screenshot_outcome = "initial_mask_plan_unavailable",
+                    "initial streaming window observation failed"
+                );
+                (None, false)
+            }
+        };
+        let latest = Arc::new(Mutex::new(initial));
         let control = Arc::new(Control::default());
         let output = latest.clone();
         let worker_control = control.clone();
@@ -52,7 +63,7 @@ impl<T: Send + Sync + 'static> Watcher<T> {
                 });
             })
         {
-            tracing::warn!(%error, screenshot_outcome = "full_frame_masked", "could not start streaming window watcher");
+            tracing::warn!(%error, screenshot_outcome = "watcher_thread_unavailable", "could not start streaming window watcher");
         }
         Self { latest, control }
     }

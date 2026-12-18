@@ -301,8 +301,8 @@ export function ContentFiltersCard({
 						<div className="space-y-1.5">
 							<h4 className="text-[12px] font-medium">Only record these websites</h4>
 							<p className="text-[11px] text-muted-foreground">
-								When this list is non-empty, browser capture is restricted to matching hostnames.
-								Native apps follow your app filters. Browser tabs whose URL cannot be verified are not recorded.
+								When this list is non-empty, browser tabs on other confirmed hostnames are skipped.
+								Native apps and unconfirmed tabs follow your app filters.
 							</p>
 							<WebsiteRuleList
 								rules={includedUrls}
