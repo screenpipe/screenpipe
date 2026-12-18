@@ -176,142 +176,323 @@ private struct TranscriptRegion: NSViewRepresentable {
 struct TimelineTranscriptPanel: View {
     @ObservedObject private var uiLocalization = UILocalization.shared
     @ObservedObject var model: TimelineViewModel
-    @State private var origin = CGSize(width: 0, height: 0)
     @State private var query = ""
-    @State private var dragOrigin = CGSize(width: 0, height: 0)
+    @State private var speaker = ""
+    @State private var question = ""
+    @State private var transcript = true
+    @State private var record: TimelineMeetingRecord?
+    @State private var loading = false
+    @State private var failed = false
+    @State private var saving = false
+    @State private var editing = false
+    @State private var draft = ""
+    @State private var saveFailed = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            TextField(uiText("Find a phrase or speaker"), text: $query)
-                .textFieldStyle(.roundedBorder)
-                .padding(.horizontal, 12).padding(.bottom, 10)
             Divider()
-            content
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let call = activeMeeting {
+                        identity(call)
+                        tabs(call)
+                    }
+                    if transcript || activeMeeting == nil { content } else { notes }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24).padding(.vertical, 18)
+            }.id(transcript)
+            if let call = activeMeeting {
+                Divider()
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles").foregroundStyle(.secondary)
+                    TextField(uiText("Ask about this meeting"), text: $question)
+                        .textFieldStyle(.plain).onSubmit { ask(call) }
+                    icon("arrow.up.circle.fill", "Open in chat") { ask(call) }
+                        .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.padding(14).background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+                .padding(16)
+            }
         }
-        .frame(maxWidth: 380, maxHeight: 500)
-        // A transcript exists to be quoted. The webview let you drag across
-        // it; SwiftUI text is inert until asked, so ask.
-        .textSelection(.enabled)
+        .frame(maxWidth: 470, maxHeight: .infinity)
         .timelinePanelSurface()
         .background(TranscriptRegion(model: model))
-        .offset(x: origin.width, y: origin.height)
-        .gesture(
-            DragGesture()
-                .onChanged { value in
-                    origin = CGSize(
-                        width: dragOrigin.width + value.translation.width,
-                        height: dragOrigin.height + value.translation.height
-                    )
+        .task(id: activeMeeting?.id) {
+            let call = activeMeeting
+            query = ""
+            question = ""
+            speaker = ""
+            transcript = call == nil || model.filters.meetingId != call?.id
+            record = nil
+            editing = false
+            saveFailed = false
+            failed = false
+            guard let call else { return }
+            loading = true
+            do {
+                let match = try await model.rest.meetingRecord(for: call)
+                guard !Task.isCancelled else { return }
+                record = match
+                if let match, let pending = model.meetingDrafts[match.id] {
+                    draft = pending.text
+                    editing = true
+                    saveFailed = pending.original != match.note
                 }
-                .onEnded { _ in dragOrigin = origin }
-        )
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true
+            }
+            loading = false
+        }
+    }
+
+    private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name).frame(width: 28, height: 28).contentShape(Rectangle())
+        }.buttonStyle(TimelinePlainButtonStyle()).accessibilityLabel(uiText(label)).help(uiText(label))
+    }
+
+    private var title: String {
+        if let title = record?.title, !title.isEmpty { return title }
+        let people = activeMeeting?.speakers.filter { $0 != uiText("You") && $0 != uiText("Speaker") } ?? []
+        return people.isEmpty ? uiText("Meeting") : people.joined(separator: ", ")
+    }
+
+    private var copyText: String {
+        entries.map { "\(TimelineTheme.playheadFormatter.string(from: $0.date))  \($0.speaker): \($0.text)" }
+            .joined(separator: "\n\n")
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func markdown(_ note: String) -> String {
+        "# \(title)\n\n\(note)\n\n## \(uiText("Transcript"))\n\n\(copyText)"
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Image(systemName: activeMeeting == nil ? "waveform" : "phone")
-                .font(.system(size: 11))
-            Text(headerTitle)
-                .font(.system(size: 13, weight: .semibold))
+        HStack(spacing: 6) {
+            Button {
+                model.showAudioTranscript = false
+                model.showMeetings = true
+            } label: {
+                Label(uiText("Meetings"), systemImage: "arrow.left").font(.system(size: 14, weight: .medium))
+            }.buttonStyle(TimelinePlainButtonStyle()).accessibilityLabel(uiText("All meetings"))
             Spacer()
-            Button {
-                model.emitAction("copy_transcript")
-            } label: {
-                Image(systemName: "doc.on.doc").font(.system(size: 11))
-            }
-            .buttonStyle(TimelinePlainButtonStyle())
-            .help(uiText("copy transcript"))
-            Button {
-                model.emitAction("summarize_transcript")
-            } label: {
-                Image(systemName: "sparkles").font(.system(size: 11))
-            }
-            .buttonStyle(TimelinePlainButtonStyle())
-            .disabled(entries.isEmpty)
-            .help(entries.isEmpty ? uiText("no transcription to summarize") : uiText("summarize"))
-            Button { model.showAudioTranscript = false } label: {
-                Image(systemName: "xmark").font(.system(size: 11))
-            }
-            .buttonStyle(TimelinePlainButtonStyle())
-            .help(uiText("close"))
-        }
-        .foregroundStyle(Color.primary)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+            let note = editing ? draft : record?.note ?? ""
+            icon("doc.on.doc", transcript ? "Copy transcript" : "Copy notes") {
+                copy(transcript ? copyText : note)
+            }.disabled(!transcript && note.isEmpty)
+            Menu {
+                Button(uiText("Copy all")) { copy(markdown(note)) }
+                Button(uiText("Copy my notes")) { copy(note) }.disabled(note.isEmpty)
+                Button(uiText("Copy transcript")) { copy(copyText) }
+                Button(uiText("Export Markdown")) {
+                    let panel = NSSavePanel()
+                    panel.nameFieldStringValue = "Meeting.md"
+                    let snapshot = markdown(note)
+                    panel.begin { response in
+                        guard response == .OK, let url = panel.url else { return }
+                        do { try snapshot.write(to: url, atomically: true, encoding: .utf8) }
+                        catch { NSApp.presentError(error) }
+                    }
+                }
+            } label: { Image(systemName: "ellipsis").frame(width: 26, height: 28) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(uiText("Meeting actions"))
+            icon("xmark", "Close") { model.showAudioTranscript = false }
+        }.padding(.horizontal, 18).padding(.vertical, 10)
     }
 
-    @ViewBuilder
-    private var content: some View {
-        let visible = query.isEmpty ? entries : entries.filter {
-            $0.speaker.localizedCaseInsensitiveContains(query) || $0.text.localizedCaseInsensitiveContains(query)
+    private func identity(_ call: TimelineMeeting) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(.system(size: 25, weight: .semibold)).tracking(-0.7).lineLimit(3)
+            Text("\(call.start.formatted(date: .abbreviated, time: .shortened)) – \(call.end.formatted(date: .omitted, time: .shortened)) · \(call.durationMinutes) \(uiText("min"))")
+                .foregroundStyle(.secondary)
+            HStack {
+                HStack(spacing: -4) {
+                    ForEach(Array(call.speakers.prefix(3).enumerated()), id: \.offset) { i, name in
+                        Text(name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased())
+                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.black.opacity(0.75))
+                            .frame(width: 25, height: 25)
+                            .background(i == 0 ? Color(red: 0.79, green: 0.85, blue: 0.98) : Color(red: 1, green: 0.88, blue: 0.73), in: Circle())
+                            .help(name)
+                    }
+                }
+                Text(([call.speakers.joined(separator: ", "), record?.meeting_app ?? ""]).filter { !$0.isEmpty }.joined(separator: " · "))
+                    .foregroundStyle(.secondary).lineLimit(2)
+            }.padding(.top, 5)
+        }.font(.system(size: 13))
+    }
+
+    private func tabs(_ call: TimelineMeeting) -> some View {
+        HStack(spacing: 18) {
+            ForEach([false, true], id: \.self) { audio in
+                Button { transcript = audio } label: {
+                    Label(uiText(audio ? "Transcript" : "Notes"), systemImage: audio ? "waveform" : "square.and.pencil")
+                        .font(.system(size: 14, weight: .medium)).padding(.vertical, 10)
+                        .foregroundStyle(audio == transcript ? Color.primary : Color.secondary)
+                        .overlay(alignment: .bottom) {
+                            if audio == transcript { Rectangle().frame(height: 2) }
+                        }
+                }.buttonStyle(TimelinePlainButtonStyle()).accessibilityAddTraits(audio == transcript ? .isSelected : [])
+            }
+            Spacer()
+            icon("clock.arrow.circlepath", "Show in timeline") { model.setIndex(call.frameIndexRange.upperBound) }
+        }.overlay(alignment: .bottom) { Divider() }
+    }
+
+    @ViewBuilder private var notes: some View {
+        if loading { ProgressView().controlSize(.small) }
+        else if let record {
+            if !editing && (record.note ?? "").isEmpty, let call = activeMeeting {
+                Button(uiText("Summarize in chat")) {
+                    question = uiText("Summarize this meeting, including decisions and next steps.")
+                    ask(call)
+                }
+            }
+            if editing {
+                Text(uiText("My notes")).font(.headline)
+                TextEditor(text: $draft).font(.system(size: 14)).scrollContentBackground(.hidden)
+                    .padding(8).frame(minHeight: 180)
+                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+                    .onChange(of: draft) { value in
+                        if editing && !saveFailed { model.meetingDrafts[record.id] = (record.note, value) }
+                    }
+                    .disabled(saving)
+                if saveFailed { Text(uiText("Couldn’t save. Copy your edits, cancel, then reopen the meeting to check for changes.")).foregroundStyle(.secondary) }
+                HStack {
+                    Button(uiText("Cancel")) { editing = false; model.meetingDrafts[record.id] = nil }
+                    Spacer()
+                    Button(uiText("Save")) { save(draft, for: record) }.buttonStyle(.borderedProminent).disabled(saveFailed)
+                }.disabled(saving)
+            } else {
+                if let text = record.note, !text.isEmpty {
+                    VStack(alignment: .leading, spacing: 9) {
+                        ForEach(Array(text.components(separatedBy: "\n").enumerated()), id: \.offset) { index, line in
+                            noteLine(line, index: index, record: record)
+                        }
+                    }.textSelection(.enabled)
+                }
+                Button {
+                    draft = record.note ?? ""
+                    editing = true
+                    saveFailed = false
+                } label: {
+                    Label(uiText((record.note ?? "").isEmpty ? "Add a note…" : "Edit notes"), systemImage: "square.and.pencil")
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+                }.buttonStyle(TimelinePlainButtonStyle()).disabled(saving)
+            }
+        } else {
+            Text(uiText(failed ? "Couldn’t load meeting notes." : "No saved meeting matches this recording."))
+                .foregroundStyle(.secondary)
+            Button(uiText("View transcript")) { transcript = true }
+        }
+    }
+
+    @ViewBuilder private func noteLine(_ line: String, index: Int, record: TimelineMeetingRecord) -> some View {
+        if line.hasPrefix("#") {
+            Text(String(line.drop(while: { $0 == "#" || $0 == " " }))).font(.system(size: 16, weight: .semibold))
+                .padding(.top, index == 0 ? 0 : 6)
+        } else if line.hasPrefix("> ") {
+            let quote = String(line.dropFirst(2))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(quote).font(.system(size: 14)).lineSpacing(3)
+                if let source = entries.first(where: { $0.text.localizedCaseInsensitiveContains(quote) }) {
+                    Button { model.setIndex(source.frameIndex) } label: {
+                        Text(source.speaker + "  ·  " + TimelineTheme.playheadFormatter.string(from: source.date) + " ↗")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.buttonStyle(TimelinePlainButtonStyle())
+                }
+            }.padding(.leading, 12).overlay(alignment: .leading) { Rectangle().fill(Color.secondary.opacity(0.35)).frame(width: 2) }
+        } else if line.hasPrefix("- [ ] ") || line.lowercased().hasPrefix("- [x] ") {
+            let checked = !line.hasPrefix("- [ ] ")
+            Toggle(isOn: Binding(get: { checked }, set: { value in
+                var lines = (record.note ?? "").components(separatedBy: "\n")
+                lines[index] = (value ? "- [x] " : "- [ ] ") + line.dropFirst(6)
+                save(lines.joined(separator: "\n"), for: record)
+            })) { Text(String(line.dropFirst(6))).strikethrough(checked) }.disabled(saving)
+        } else if !line.isEmpty {
+            let text = line.hasPrefix("- ") ? "• " + String(line.dropFirst(2)) : line
+            Text((try? AttributedString(markdown: text)) ?? AttributedString(text))
+                .font(.system(size: 14)).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func save(_ value: String, for original: TimelineMeetingRecord) {
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                let updated = try await model.rest.saveNote(value, for: original)
+                model.meetingDrafts[original.id] = nil
+                guard record?.id == original.id else { return }
+                record = updated
+                editing = false
+            } catch {
+                guard record?.id == original.id else { return }
+                draft = value
+                editing = true
+                saveFailed = true
+            }
+        }
+    }
+
+    private func ask(_ call: TimelineMeeting) {
+        let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else { return }
+        let payload = TimelineAISelectionPayload(start: TimelineTime.iso(call.start), end: TimelineTime.iso(call.end),
+            apps: [record?.meeting_app].compactMap { $0 }, screenTextSamples: [],
+            audioTranscriptions: entries.prefix(12).map { String("\($0.speaker): \($0.text)".prefix(300)) },
+            question: prompt, frameCount: call.frameIndexRange.count)
+        guard let data = try? JSONEncoder().encode(payload), let json = String(data: data, encoding: .utf8) else { return }
+        model.emitAction("ask_ai_selection:\(json)")
+    }
+
+    @ViewBuilder private var content: some View {
+        let all = entries
+        let visible = all.filter {
+            (speaker.isEmpty || speaker == $0.speaker) &&
+            (query.isEmpty || $0.speaker.localizedCaseInsensitiveContains(query) || $0.text.localizedCaseInsensitiveContains(query))
+        }
+        HStack {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(uiText("Find a phrase"), text: $query).textFieldStyle(.plain)
+        }.padding(10).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        HStack {
+            Text(uiText("Excerpts").uppercased()).font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Picker(uiText("Speaker"), selection: $speaker) {
+                Text(uiText("All speakers")).tag("")
+                ForEach(Array(Set(all.map(\.speaker))).sorted(), id: \.self) { Text($0).tag($0) }
+            }.labelsHidden().fixedSize().pickerStyle(.menu)
         }
         if visible.isEmpty {
-            VStack(spacing: 6) {
-                Image(systemName: "waveform.slash")
-                    .font(.system(size: 18))
-                    .foregroundStyle(Color.secondary)
-                Text(query.isEmpty ? uiText("no speech near this moment") : uiText("No matching speech"))
-                    .font(TimelineTheme.captionFont)
-                    .foregroundStyle(Color.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(visible) { entry in
-                        bubble(entry)
-                    }
-                }
-                .padding(10)
-            }
+            Text(uiText(all.isEmpty ? "no speech near this moment" : "No matching speech")).foregroundStyle(.secondary)
+            if !all.isEmpty { Button(uiText("Reset")) { query = ""; speaker = "" } }
         }
-    }
-
-    private func bubble(_ entry: TranscriptEntry) -> some View {
-        HStack {
-            if entry.isInput { Spacer(minLength: 40) }
-            VStack(alignment: entry.isInput ? .trailing : .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(entry.speaker)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.primary)
+        LazyVStack(alignment: .leading, spacing: 18) {
+            ForEach(visible) { entry in
+                HStack(alignment: .top, spacing: 12) {
                     let time = TimelineTheme.playheadFormatter.string(from: entry.date)
                     Button { model.setIndex(entry.frameIndex) } label: {
-                        Text(time)
-                            .font(.system(size: 10, design: .monospaced))
-                            .underline()
-                            .padding(.vertical, 3)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(TimelinePlainButtonStyle())
-                    .accessibilityLabel(uiText("Jump to {time}", ["time": time]))
-                    .help(uiText("Show in timeline"))
+                        HStack(spacing: 3) {
+                            Text(time).monospacedDigit()
+                            Image(systemName: "arrow.up.right").font(.system(size: 9))
+                        }.font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 90, alignment: .leading)
+                    }.buttonStyle(TimelinePlainButtonStyle()).accessibilityLabel(uiText("Jump to {time}", ["time": time]))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.speaker).font(.system(size: 13, weight: .semibold))
+                        Text(entry.text).font(.system(size: 14)).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                    }.textSelection(.enabled)
                 }
-                Text(entry.text)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.primary)
-                    .multilineTextAlignment(entry.isInput ? .trailing : .leading)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(8)
-            .background(
-                RoundedRectangle(cornerRadius: 8).fill(entry.isInput
-                    ? Color.primary.opacity(0.10)
-                    : Color.primary.opacity(0.04))
-            )
-            .onTapGesture { model.setIndex(entry.frameIndex) }
-            .timelinePointerCursor()
-            if !entry.isInput { Spacer(minLength: 40) }
         }
     }
 
-    private var headerTitle: String {
-        if let meeting = activeMeeting {
-            return uiText("Transcript") + " · \(meeting.durationMinutes) " + uiText("min")
-        }
-        return uiText("audio")
-    }
 
     /// The playhead sitting inside a detected call switches this to the whole
     /// call, which is the transcript a person actually wants then.
@@ -651,9 +832,9 @@ struct TimelineMeetingBrowser: View {
                 }.frame(height: 78).contentShape(Rectangle())
             }
             .buttonStyle(TimelinePlainButtonStyle())
-            .accessibilityLabel(uiText("Transcript"))
+            .accessibilityLabel(uiText("Open meeting"))
             .accessibilityValue(names)
-            .help(uiText("Transcript"))
+            .help(uiText("Open meeting"))
             icon("clock", uiText("Show in timeline")) { jump(call, transcript: false) }
         }
         .background(model.filters.meetingId == call.id ? Color.primary.opacity(0.07) : .clear)

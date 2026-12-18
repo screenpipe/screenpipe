@@ -63,6 +63,21 @@ describe("native timeline bridge payloads", () => {
     expect(prefill?.prompt).toMatch(/^Based on my activity from /);
   });
 
+  it("prefills a meeting question with its time range and speech", () => {
+    const prefill = buildNativeSelectionChatPrefill({
+      start: "2026-08-16T22:00:00.000Z",
+      end: "2026-08-16T22:05:00.000Z",
+      apps: ["Meet"],
+      screenTextSamples: [],
+      audioTranscriptions: ["Sam: Send it tomorrow"],
+      question: "When is it due?",
+      frameCount: 4,
+    });
+    expect(prefill?.prompt).toBe("When is it due?");
+    expect(prefill?.context).toContain("Sam: Send it tomorrow");
+    expect(prefill?.context).toContain("Time range:");
+  });
+
   it("rejects malformed or reversed selection ranges", () => {
     const base = {
       apps: [],

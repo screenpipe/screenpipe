@@ -922,6 +922,13 @@ private func testMeetings() {
     let meetings = TimelineMeetingDetection.detect(frames: frames)
     expectEqual(meetings.count, 1, "a qualifying cluster becomes a meeting")
     if let m = meetings.first {
+        let saved = TimelineMeetingRecord(id: 1, meeting_start: TimelineTime.iso(m.start),
+            meeting_end: TimelineTime.iso(m.end), meeting_app: "Zoom", title: "Review", note: "Draft")
+        let unrelated = TimelineMeetingRecord(id: 2, meeting_start: TimelineTime.iso(m.end),
+            meeting_end: nil, meeting_app: "Meet", title: nil, note: nil)
+        expectEqual(TimelineMeetingRecord.match([unrelated, saved], to: m)?.id, 1, "match saved notes by time")
+        expect(TimelineMeetingRecord.match([unrelated], to: m) == nil, "adjacent call cannot own these notes")
+        expect(TimelineMeetingRecord.match([saved, saved], to: m) == nil, "ambiguous notes cannot be edited")
         expectEqual(m.entryCount, 3, "meeting entry count")
         expect(m.totalSpeechSeconds >= 30, "meeting speech duration")
         expect(m.speakers.count >= 2, "meeting has multiple speakers")

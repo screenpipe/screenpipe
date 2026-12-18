@@ -49,6 +49,7 @@ export interface NativeTimelineSelectionContext {
   apps: string[];
   screenTextSamples: string[];
   audioTranscriptions: string[];
+  question?: string;
   frameCount: number;
 }
 
@@ -116,7 +117,7 @@ export function buildNativeSelectionChatPrefill(
 
   return {
     context: contextParts.join("\n\n"),
-    prompt: `Based on my activity from ${startLabel} to ${endLabel}, `,
+    prompt: selection.question?.trim() || `Based on my activity from ${startLabel} to ${endLabel}, `,
   };
 }
 

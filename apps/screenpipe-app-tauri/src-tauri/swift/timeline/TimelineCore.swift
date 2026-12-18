@@ -1184,6 +1184,7 @@ struct TimelineAISelectionPayload: Codable, Equatable {
     var apps: [String]
     var screenTextSamples: [String]
     var audioTranscriptions: [String]
+    var question: String? = nil
     var frameCount: Int
 }
 

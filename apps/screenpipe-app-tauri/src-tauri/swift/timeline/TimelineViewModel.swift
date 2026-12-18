@@ -254,6 +254,7 @@ final class TimelineViewModel: ObservableObject {
     @Published private(set) var isNavigating = false
     @Published private(set) var isResolvingExternalNavigation = false
     @Published var showMeetings = false
+    var meetingDrafts: [Int64: (original: String?, text: String)] = [:]
     weak var transcriptRegion: NSView?
     @Published var showAudioTranscript = false
     @Published var showSubtitles = true
@@ -267,7 +268,7 @@ final class TimelineViewModel: ObservableObject {
     @Published private(set) var mutedDevices: Set<String> = []
 
     private(set) var config: TimelineAPIConfig
-    private var rest: TimelineRESTClient
+    private(set) var rest: TimelineRESTClient
     private var stream: FrameStreamClient
     private var images: FrameImageLoader
 
@@ -422,6 +423,8 @@ final class TimelineViewModel: ObservableObject {
         let shouldRestart = isStarted
         stop()
         apiGeneration &+= 1
+        meetingDrafts.removeAll()
+        showAudioTranscript = false
         config = updated
         historyAccessRestricted = updated.historyAccessRestricted
         if !TimelineDateNavigation.isCalendarDateAllowed(

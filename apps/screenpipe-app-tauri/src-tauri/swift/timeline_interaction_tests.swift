@@ -623,11 +623,19 @@ private func testMeetingTranscript(window: NSWindow, model: TimelineViewModel, s
     press(button)
     capture(2)
     let controls = findButtons(in: window)
-    guard let transcript = controls.first(where: { $0.label == "Transcript" }) else {
+    guard let transcript = controls.first(where: { $0.label == "Open meeting" }) else {
         failures.append("missing transcript action: \(controls.map(\.label))")
         return
     }
     press(transcript)
+    pump(0.5)
+    let detail = findButtons(in: window)
+    expect(detail.contains(where: { $0.label == "Notes" }), "meeting includes notes")
+    guard let tab = detail.first(where: { $0.label == "Transcript" }) else {
+        failures.append("missing transcript tab")
+        return
+    }
+    press(tab)
     capture(2.5)
     expect(model.showAudioTranscript, "the selected call must open its transcript")
     expect(model.currentImageFrameId == "800023", "the invoice is visible at the start of the call")
