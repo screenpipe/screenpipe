@@ -57,6 +57,7 @@ import { useRecordingStorage } from "@/lib/hooks/use-recording-storage";
 import { RecordingStatus, type RecordingDevice } from "@/components/recording-status";
 import { getRecordingAttention } from "@/lib/recording-attention";
 import { StarredTimeline } from "@/components/starred-sessions/starred-timeline";
+import { TimelineSettings } from "@/components/rewind/timeline/settings-overlay";
 import Timeline from "@/components/rewind/timeline";
 import {
   NativeTimeline,
@@ -191,6 +192,7 @@ function HomeContent() {
   );
   const { isMac } = usePlatform();
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled();
+  const [timelineSettings, setTimelineSettings] = useState<URLSearchParams>();
   const [shortcutGuideOpen, setShortcutGuideOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   // In fullscreen, macOS hides the traffic lights — collapse the
@@ -553,7 +555,7 @@ function HomeContent() {
   // The timeline uses the former navigation shortcut for Starred moments.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (workflowsActive) return;
+      if (workflowsActive || timelineSettings) return;
       if (!matchesInAppShortcut(e, "toggle_sidebar", isMac)) return;
       e.preventDefault();
       if (activeSection === "timeline") openNavigationSection("starred");
@@ -561,12 +563,12 @@ function HomeContent() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [activeSection, isMac, toggleSidebar, trialActivationLocked, workflowsActive]);
+  }, [activeSection, isMac, toggleSidebar, trialActivationLocked, timelineSettings, workflowsActive]);
 
   // Cmd+N / Ctrl+N to start a new chat (matches the "New chat" sidebar button)
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (workflowsActive) return;
+      if (workflowsActive || timelineSettings) return;
       if (!matchesInAppShortcut(e, "new_chat", isMac)) return;
       e.preventDefault();
       setActiveSection("home");
@@ -578,14 +580,14 @@ function HomeContent() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [isMac, setActiveSection, startNewChat, workflowsActive]);
+  }, [isMac, setActiveSection, startNewChat, timelineSettings, workflowsActive]);
 
   // Own portal-only shortcut surfaces in the hydrated Home shell. Static
   // WKWebView exports can otherwise defer a closed dialog subtree long enough
   // for its first keyboard event to be missed.
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (workflowsActive) return;
+      if (workflowsActive || timelineSettings) return;
       if (matchesInAppShortcut(event, "command_menu", isMac)) {
         event.preventDefault();
         if (!commandPaletteOpen) commandPaletteAnalytics.opened("keyboard");
@@ -602,7 +604,7 @@ function HomeContent() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [commandPaletteOpen, experimentalFeaturesEnabled, isMac, workflowsActive]);
+  }, [commandPaletteOpen, experimentalFeaturesEnabled, isMac, timelineSettings, workflowsActive]);
   // Fetch actual recording devices. Audio comes from /audio/device/status so
   // user-paused devices stay visible and can be resumed from the same control.
   interface AudioDeviceStatus {
@@ -988,6 +990,12 @@ function HomeContent() {
 
   const openSettings = useCallback((section: string = "overview", focus: URLSearchParams | Record<string, unknown> = {}) => {
     setMenuOpen(false);
+    if (activeSection === "timeline" && !workflowsActive) {
+      setTimelineSettings(section === "connections"
+        ? new URL(connectionSettingsUrl(focus), window.location.origin).searchParams
+        : new URLSearchParams({ section }));
+      return;
+    }
     const chatId = activeSection === "home" ? useChatStore.getState().currentId : null;
     const fromParam = chatId ? `home:${chatId}` : activeSection;
     if (section === "connections") {
@@ -995,7 +1003,7 @@ function HomeContent() {
       return;
     }
     router.push(`/settings?section=${section === "general" ? "overview" : section}&from=${encodeURIComponent(fromParam)}`);
-  }, [router, activeSection]);
+  }, [router, activeSection, workflowsActive]);
 
   // Listen for open-settings events from child components (e.g. connections strip)
   useEffect(() => {
@@ -1051,6 +1059,7 @@ function HomeContent() {
 
             <div className="min-h-0 flex-1">
               <NativeTimeline
+                transparentHost={isMac}
                 waitingForRecorder={waitingForRecorder}
                 fallback={
                   <Timeline embedded onOpenStarred={trialActivationLocked ? undefined : () => openNavigationSection("starred")} onDismiss={() => { void setActiveSection("home"); }} />
@@ -1284,6 +1293,7 @@ function HomeContent() {
           and global shortcuts already own. Each row prints its shortcut, so
           palette use teaches the direct key. Home window only: the settings
           page binds its own ⌘K for search focus while mounted. */}
+      {timelineSettings && <TimelineSettings key={timelineSettings.toString()} initial={timelineSettings} close={() => setTimelineSettings(undefined)} />}
       <StarredTimeline />
       {/* Routes actions the native timeline window cannot perform itself. */}
       <NativeTimelineBridge
@@ -1396,7 +1406,7 @@ function HomeContent() {
               nowrap, so that's the FULL untruncated text width), and in a
               narrow window with the sidebar open the whole pane gets
               clipped at the right window edge instead of truncating. */}
-          <div className={cn("flex-1 min-w-0 flex flex-col h-full bg-background min-h-0 relative", workflowsActive && "hidden", isTranslucent ? "rounded-none" : "rounded-tr-lg")} data-testid="home-page">
+          <div className={cn("flex-1 min-w-0 flex flex-col h-full min-h-0 relative", activeSection === "timeline" && isMac ? "bg-transparent" : "bg-background", workflowsActive && "hidden", isTranslucent ? "rounded-none" : "rounded-tr-lg")} data-testid="home-page">
             {activeSection !== "timeline" && <AnnualPlanBanner />}
             {/* ALWAYS-MOUNTED chat layer.
                 Hidden via CSS (display:none) when the user is on a non-chat

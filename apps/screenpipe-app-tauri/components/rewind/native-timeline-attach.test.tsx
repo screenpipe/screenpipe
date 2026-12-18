@@ -324,6 +324,30 @@ describe("native timeline startup API config", () => {
     expect(onToggleSidebar).toHaveBeenCalledTimes(1);
   });
 
+  it("opens settings in this host and keeps the native timeline attached beneath it", async () => {
+    const view = (open: boolean) => <>
+      <NativeTimelineBridge />
+      <NativeTimeline transparentHost fallback={null} />
+      {open && <div role="dialog" data-settings-dialog />}
+    </>;
+    const { rerender } = render(view(false));
+    await act(async () => { resolveApiReady?.(); });
+    await waitFor(() => expect(mocks.emit).toHaveBeenCalledWith("native-timeline-attach", expect.anything()));
+    mocks.emit.mockClear();
+    const opened = vi.fn();
+    window.addEventListener("open-settings", opened, { once: true });
+    const settings = mocks.listen.mock.calls.find(([name]) => name === "timeline-open-settings")?.[1];
+    act(() => settings?.({ payload: "general" }));
+    expect(opened).toHaveBeenCalledWith(expect.objectContaining({ detail: { section: "general" } }));
+    for (const underlay of [true, false]) {
+      rerender(view(underlay));
+      await waitFor(() => expect(mocks.emit).toHaveBeenCalledWith(
+        "native-timeline-attach", expect.objectContaining({ underlay }),
+      ));
+    }
+    expect(mocks.emit).not.toHaveBeenCalledWith("native-timeline-detach", expect.anything());
+  });
+
   it("restores the native timeline when the migration modal finishes", async () => {
     render(<><StorageMigrationGate /><NativeTimeline fallback={<div>react fallback</div>} /></>);
     await act(async () => { resolveApiReady?.(); });
