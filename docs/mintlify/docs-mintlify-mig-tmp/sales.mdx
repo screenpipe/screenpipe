@@ -1,0 +1,110 @@
+---
+title: "Screenpipe for sales teams"
+sidebarTitle: "Sales workflows"
+description: "Use Screenpipe to draft inbound replies, check CRM changes, write a first outbound email, and build a pilot proposal from calls and account research."
+icon: "briefcase"
+---
+
+{/* screenpipe — AI that knows everything you've seen, said, or heard */}
+{/* https://screenpipe.com */}
+
+A buyer asks for a pilot. Your CRM says “demo completed,” the call covers two sites, and a later email narrows the pilot to one. Use Screenpipe to find what changed before you send a proposal.
+
+## Choose a sales workflow
+
+Who started the conversation? Can one person decide, or does the deal need several approvals?
+
+| First contact | Short cycle · One decision | Long cycle · Multiple approvals |
+| --- | --- | --- |
+| Inbound · Buyer reached out | [Reply to an inquiry](#reply-to-an-inquiry) | [Check the CRM after discovery](#check-the-crm-after-discovery) |
+| Outbound · Your team reached out | [Write a first email](#write-a-first-email) | [Draft a pilot proposal](#draft-a-pilot-proposal) |
+
+Start with one account. Follow the [quickstart](/quickstart) to connect your AI assistant, then search Screenpipe for the company name and confirm you can find the relevant call, email, or page. Replace `[company]` in the prompts below. For editable examples, select **Sales** in the [template library](https://screenpipe.com/templates).
+
+Screenpipe can only surface the history available to you. Check the live inbox and CRM before acting. A captured record may be out of date.
+
+## Reply to an inquiry
+
+When a buyer asks a specific question, check what a teammate already answered before drafting a reply.
+
+```text
+Find the latest inbound inquiry from [company] in Screenpipe over the
+last 7 days. Look for later replies in email and the CRM. If a teammate
+already answered, show me only what remains open.
+
+Draft a reply under 80 words using the product docs I viewed. Answer
+the buyer’s question first and offer one next step. Flag anything you
+cannot verify. Put sources and timestamps below the draft. Do not send.
+```
+
+**Example reply**
+
+> Hi Mia, you can import all 200 products in one CSV. Use a separate row for each size and color. Would it help if I sent a sample file showing two sizes of the same bike?
+
+## Check the CRM after discovery
+
+A demo request can turn into a security review over several calls. Compare what the buyer agreed to with what the rep entered.
+
+```text
+Search Screenpipe for [company] over the last 30 days. Compare the
+latest CRM record you can find with discovery calls and follow-up emails.
+
+Show only fields that may need a change. For each, give the old value,
+proposed value, source and timestamp. Include who owns the next step
+and when it is due. Keep our forecast separate from buyer commitments.
+Flag conflicts and unknowns. Do not write to the CRM.
+```
+
+| Field | Current record | Suggested change | Evidence |
+| --- | --- | --- | --- |
+| Next step | Schedule demo | Send security questionnaire to IT | May 8 call, 14:12 |
+| Owner | Unassigned | Sam, by May 10 | May 9 email, 09:20 |
+| Close date | June 30 | Leave unchanged | Only the rep mentioned June |
+
+See [Meeting to CRM](/meeting-to-crm) for a video walkthrough and field-by-field checks.
+
+## Write a first email
+
+Use a public fact from your research to ask a relevant question. Keep internal notes out of the email.
+
+```text
+Find the research I viewed about [company] in Screenpipe over the last
+14 days. Check for previous outreach or an opt-out. If you find either,
+stop and show me the record.
+
+Pick one fact from a public page I viewed. Give me the source and date
+separately. If you cannot find one, tell me what to research. Otherwise
+draft a subject and an email under 60 words. Ask one question about how
+the prospect works without assuming a problem. Do not send.
+```
+
+**Example subject** · Orders across both shops
+
+> Hi Jo, I saw you’re opening a second print shop in Leeds. We help print teams route jobs between locations. How will you decide which shop handles a rush order?
+
+Check the original public page and the current contact preferences before sending.
+
+## Draft a pilot proposal
+
+Start with the buyer’s most recent decision. Earlier drafts often contain a larger scope than the buyer agreed to.
+
+```text
+Search Screenpipe for [company] over the last 60 days. Trace our first
+outreach, discovery calls, proposal drafts and follow-up emails. Show
+where the scope changed, with a source and timestamp for each change.
+
+Draft a one-page pilot proposal covering the workflow, participants,
+success measure and who decides whether to expand. Label suggestions.
+Include only confirmed dates and prices. Keep conflicting terms and
+questions for our team in a separate checklist. Do not send anything.
+```
+
+**Example proposal excerpt**
+
+> The evening dispatch team will test shift handoffs at the Leeds depot. We propose comparing median handoff time before and during the pilot. The dispatch lead will review the results before deciding whether to add a second depot.
+
+**Internal checklist**
+
+- The May 8 call covered two depots. The May 10 email confirmed Leeds only.
+- Ask the dispatch lead to confirm how the team will measure handoff time.
+- Confirm the start date and price before sharing the proposal.
