@@ -239,7 +239,7 @@ export function TimelineControls({
 
 
 			{/* Center section - Timeline controls */}
-			<div className={`dark flex max-w-full items-center justify-center rounded-lg border border-white/15 bg-popover/90 p-1 text-foreground shadow-lg backdrop-blur-xl [&_button:hover]:bg-white/10 [&_button[aria-expanded=true]]:bg-white/10 [&>button]:border-l [&>button]:border-white/10 [&>button]:rounded-none [&>button]:px-2.5 ${embedded ? "mt-1" : "mt-8"}`}>
+			<div className={`dark flex max-w-full items-center justify-center rounded-panel border border-white/15 bg-popover/90 p-1 text-foreground shadow-lg backdrop-blur-xl [&_button:hover]:bg-white/10 [&_button[aria-expanded=true]]:bg-white/10 [&>button]:border-l [&>button]:border-white/10 [&>button]:rounded-md [&>button]:px-2.5 ${embedded ? "mt-1" : "mt-8"}`}>
 				<div className="flex items-center h-8">
 					<Button
 						variant="ghost"

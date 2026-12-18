@@ -24,7 +24,12 @@ enum TimelineTheme {
     // Match the desktop popover and toolbar surfaces in app/globals.css.
     static let charcoal = Color(red: 0x11 / 255, green: 0x12 / 255, blue: 0x14 / 255)
     static let chromeBackground = charcoal.opacity(0.90)
-    static let panelShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+    static let panelShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+    static let controlShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+    static var windowRadius: CGFloat {
+        if #available(macOS 26, *) { return 20 }
+        return 10
+    }
     static let foreground = Color(red: 0xF5 / 255, green: 0xF5 / 255, blue: 0xF1 / 255)
     static let border = Color.white.opacity(0.12)
     /// Amber, so a tagged stretch is distinguishable from the white audio rail
@@ -129,9 +134,9 @@ struct TimelineControlStyle: ButtonStyle {
             .padding(.horizontal, 8)
             .frame(height: grouped ? 32 : 28)
             .contentShape(Rectangle())
-            .background(isActive ? TimelineTheme.foreground : Color.clear)
+            .background(isActive ? TimelineTheme.foreground : Color.clear, in: TimelineTheme.controlShape)
             .foregroundStyle(isActive ? TimelineTheme.ink : foreground)
-            .overlay(Rectangle().stroke(grouped ? Color.clear : TimelineTheme.border, lineWidth: 1))
+            .overlay(TimelineTheme.controlShape.strokeBorder(grouped ? Color.clear : TimelineTheme.border))
             .opacity(configuration.isPressed ? 0.7 : 1)
             .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
             .timelinePointerCursor()

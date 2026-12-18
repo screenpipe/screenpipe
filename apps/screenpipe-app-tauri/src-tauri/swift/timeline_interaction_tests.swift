@@ -1044,6 +1044,13 @@ private func testAttachTracksHost(model: TimelineViewModel) {
     expectEqual(child.frame.width, content.width - 240, "clamped attached width")
     expectEqual(child.frame.height, content.height - 60, "clamped attached height")
 
+    expect(!child.isOpaque && child.backgroundColor.alphaComponent == 0,
+           "the window backing must stay clear outside the rounded canvas")
+    expect(child.contentView?.layer?.masksToBounds == true,
+           "the attached canvas must clip its exposed corner")
+    expect(child.contentView?.layer?.maskedCorners.rawValue.nonzeroBitCount == 1,
+           "only the bottom right corner touches the host's outer corners")
+
     TimelineWindowController.shared.detach()
     pump(0.3)
     expect(child.parent == nil, "detaching must release the child")

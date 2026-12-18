@@ -123,7 +123,7 @@ struct TimelineHoverPreview: View {
         // and a resizable image with no height constraint reports its full
         // pixel height as ideal, which grows the card to fill the window.
         .frame(width: 256, height: 144)
-        .clipped()
+        .clipShape(TimelineTheme.controlShape)
     }
 
     /// True when `label` resolved to a site rather than an app name.
@@ -807,7 +807,7 @@ struct TimelineMeetingBrowser: View {
             .help(uiText("Open meeting"))
             icon("clock", uiText("Show in timeline")) { jump(call, transcript: false) }
         }
-        .background(model.filters.meetingId == call.id ? Color.primary.opacity(0.07) : .clear)
+        .background(model.filters.meetingId == call.id ? Color.primary.opacity(0.07) : .clear, in: TimelineTheme.controlShape)
     }
 
     private func jump(_ call: TimelineMeeting, transcript: Bool) {

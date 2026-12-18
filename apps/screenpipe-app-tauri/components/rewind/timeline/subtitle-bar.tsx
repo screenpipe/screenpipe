@@ -152,7 +152,7 @@ export function SubtitleBar({ frames, currentIndex, isPlaying, onClick, transcri
 		>
 			<div
 				ref={scrollRef}
-				className="flex flex-col gap-1 px-3 py-2 dark bg-popover/90 text-foreground backdrop-blur-xl rounded-lg border border-white/15 shadow-sm overflow-hidden transition-all duration-200 group-hover:bg-popover group-hover:border-white/20 group-hover:shadow-md"
+				className="flex flex-col gap-1 px-3 py-2 dark bg-popover/90 text-foreground backdrop-blur-xl rounded-panel border border-white/15 shadow-sm overflow-hidden transition-all duration-200 group-hover:bg-popover group-hover:border-white/20 group-hover:shadow-md"
 			>
 
 				{/* Transcription status indicator */}
