@@ -659,7 +659,10 @@ struct TimelineControlBar: View {
             Divider().padding(.vertical, 2)
             tool(uiText("Filters"), "slider.horizontal.3", hint: TimelineToolKey.filters.hint) { showFacets = true }
                 .toolShortcut(.filters, uiText("Filters"))
-            tool(uiText("Daily summary"), "book", hint: TimelineToolKey.summary.hint) { model.openDailySummary() }
+            tool(uiText("Daily summary"), "book", hint: TimelineToolKey.summary.hint) {
+                filtersOpen = false
+                model.openDailySummary()
+            }
                 .accessibilityLabel(uiText("daily summary"))
                 .toolShortcut(.summary, uiText("Daily summary"))
         }
