@@ -46,10 +46,6 @@ export function DiskUsageSection({ compact = false }: { compact?: boolean } = {}
       {ui("On this computer")}
       <span>{isLoading ? ui("Calculating…") : diskUsage?.total_data_size ?? ui("Unknown")}</span>
     </div>
-    {diskUsage && <div className="flex flex-wrap gap-4 text-xs text-muted-foreground">
-      <span>{ui("Media")} · {diskUsage.media.total_media_size}</span>
-      <span>{ui("Index")} · {diskUsage.other.database_size}</span>
-    </div>}
     <RetentionSettings policyOnly onStorageChanged={refetch}/>
   </div>;
 
