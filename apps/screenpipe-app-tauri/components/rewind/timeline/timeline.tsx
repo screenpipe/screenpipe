@@ -7,7 +7,7 @@ import { useTimelineSelection } from "@/lib/hooks/use-timeline-selection";
 import { getStore, type ChatConversation } from "@/lib/hooks/use-settings";
 import { isAfter, subDays, addDays, startOfDay, format, formatDistanceToNow } from "date-fns";
 import { motion } from "framer-motion";
-import { SlidersHorizontal, ChevronDown, Plus, Minus, Mic, Monitor, AppWindow, Globe, Hash, RotateCcw, Phone, PanelBottomClose, PanelBottomOpen, Clock } from "lucide-react";
+import { SlidersHorizontal, Users, Tag, Plus, Minus, Mic, Monitor, AppWindow, Globe, Hash, RotateCcw, Phone, PanelBottomClose, PanelBottomOpen, Clock } from "lucide-react";
 import type { Meeting } from "@/lib/hooks/use-meetings";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -19,15 +19,75 @@ import { PipeAIIcon } from "@/components/pipe-ai-icon";
 import { type TemplatePipe } from "@/lib/hooks/use-pipes";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { AppContextPopover } from "./app-context-popover";
 import { TimelineTagToolbar } from "./timeline-tag-toolbar";
-import { extractDomain, FaviconImg } from "./favicon-utils";
+import { extractDomain, FaviconImg, CachedFavicon } from "./favicon-utils";
 import { localFetch } from "@/lib/api";
 import { getFrameThumbnailSources } from "@/lib/frame-thumbnails";
 import { useGT } from "gt-react";
 import { useUiLocale } from "@/lib/i18n/provider";
 import { formatUiRelativeTime } from "@/lib/i18n/format";
 
+
+function FilterSelect({ label, icon: Icon, options, value, change, calls }: {
+	label: string;
+	icon: typeof Globe;
+	options: string[];
+	value: string;
+	change?: (value: string) => void;
+	calls?: Meeting[];
+}) {
+	const ui = useGT();
+	const locale = useUiLocale();
+	const [open, setOpen] = useState(false);
+	const text = (item: string) => {
+		if (item === "all") return ui("All");
+		const call = calls?.find(m => m.id === item);
+		if (!call) return item;
+		const time = call.startTime.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+		const minutes = Math.max(1, Math.round((call.endTime.getTime() - call.startTime.getTime()) / 60000));
+		const names = [...new Set(Array.from(call.speakers.values(), s => s.name).filter(Boolean))];
+		const people = names.slice(0, 2).join(", ") + (names.length > 2 ? ` +${names.length - 2}` : "");
+		return [time, `${minutes} ${ui("min")}`, people].filter(Boolean).join(" · ");
+	};
+	const row = (item: string, title: string) => (
+		<span className="flex min-w-0 items-center gap-2" title={title}>
+			{item !== "all" && Icon === AppWindow && (
+				<span className="relative grid size-4 shrink-0 place-items-center rounded-sm bg-muted text-xs" aria-hidden>
+					{item.slice(0, 1).toUpperCase()}
+					<CachedAppIcon key={item} appName={item} className="absolute inset-0 size-4 bg-muted object-contain" />
+				</span>
+			)}
+			{item !== "all" && Icon === Globe && <CachedFavicon domain={item} fallback={<Globe className="size-4 shrink-0" aria-hidden />} />}
+			<span className="truncate">{title}</span>
+		</span>
+	);
+	const selected = text(value);
+	return (
+		<div className="grid min-w-0 grid-cols-[96px_minmax(0,1fr)] items-center gap-2">
+			<span className="flex items-center gap-2" title={label}>
+				<Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+				<span className="truncate">{label}</span>
+			</span>
+			<Select open={open} onOpenChange={setOpen} value={value} onValueChange={change}
+				disabled={!change || (!options.length && value === "all")}>
+				<SelectTrigger aria-label={`${label}, ${selected}`} className="h-[30px] min-w-0 gap-1 border-0 bg-foreground/5 px-2 text-[13px] [&>span]:flex [&>svg]:shrink-0">
+					{row(value, selected)}
+				</SelectTrigger>
+				{open && <SelectContent align="end" className="z-[10000] max-h-[min(20rem,var(--radix-select-content-available-height))] max-w-[min(24rem,90vw)] rounded-panel"
+					onWheel={event => event.stopPropagation()}>
+					{Array.from(new Set(["all", ...options, value])).filter(Boolean).map(item => {
+						const title = text(item);
+						return <SelectItem key={item} value={item} textValue={title} className="rounded-md text-[13px] [&>span:last-child]:min-w-0">
+							{row(item, title)}
+						</SelectItem>;
+					})}
+				</SelectContent>}
+			</Select>
+		</div>
+	);
+}
 
 // Global cache: preloads app-icon images so they render instantly on scroll.
 // Maps app name → "loaded" | "error" | Promise (in-flight).
@@ -1221,30 +1281,12 @@ export const TimelineSlider = ({
                 onClick={event => { event.preventDefault(); onClearFilters(); }}>{ui("Clear filters")}</button>
             </summary>
             <div className="flex flex-col gap-2 border-y px-1 py-2">
-								{([
-									[ui("App"), viewportAppNames, selectedAppName, onAppChange],
-									[ui("Display"), allDeviceIds, selectedDeviceId, onDeviceChange],
-									[ui("Website"), viewportDomains, selectedDomain, onDomainChange],
-									[ui("Speaker"), viewportSpeakers, selectedSpeaker, onSpeakerChange],
-									[ui("Tag"), viewportTags, selectedTag, onTagChange],
-									[ui("Meeting"), meetings.map(call => call.id), selectedMeeting, onMeetingChange],
-								] as const).map(([label, options, value, change]) => (
-									<label key={label} className="grid min-w-0 grid-cols-[88px_minmax(0,1fr)] items-center gap-2">
-										<span className="truncate" title={label}>{label}</span>
-                                        <div className="relative min-w-0">
-                                        <select className="h-[30px] w-full appearance-none truncate rounded-md bg-foreground/5 pl-2.5 pr-7 text-foreground disabled:opacity-40 [&>option]:bg-popover"
-											value={value} disabled={!change || (!options.length && value === "all")}
-											onChange={event => change?.(event.target.value)}>
-											<option value="all">{ui("All")}</option>
-											{Array.from(new Set([...options, value])).filter(item => item !== "all").map(item => {
-												const call = change === onMeetingChange ? meetings.find(m => m.id === item) : null;
-												return <option key={item} value={item}>{call ? call.startTime.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : item}</option>;
-											})}
-										</select>
-                                        <ChevronDown className="pointer-events-none absolute right-2 top-2 size-3.5 text-muted-foreground" />
-                                        </div>
-                                    </label>
-								))}
+								<FilterSelect label={ui("App")} icon={AppWindow} options={viewportAppNames} value={selectedAppName} change={onAppChange} />
+								<FilterSelect label={ui("Display")} icon={Monitor} options={allDeviceIds} value={selectedDeviceId} change={onDeviceChange} />
+								<FilterSelect label={ui("Website")} icon={Globe} options={viewportDomains} value={selectedDomain} change={onDomainChange} />
+								<FilterSelect label={ui("Speaker")} icon={Mic} options={viewportSpeakers} value={selectedSpeaker} change={onSpeakerChange} />
+								<FilterSelect label={ui("Tag")} icon={Tag} options={viewportTags} value={selectedTag} change={onTagChange} />
+								<FilterSelect label={ui("Meeting")} icon={Users} options={meetings.map(call => call.id)} value={selectedMeeting} change={onMeetingChange} calls={meetings} />
 							</div>
 						<div className="flex items-center justify-between px-1 pt-2">
               <span className="tabular-nums text-muted-foreground">{momentCount ?? frames.length} {ui("moments")}</span>
