@@ -1453,30 +1453,6 @@ fn remember_position(tray: &TrayIcon<Wry>) {
     }
 }
 
-/// Open the installed menu at the floating overlay, even if the status item
-/// is obscured. Never recreate an icon or bypass a hidden-tray policy.
-#[cfg(target_os = "macos")]
-pub(crate) fn show_menu_at_pointer(app: &AppHandle) {
-    if tray_suppressed_by_policy() || crate::search_only::is_active() {
-        return;
-    }
-    let Some(tray) = app.tray_by_id("screenpipe_main") else { return };
-    let result = tray.with_inner_tray_icon(|inner| {
-        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
-        let Some(menu) = inner.ns_status_item().and_then(|item| item.menu(mtm)) else {
-            return;
-        };
-        menu.popUpMenuPositioningItem_atLocation_inView(
-            None,
-            objc2_app_kit::NSEvent::mouseLocation(),
-            None,
-        );
-    });
-    if let Err(error) = result {
-        warn!("could not open overlay menu: {error}");
-    }
-}
-
 fn recording_status_text(
     status: RecordingStatus,
     all_capture_disabled: bool,

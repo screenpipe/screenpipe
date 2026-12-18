@@ -644,7 +644,7 @@ private let kBaseCollapsedH: CGFloat = 16
 private let kBaseHealthH: CGFloat = 18
 private let kBaseCollapsedCornerRadius: CGFloat = 8
 func overlayExpandedWidth(simplified: Bool) -> CGFloat {
-    simplified ? 96 : 192
+    CGFloat(dockControls(simplified: simplified).count) * 32
 }
 private var kBaseExpandedW: CGFloat { overlayExpandedWidth(simplified: gSimplifiedUI) }
 private let kBaseExpandedH: CGFloat = 62
@@ -661,7 +661,10 @@ private let kBaseNotificationH: CGFloat = 34
 private let kRestingOpacity: Double = 0.50
 private let kAnimDur: Double = 0.2
 private var gSimplifiedUI = false
-private var kDockControls: [String] { gSimplifiedUI ? ["star", "audio", "brand"] : ["search", "menu", "star", "timeline", "audio", "brand"] }
+private func dockControls(simplified: Bool) -> [String] {
+    simplified ? ["star", "audio", "brand"] : ["search", "star", "timeline", "audio", "brand"]
+}
+private var kDockControls: [String] { dockControls(simplified: gSimplifiedUI) }
 
 /// Convert configured shortcuts to one stable, compact macOS glyph order.
 /// Settings historically stored both `Super+Control+…` and
@@ -1020,7 +1023,6 @@ func disclosureContent(
         ? uiText("{minutes} min left · click to end", ["minutes": String(metrics.starredMinutesRemaining)])
         : uiText("star work session"), starShortcut)
     case "timeline": return (uiText("timeline"), overlayShortcut)
-    case "menu": return (uiText("Screenpipe menu"), nil)
     case "search": return (uiText("search"), searchShortcut)
     case "audio": return (uiText("mic capture"), metrics.audioActive ? uiText("live") : uiText("idle"))
     case "settings": return (uiText("settings"), nil)
@@ -1372,13 +1374,9 @@ struct ShortcutReminderView: View {
     private var dockView: some View {
         HStack(spacing: 0) {
             if !metrics.simplifiedUI {
-            DockIconButton(icon: "magnifyingglass", active: metrics.hoveredControl == "search", scale: scale) {
-                onAction("open_search")
-            }
-            DockIconButton(icon: "ellipsis.circle", active: metrics.hoveredControl == "menu", scale: scale) {
-                onAction("open_tray_menu")
-            }
-            .accessibilityLabel(uiText("Screenpipe menu"))
+                DockIconButton(icon: "magnifyingglass", active: metrics.hoveredControl == "search", scale: scale) {
+                    onAction("open_search")
+                }
             }
             DockIconButton(icon: metrics.starredActive ? "star.fill" : "star", active: metrics.hoveredControl == "star", scale: scale, caption: metrics.starredActive ? "\(metrics.starredMinutesRemaining)m" : nil) {
                 onAction("open_starred_sessions")
