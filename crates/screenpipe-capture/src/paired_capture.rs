@@ -448,7 +448,10 @@ where
                         let ax_saved = ax.is_some_and(|(timestamp, context, entry)| {
                             append(timestamp, context, vec![entry])
                         });
-                        (screenshot_saved || ax_saved, screenshot_saved.then_some(captured_at))
+                        (
+                            screenshot_saved || ax_saved,
+                            screenshot_saved.then_some(captured_at),
+                        )
                     }
                 }
             }))
@@ -1594,7 +1597,10 @@ mod tests {
         ctx.screenshot_disabled = true;
         assert!(matches!(
             paired_capture_with_optional_db(&ctx, Some(&tree), None, false, None).await?,
-            PairedCaptureOutcome::Raw { screenshot_at: None, .. }
+            PairedCaptureOutcome::Raw {
+                screenshot_at: None,
+                ..
+            }
         ));
         ctx.screenshot_disabled = false;
         ctx.captured_at += chrono::Duration::seconds(1);

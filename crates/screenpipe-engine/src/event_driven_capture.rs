@@ -980,7 +980,9 @@ fn record_raw_capture(
     if let Some(at) = screenshot_at {
         aggregate.record_raw_snapshot(
             at.timestamp().max(0) as u64,
-            aggregate.last_db_write_ts.load(std::sync::atomic::Ordering::Relaxed),
+            aggregate
+                .last_db_write_ts
+                .load(std::sync::atomic::Ordering::Relaxed),
         );
     }
 }
@@ -1309,9 +1311,18 @@ pub(crate) async fn event_driven_capture_loop(
                         "startup capture for monitor {}: frame_id={}, dur={}ms",
                         monitor_id, result.frame_id, result.duration_ms
                     );
-                } else if let Some(PairedCaptureOutcome::Raw { duration_ms, screenshot_at }) = output.result {
+                } else if let Some(PairedCaptureOutcome::Raw {
+                    duration_ms,
+                    screenshot_at,
+                }) = output.result
+                {
                     last_db_write = Instant::now();
-                    record_raw_capture(&vision_metrics, &monitor_liveness, duration_ms, screenshot_at);
+                    record_raw_capture(
+                        &vision_metrics,
+                        &monitor_liveness,
+                        duration_ms,
+                        screenshot_at,
+                    );
                 } else if let Some(kind) = output.corrupt {
                     // Frame rejected as corrupt (black / green band) — distinct
                     // counter, not a dedup. Both tick the stall clock.
@@ -2377,12 +2388,19 @@ pub(crate) async fn event_driven_capture_loop(
                                 output.elements_deduped,
                                 monitor_id
                             );
-                        } else if let Some(PairedCaptureOutcome::Raw { duration_ms, screenshot_at }) =
-                            output.result
+                        } else if let Some(PairedCaptureOutcome::Raw {
+                            duration_ms,
+                            screenshot_at,
+                        }) = output.result
                         {
                             last_db_write = Instant::now();
                             correlation_ids.clear();
-                            record_raw_capture(&vision_metrics, &monitor_liveness, duration_ms, screenshot_at);
+                            record_raw_capture(
+                                &vision_metrics,
+                                &monitor_liveness,
+                                duration_ms,
+                                screenshot_at,
+                            );
                         } else {
                             // Capture skipped — content dedup, window filter, or
                             // a corrupt (black / green-band) frame. Either way

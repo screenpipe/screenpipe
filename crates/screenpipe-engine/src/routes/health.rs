@@ -165,7 +165,10 @@ fn frame_liveness(
     } else if last_frame_ts == 0 {
         "not_started"
     } else if vision_snap.last_raw_snapshot_ts != 0
-        && vision_snap.last_raw_snapshot_write_ts.saturating_sub(vision_snap.last_raw_snapshot_ts) >= threshold_secs
+        && vision_snap
+            .last_raw_snapshot_write_ts
+            .saturating_sub(vision_snap.last_raw_snapshot_ts)
+            >= threshold_secs
     {
         // A new ledger write can contain an old cached texture. Compare the two
         // clocks only on real JPEG writes so parked loops do not age into faults.
@@ -183,7 +186,8 @@ fn raw_frame_health_follows_capture_progress_across_the_database_handoff() {
     let mut sample = metrics.snapshot();
     let window = freshness_threshold_secs();
     let now = window * 3;
-    let status = |s: &screenpipe_screen::MetricsSnapshot| frame_liveness(s, false, false, now, window);
+    let status =
+        |s: &screenpipe_screen::MetricsSnapshot| frame_liveness(s, false, false, now, window);
     assert_eq!(status(&sample), "not_started");
     sample.last_db_write_ts = now - window;
     assert_eq!(status(&sample), "stale");
@@ -191,7 +195,10 @@ fn raw_frame_health_follows_capture_progress_across_the_database_handoff() {
     assert_eq!(status(&sample), "ok");
     sample.last_capture_loop_heartbeat_ts = now - window;
     assert_eq!(status(&sample), "stale");
-    assert_eq!(frame_liveness(&sample, true, false, now, window), "disabled");
+    assert_eq!(
+        frame_liveness(&sample, true, false, now, window),
+        "disabled"
+    );
     assert_eq!(frame_liveness(&sample, false, true, now, window), "ok");
     sample.last_capture_attempt_ts = now;
     assert_eq!(status(&sample), "ok");
@@ -203,7 +210,9 @@ fn raw_frame_health_reused_pixels_do_not_become_fresh_on_write() {
     let window = freshness_threshold_secs();
     let now = window * 3;
     let status = || frame_liveness(&metrics.snapshot(), false, false, now, window);
-    metrics.last_capture_loop_heartbeat_ts.store(now, Ordering::Relaxed);
+    metrics
+        .last_capture_loop_heartbeat_ts
+        .store(now, Ordering::Relaxed);
     metrics.record_raw_snapshot(now - window, now - window);
     assert_eq!(status(), "ok", "deliberately parked capture loop");
     metrics.record_raw_snapshot(now - window, now - 1);
@@ -212,7 +221,11 @@ fn raw_frame_health_reused_pixels_do_not_become_fresh_on_write() {
     assert_eq!(status(), "stale", "repeated old JPEG despite active loop");
     metrics.record_raw_snapshot(now, now);
     metrics.record_raw_snapshot(now - window, now);
-    assert_eq!(status(), "ok", "late completion cannot regress a newer frame");
+    assert_eq!(
+        status(),
+        "ok",
+        "late completion cannot regress a newer frame"
+    );
     metrics.reset_raw_snapshot_clock();
     assert_eq!(metrics.snapshot().last_raw_snapshot_ts, 0);
     assert_eq!(metrics.snapshot().last_raw_snapshot_write_ts, 0);

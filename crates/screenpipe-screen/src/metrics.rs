@@ -392,8 +392,10 @@ impl PipelineMetrics {
     }
 
     pub fn record_raw_snapshot(&self, captured_at: u64, written_at: u64) {
-        self.raw_snapshot_ts.fetch_max(captured_at, Ordering::Relaxed);
-        self.raw_snapshot_write_ts.fetch_max(written_at, Ordering::Release);
+        self.raw_snapshot_ts
+            .fetch_max(captured_at, Ordering::Relaxed);
+        self.raw_snapshot_write_ts
+            .fetch_max(written_at, Ordering::Release);
     }
 
     /// Record that a frame was captured and sent to queues.
