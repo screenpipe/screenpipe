@@ -533,7 +533,7 @@ function SettingsContent() {
           {section === "general" && (
             <div className="mb-7 space-y-5">
               {!isSectionHidden("connections") && (
-                <button type="button" onClick={() => router.push("/home?section=connections")}
+                <button type="button" data-testid="settings-assistants-link" onClick={() => router.push("/home?section=connections")}
                   className="flex w-full items-center gap-3 rounded-lg border bg-card px-4 py-3 text-left hover:bg-muted">
                   <Brain className="h-4 w-4" />
                   <span className="flex-1 text-sm">{gt("AI assistants and connected apps")}</span>
@@ -548,7 +548,7 @@ function SettingsContent() {
                     <h3 className="mb-2 text-xs font-medium text-muted-foreground">{group.label}</h3>
                     <div className="divide-y overflow-hidden rounded-lg border bg-card">
                       {group.items.some(item => item.id === "display") && (isMac || isWindows) && (
-                        <button type="button" onClick={() => {
+                        <button type="button" data-testid="settings-platform-link" onClick={() => {
                           void setSection("display");
                           scrollToSettingsField(isWindows ? gt("Minimize to System Tray on Close") : gt("Hide Dock Icon"));
                         }} className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm hover:bg-muted">

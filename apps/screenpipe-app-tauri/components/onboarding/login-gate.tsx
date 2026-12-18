@@ -159,8 +159,8 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
                 {suppressAutoAdvance ? gt("Sign in with your enterprise account") : gt("Sign in or create a free account")}
               </p>
               {!suppressAutoAdvance && (
-                <button type="button" onClick={() => setDemo(true)}
-                  className="text-xs font-medium underline underline-offset-4">
+                <button type="button" data-testid="try-sample" onClick={() => setDemo(true)}
+                  className="rounded px-2 py-1 text-xs font-medium underline underline-offset-4 hover:bg-muted">
                   {gt("Try an interactive demo")}
                 </button>
               )}

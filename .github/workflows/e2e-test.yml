@@ -230,6 +230,7 @@ jobs:
           ${{ runner.os }}-next-v2-
 
     - name: Build
+      id: desktop_build
       uses: tauri-apps/tauri-action@v0.5.17
       env:
         # Bypass the billing gate in the e2e build so the suite exercises real
@@ -281,15 +282,29 @@ jobs:
         }
 
     - name: Verify background AI-tool connection
+      env:
+        SCREENPIPE_WINDOW_CAPTURE: ${{ inputs.suite == 'onboarding' && '1' || '0' }}
       shell: pwsh
       working-directory: ./apps/screenpipe-app-tauri
       run: bun run test:e2e:onboarding-background-ai-tools
 
     - name: Verify first-run onboarding and existing-owner checkout bypass
       timeout-minutes: 15
+      env:
+        SCREENPIPE_WINDOW_CAPTURE: ${{ inputs.suite == 'onboarding' && '1' || '0' }}
       shell: pwsh
       working-directory: ./apps/screenpipe-app-tauri
       run: bun run test:e2e:onboarding-first-run
+
+    - name: Exercise platform preferences and connection filters
+      if: "!cancelled() && inputs.suite == 'onboarding' && steps.desktop_build.outcome == 'success'"
+      timeout-minutes: 12
+      shell: pwsh
+      working-directory: ./apps/screenpipe-app-tauri
+      env:
+        SCREENPIPE_WINDOW_CAPTURE: "1"
+        SCREENPIPE_E2E_SEED: "onboarding,no-recording,cloud-authenticated"
+      run: bun run wdio run e2e/wdio.conf.ts --spec e2e/specs/desktop-preferences.spec.ts
 
     - name: Run E2E Tests
       if: inputs.suite != 'onboarding' && inputs.suite != 'windows-onboarding'
@@ -936,6 +951,7 @@ jobs:
           ${{ runner.os }}-next-v2-
 
     - name: Build
+      id: desktop_build
       uses: tauri-apps/tauri-action@v0.5.17
       env:
         SCREENPIPE_RELEASE_TARGET: aarch64-apple-darwin
@@ -955,14 +971,28 @@ jobs:
         sleep 2
 
     - name: Verify background AI-tool connection
+      env:
+        SCREENPIPE_WINDOW_CAPTURE: ${{ inputs.suite == 'onboarding' && '1' || '0' }}
       shell: bash
       working-directory: ./apps/screenpipe-app-tauri
       run: bun run test:e2e:onboarding-background-ai-tools
 
     - name: Verify first-run onboarding and existing-owner checkout bypass
+      env:
+        SCREENPIPE_WINDOW_CAPTURE: ${{ inputs.suite == 'onboarding' && '1' || '0' }}
       shell: bash
       working-directory: ./apps/screenpipe-app-tauri
       run: bun run test:e2e:onboarding-first-run
+
+    - name: Exercise platform preferences and connection filters
+      if: "!cancelled() && inputs.suite == 'onboarding' && steps.desktop_build.outcome == 'success'"
+      timeout-minutes: 12
+      shell: bash
+      working-directory: ./apps/screenpipe-app-tauri
+      env:
+        SCREENPIPE_WINDOW_CAPTURE: "1"
+        SCREENPIPE_E2E_SEED: "onboarding,no-recording,cloud-authenticated"
+      run: bun run wdio run e2e/wdio.conf.ts --spec e2e/specs/desktop-preferences.spec.ts
 
     - name: Run E2E Tests
       if: inputs.suite != 'onboarding'
