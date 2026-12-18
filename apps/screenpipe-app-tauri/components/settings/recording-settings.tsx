@@ -1764,7 +1764,10 @@ function HighFpsCard({
 
 type RecordingSettingsSection = "audio" | "screen";
 
-export function RecordingSettings({ section }: { section: RecordingSettingsSection }) {
+export function RecordingSettings({ section, overview }: {
+  section: RecordingSettingsSection;
+  overview?: (change: (update: Partial<Pick<SettingsStore, "disableAudio" | "disableVision">>) => void, pending: boolean) => React.ReactNode;
+}) {
   const uiLanguage = useLocale();
 
   const uiMessages = useMessages();
@@ -2237,6 +2240,8 @@ export function RecordingSettings({ section }: { section: RecordingSettingsSecti
   });
 
   useEffect(() => {
+    // Opening the overview must never reconcile the user's device list.
+    if (overview) return;
     const loadDevices = async () => {
       try {
         // Fetch monitors using Tauri command
@@ -2244,7 +2249,7 @@ export function RecordingSettings({ section }: { section: RecordingSettingsSecti
         if (monitorResult.status === "error") {
           throw new Error(`Failed to fetch monitors: ${monitorResult.error}`);
         }
-        const monitors = monitorResult.data;
+        const monitors = monitorResult.data ?? [];
         console.log("monitors", monitors);
         setAvailableMonitors(monitors);
 
@@ -2253,8 +2258,9 @@ export function RecordingSettings({ section }: { section: RecordingSettingsSecti
         if (audioResult.status === "error") {
           throw new Error(`Failed to fetch audio devices: ${audioResult.error}`);
         }
-        const audioDevices = audioResult.data;
+        const audioDevices = audioResult.data ?? [];
         setAvailableAudioDevices(audioDevices);
+        if (!monitors.length || !audioResult.data) return;
 
         // Update monitors — match by stable ID, with backward compat for old numeric IDs
         // and fuzzy fallback when only position changed (name+resolution still match)
@@ -2726,6 +2732,17 @@ Your screen is a pipe. Everything you see, hear, and type flows through it. Scre
       : [...cur, term];
     handleSettingsChange({ ignoredMeetingApps: next }, true);
   };
+
+  // The compact controls share the recorder's save queue and restart rules.
+  if (overview) return <>
+    {overview(handleSettingsChange, hasUnsavedChanges)}
+    {hasUnsavedChanges && (
+      <Button className="sticky bottom-2 w-full" disabled={isUpdating || Object.keys(validationErrors).length > 0}
+        onClick={handleUpdate} data-testid="recording-settings-apply-restart">
+        {ui("Apply and restart recording")}
+      </Button>
+    )}
+  </>;
 
   return (
     <div

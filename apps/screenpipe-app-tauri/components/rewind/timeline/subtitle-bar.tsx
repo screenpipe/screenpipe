@@ -169,7 +169,7 @@ export function SubtitleBar({ frames, currentIndex, isPlaying, onClick, transcri
 			onMouseLeave={() => setIsHovered(false)}
 		>
 			{/* Hide button — above the box, top-right */}
-			<div className="flex justify-end mb-1">
+			<div className="flex justify-end mb-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
 				<button
 					onClick={(e) => {
 						e.stopPropagation();
@@ -179,7 +179,7 @@ export function SubtitleBar({ frames, currentIndex, isPlaying, onClick, transcri
 					title={ui("Hide captions")}
 				>
 					<X className="w-3 h-3" />
-					<span>Hide</span>
+					<span className="sr-only">{ui("Hide captions")}</span>
 				</button>
 			</div>
 			<div

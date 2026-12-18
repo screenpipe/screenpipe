@@ -9,8 +9,7 @@ import {
   TimerReset,
   Plus,
   MonitorPlay,
-  PanelLeftClose,
-  PanelLeftOpen,
+  Ellipsis, Settings, Star,
   Search,
   Plug,
   CalendarClock,
@@ -32,29 +31,15 @@ import {
 } from "@/lib/chat-storage";
 import { cn } from "@/lib/utils";
 import {
-  readLastSettingsSection,
   resolveSettingsSection,
 } from "@/lib/settings-sections";
-import {
-  DEFAULT_SIDEBAR_NAV_LAYOUT,
-  moveSidebarNavItem,
-  normalizeSidebarNavLayout,
-  resolveHiddenSidebarNavIds,
-  resolveVisibleSidebarNavIds,
-  setSidebarNavItemHidden,
-  shiftSidebarNavItem,
-  isSidebarNavLayoutDefault,
-  type SidebarNavId,
-} from "@/lib/utils/sidebar-nav-layout";
-import {
-  SidebarCustomizationMenu,
-  SidebarNavList,
-} from "@/components/sidebar-nav-list";
+import type { SidebarNavId } from "@/lib/utils/sidebar-nav-layout";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { CommandPalette } from "@/components/command-palette";
 import { useToast } from "@/components/ui/use-toast";
 import { ToastAction } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
-import { AppSidebar, useSidebarContext } from "@/components/app-sidebar";
+import { useSidebarContext } from "@/components/app-sidebar";
 import { AnnualPlanBanner } from "@/components/annual-plan-banner";
 import { UpdateBanner } from "@/components/update-banner";
 import { usePlatform } from "@/lib/hooks/use-platform";
@@ -65,7 +50,7 @@ import { ConnectionsSection } from "@/components/settings/connections-section";
 import { MeetingNotesSection } from "@/components/meeting-notes";
 import { StandaloneChat } from "@/components/standalone-chat";
 import { MemoryStatusNotice } from "@/components/memory-status-notice";
-import { ChatSidebar } from "@/components/chat-sidebar";
+
 import { ChatHistoryView } from "@/components/chat/chat-history-view";
 import { mountPiEventRouter } from "@/lib/stores/pi-event-router";
 import { mountPipeRunRecorder } from "@/lib/events/pipe-run-recorder";
@@ -214,7 +199,7 @@ function HomeContent() {
   const isFullscreen = useIsFullscreen();
   const reserveTrafficLights = isMac && !isFullscreen;
   const [activeSection, setActiveSection] = useQueryState("section", {
-    defaultValue: "home",
+    defaultValue: "timeline",
     // Sidebar sections are navigation, not disposable filter state. Keeping
     // each user-visible section in browser history lets the native trackpad
     // gesture preview and restore the UI the user actually came from.
@@ -408,7 +393,7 @@ function HomeContent() {
   useEffect(() => {
     const settingsSection = resolveSettingsSection(activeSection);
     if (settingsSection) {
-      router.push(`/settings?section=${settingsSection}`);
+      router.replace(settingsSection === "general" ? "/settings" : `/settings?section=${settingsSection}`);
     }
   }, [activeSection, router]);
 
@@ -556,62 +541,23 @@ function HomeContent() {
     }
   }, [activeSection]);
 
-  // Sidebar collapse state (persisted in localStorage)
   const [showRecordingControls, setShowRecordingControls] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [teamPromoDismissed, setTeamPromoDismissed] = useState(false);
-
+  const [menuOpen, setMenuOpen] = useState(false);
+  const toggleSidebar = useCallback(() => setMenuOpen(open => !open), []);
+  const handleMeetingFocusModeChange = useCallback((focused: boolean) => {
+    if (focused) setMenuOpen(false);
+  }, []);
   useEffect(() => {
-    const stored = localStorage.getItem("sidebar-collapsed");
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("recordingControls") === "1") {
+    if (new URLSearchParams(location.search).get("recordingControls") === "1") {
+      setMenuOpen(true);
       setShowRecordingControls(true);
-    } else if (stored === "true") setSidebarCollapsed(true);
-    if (localStorage.getItem("team-promo-dismissed") === "true") setTeamPromoDismissed(true);
+    }
+    const show = () => setMenuOpen(true);
+    window.addEventListener("desktop-menu", show);
+    return () => window.removeEventListener("desktop-menu", show);
   }, []);
 
-  const toggleSidebar = useCallback(() => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev;
-      localStorage.setItem("sidebar-collapsed", String(next));
-      return next;
-    });
-  }, []);
-
-  // Ephemeral collapse for focused workflows (e.g. taking notes during
-  // a meeting). Captures the user's prior sidebar state on enter and
-  // restores it on exit — never persisted to localStorage.
-  //
-  // Stable identity (no deps) so this callback doesn't re-fire the
-  // child's notify-effect every time `sidebarCollapsed` flips. The prior
-  // version had `[sidebarCollapsed]` in its deps, which meant: user
-  // hits Cmd+B in focused-meeting mode → setSidebarCollapsed(false) →
-  // callback recreated → child's "notify on selectedId/onFocusModeChange"
-  // effect re-ran with selectedId still set → setSidebarCollapsed(true).
-  // Net effect: the sidebar slammed shut every time the user tried to
-  // open it during a meeting.
-  const sidebarPrevCollapsedRef = useRef<boolean | null>(null);
-  // Assigned during render (not in an effect): read only from the meeting
-  // focus-mode handler below, never during render.
-  const sidebarCollapsedRef = useRef(sidebarCollapsed);
-  sidebarCollapsedRef.current = sidebarCollapsed;
-  const handleMeetingFocusModeChange = useCallback(
-    (focused: boolean) => {
-      if (focused) {
-        if (sidebarPrevCollapsedRef.current === null) {
-          sidebarPrevCollapsedRef.current = sidebarCollapsedRef.current;
-        }
-        setSidebarCollapsed(true);
-      } else if (sidebarPrevCollapsedRef.current !== null) {
-        const prev = sidebarPrevCollapsedRef.current;
-        sidebarPrevCollapsedRef.current = null;
-        setSidebarCollapsed(prev);
-      }
-    },
-    [],
-  );
-
-  // Cmd+B / Ctrl+B to toggle sidebar
+  // Keep the existing navigation shortcut for the compact menu.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (workflowsActive) return;
@@ -1046,14 +992,11 @@ function HomeContent() {
     setActiveSection("home");
   });
 
-  // No explicit section means "just open Settings" — reopen wherever the user
-  // last was. This entry point defaulted to `general` (auto-start, auto-update,
-  // reset onboarding), which is how that page collected 2,628 of its 3,223
-  // views as forced landings while ranking 9th of 16 on deliberate clicks.
-  const openSettings = useCallback((section: string = readLastSettingsSection()) => {
+  const openSettings = useCallback((section: string = "overview") => {
+    setMenuOpen(false);
     const chatId = activeSection === "home" ? useChatStore.getState().currentId : null;
     const fromParam = chatId ? `home:${chatId}` : activeSection;
-    router.push(`/settings?section=${section}&from=${fromParam}`);
+    router.push(`/settings?section=${section === "general" ? "overview" : section}&from=${encodeURIComponent(fromParam)}`);
   }, [router, activeSection]);
   const clearConnectionFocusRequest = useCallback(() => {
     setConnectionFocusRequest(null);
@@ -1063,7 +1006,7 @@ function HomeContent() {
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail;
-      const section = detail?.section ?? readLastSettingsSection();
+      const section = detail?.section ?? "overview";
       // connections is a top-level main-sidebar section now, not in settings
       if (section === "connections") {
         setConnectionFocusRequest({
@@ -1113,7 +1056,7 @@ function HomeContent() {
         // webview one stays as the fallback for hosts without it.
         return (
           <div className="flex h-full min-h-0 flex-col">
-            <StarredTimeline showStrip />
+
             <div className="min-h-0 flex-1">
               <NativeTimeline
                 waitingForRecorder={waitingForRecorder}
@@ -1200,21 +1143,11 @@ function HomeContent() {
     connections: { label: ui("Connections"), icon: <Plug className="h-3.5 w-3.5" /> },
   };
 
-  const sidebarLayout = normalizeSidebarNavLayout(settings.sidebarNavLayout);
   const availableSidebarIds = (Object.keys(SIDEBAR_SECTION_DEFS) as SidebarNavId[])
     .filter((id) => !isSectionHidden(id))
     // Timeline can be turned off in Display settings — when it is, drop it from
     // the sidebar entirely (the "Timeline Disabled" placeholder was poor UX).
     .filter((id) => !(id === "timeline" && (settings.disableTimeline ?? false)));
-
-  const visibleSidebarIds = resolveVisibleSidebarNavIds(sidebarLayout, availableSidebarIds);
-  const hiddenSidebarIds = resolveHiddenSidebarNavIds(sidebarLayout, availableSidebarIds);
-
-  // Meetings is a sidebar row like any other. Hidden means "not a row", which
-  // is exactly when the compact chrome-strip icon takes over — so the two can
-  // never both render, and neither survives policy hiding the section.
-  const meetingsInSidebar = visibleSidebarIds.includes("meetings");
-  const meetingsInToolbar = false;
 
   // Chat and Workflows share the same recorder state, events and controls.
   const recordingStorage = useRecordingStorage(isCapturePaused);
@@ -1271,36 +1204,7 @@ function HomeContent() {
     />
   );
 
-  const persistSidebarLayout = (next: ReturnType<typeof normalizeSidebarNavLayout>) => {
-    void updateSettings({ sidebarNavLayout: next });
-  };
-  // Hiding a row is the one edit that removes something from view, so it is the
-  // one that gets an undo. None of the products with this feature offer one —
-  // it is cheap here because the previous layout is right there.
-  const hideSidebarNavItem = (id: SidebarNavId) => {
-    const label = SIDEBAR_SECTION_DEFS[id].label;
-    const previous = sidebarLayout;
-    persistSidebarLayout(
-      setSidebarNavItemHidden(sidebarLayout, availableSidebarIds, id, true),
-    );
-    toast({
-      title: ui("{value1} hidden", { value1: label }),
-      description:
-        id === "meetings"
-          ? ui("Still one click away from the icon in the top bar.")
-          : ui("Use sidebar options in the top bar to bring it back."),
-      action: (
-        <ToastAction
-          altText={`Show ${label} in the sidebar again`}
-          onClick={() => persistSidebarLayout(previous)}
-        >
-          Undo
-        </ToastAction>
-      ),
-    });
-  };
-
-  const mainSections = visibleSidebarIds.map((id) => ({
+  const mainSections = availableSidebarIds.map((id) => ({
     id,
     label: SIDEBAR_SECTION_DEFS[id].label,
     icon: SIDEBAR_SECTION_DEFS[id].icon,
@@ -1334,7 +1238,7 @@ function HomeContent() {
     const url = new URL(event.payload.url, window.location.origin);
     const section = url.searchParams.get("section");
     if (url.searchParams.get("recordingControls") === "1") {
-      setSidebarCollapsed(false);
+      setMenuOpen(true);
       setShowRecordingControls(true);
       void refreshRecordingDevices();
     }
@@ -1407,8 +1311,7 @@ function HomeContent() {
 
   // The outer flex row (sidebar shell + content column) lives in the shared
   // (main)/layout.tsx so the sidebar width survives navigation to /settings.
-  // This page contributes overlays, the floating top-left strip, the sidebar
-  // content (portaled into the shell by AppSidebar) and the content column.
+  // The navigation popover never reserves space alongside the timeline.
   return (
     <>
       <ExperimentalShortcutGuide
@@ -1475,258 +1378,45 @@ function HomeContent() {
         }}
       />
 
-          {/* Sidebar */}
-          <TooltipProvider delayDuration={400}>
-          {/* Top-left chrome strip — pinned next to the macOS traffic
-              lights: sidebar toggle, search, meetings and recording-status dot.
-              No wordmark, no header row (Claude / Codex style). When
-              the sidebar is collapsed it is hidden entirely and the
-              strip floats over the content, reduced to the sidebar
-              toggle. The persistent main shell owns dragging in blank parts
-              of this top band and excludes these controls. Fixed
-              positioning anchors the strip to the viewport so it isn't
-              clipped by AppSidebar's overflow. The notification bell
-              lives in the Pipes view header (pipe-store.tsx) since
-              notifications are pipe output. */}
-          <div
-            className={cn(
-              // top-0.5 + items-center puts each icon's center at y≈15px,
-              // matching the vertical center of the macOS traffic lights
-              // (which sit at y≈14).
-              "fixed top-1 z-[46] flex items-center gap-1.5",
-              workflowsActive && "hidden",
-              reserveTrafficLights ? "left-[78px]" : "left-2"
-            )}
-          >
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  onClick={toggleSidebar}
-                  aria-label={sidebarCollapsed ? ui("Expand sidebar") : ui("Collapse sidebar")}
-                  data-announcement-anchor="top-sidebar-toggle"
-                  className={cn(
-                    "p-1 rounded-md transition-colors",
-                    sidebarCollapsed && activeSection === "timeline"
-                      ? "backdrop-blur-sm bg-background/80 shadow-sm text-muted-foreground hover:text-foreground hover:bg-background"
-                      : isTranslucent ? "vibrant-nav-item" : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
-                  )}
-                >
-                  {sidebarCollapsed
-                    ? <PanelLeftOpen className="h-3.5 w-3.5" />
-                    : <PanelLeftClose className="h-3.5 w-3.5" />}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="text-xs">
-                <span className="flex items-center gap-2">
-                  {sidebarCollapsed ? ui("Expand sidebar") : ui("Collapse sidebar")}
-                  <ShortcutKeycap>
-                    {inAppShortcutLabel("toggle_sidebar", isMac)}
-                  </ShortcutKeycap>
-                </span>
-              </TooltipContent>
-            </Tooltip>
-
-            {!trialActivationLocked && !sidebarCollapsed && experimentalFeaturesEnabled && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    onClick={() => {
-                      void commands.showWindow({ Search: { query: null } });
-                    }}
-                    aria-label={ui("Search")}
-                    data-announcement-anchor="top-search"
-                    className={cn(
-                      "p-1 rounded-md transition-colors",
-                      isTranslucent ? "vibrant-nav-item" : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
-                    )}
-                  >
-                    <Search className="h-3.5 w-3.5" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="text-xs">
-                  <span className="flex items-center gap-2">
-                    Search
-                    {!settings.disabledShortcuts.includes("searchShortcut") &&
-                    settings.searchShortcut ? (
-                    <ShortcutKeycap>
-                      {formatShortcutDisplay(settings.searchShortcut, isMac)}
-                    </ShortcutKeycap>
-                    ) : null}
-                  </span>
-                </TooltipContent>
-              </Tooltip>
-            )}
-
-            {!trialActivationLocked && !sidebarCollapsed && (
-              <SidebarCustomizationMenu
-                hiddenItems={hiddenSidebarIds.map((id) => ({
-                  id,
-                  label: SIDEBAR_SECTION_DEFS[id].label,
-                }))}
-                isTranslucent={isTranslucent}
-                canReset={!isSidebarNavLayoutDefault(sidebarLayout)}
-                onSetHidden={(id, hidden) => {
-                  persistSidebarLayout(
-                    setSidebarNavItemHidden(
-                      sidebarLayout,
-                      availableSidebarIds,
-                      id,
-                      hidden,
-                    ),
-                  );
-                }}
-                onReset={() => persistSidebarLayout(DEFAULT_SIDEBAR_NAV_LAYOUT)}
-              />
-            )}
-
-            {!sidebarCollapsed && meetingsInToolbar && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    onClick={() => setActiveSection("meetings")}
-                    aria-label={meetingState.active ? ui("Meetings — recording") : ui("Meetings")}
-                    aria-current={activeSection === "meetings" ? "page" : undefined}
-                    disabled={trialActivationLocked}
-                    data-testid="nav-meetings"
-                    data-announcement-anchor="top-meetings"
-                    className={cn(
-                      "relative p-1 rounded-md transition-colors",
-                      trialActivationLocked && "cursor-not-allowed",
-                      activeSection === "meetings"
-                        ? isTranslucent
-                          ? "vibrant-nav-active"
-                          : "bg-muted text-foreground"
-                        : isTranslucent
-                          ? "vibrant-nav-item"
-                          : "text-muted-foreground hover:text-foreground hover:bg-muted/50",
-                    )}
-                  >
-                    <CalendarClock className="h-3.5 w-3.5" />
-                    {meetingState.active && (
-                      <>
-                        <span
-                          aria-hidden="true"
-                          className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-red-500 ring-2 ring-background"
-                        />
-                        <span className="sr-only">Meeting recording active</span>
-                      </>
-                    )}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="text-xs">
-                  {meetingState.active ? ui("Meetings — recording") : ui("Meetings")}
-                </TooltipContent>
-              </Tooltip>
-            )}
-
-            {!sidebarCollapsed && (
-              <RecordingStatus {...recordingStatusProps} openRequested={showRecordingControls && !workflowsActive} isTranslucent={isTranslucent} />
-            )}
-          </div>
-
-          {/* Collapsed = hidden. No icon-rail fallback — the floating
-              sidebar toggle above is the entire collapsed chrome,
-              Claude-style. */}
-          {!workflowsActive && !sidebarCollapsed && (
-          <AppSidebar className="pl-1">
-            {/* Navigation.
-                Outer flex column has no overflow — the chat-list section
-                inside owns its own scroll, otherwise the team promo +
-                bottom items would be pushed below the fold by long
-                conversation lists. */}
-            <div className="pt-2 pr-2 pb-2 flex-1 flex flex-col min-h-0">
-              {workflowsAvailable && <div className="mb-3 px-1"><ProductSwitcher mode="screenpipe" onChange={changeMode} /></div>}
-              {/* Main sections. Order and visibility are the user's — drag a
-                  row or right-click it; enterprise policy still decides
-                  eligibility. */}
-              <SidebarNavList
-                items={mainSections}
-                activeId={activeSection}
-                isTranslucent={isTranslucent}
-                canReset={!isSidebarNavLayoutDefault(sidebarLayout)}
-                onSelect={(id) => {
-                  if (
-                    trialActivationLocked &&
-                    !TRIAL_ACTIVATION_ALLOWED_SECTIONS.has(id as MainSection)
-                  ) {
-                    return;
-                  }
-                  setActiveSection(id);
-                  // The "home" slot is the New Chat affordance — clicking it
-                  // (from any view) always spawns a new chat session.
-                  if (id === "home" && !trialActivationLocked) startNewChat();
-                }}
-                onMove={(id, toIndex) =>
-                  persistSidebarLayout(
-                    moveSidebarNavItem(sidebarLayout, availableSidebarIds, id, toIndex),
-                  )
-                }
-                onShift={(id, direction) =>
-                  persistSidebarLayout(
-                    shiftSidebarNavItem(sidebarLayout, availableSidebarIds, id, direction),
-                  )
-                }
-                onSetHidden={(id, hidden) => {
-                  if (hidden) {
-                    hideSidebarNavItem(id);
-                    return;
-                  }
-                  persistSidebarLayout(
-                    setSidebarNavItemHidden(sidebarLayout, availableSidebarIds, id, false),
-                  );
-                }}
-                onReset={() => persistSidebarLayout({ ...DEFAULT_SIDEBAR_NAV_LAYOUT })}
-              />
-
-
-              {/* Embedded chat list — sits below the nav, scrolls within
-                  its own viewport so the team promo + bottom items stay
-                  pinned. */}
-              <div
-                className={cn(
-                  // pb-6 keeps a clear gap between the recents list
-                  // and the team / settings / help row — pb-3 was
-                  // too tight; the list ran almost flush against the
-                  // bottom nav.
-                  "flex-1 min-h-0 flex flex-col mt-2 -mx-2 border-t pt-2 pb-6",
-                  isTranslucent ? "vibrant-sidebar-border" : "border-border/50"
-                )}
-              >
-                <ChatSidebar
-                  allowedConversationId={
-                    trialActivationLocked ? firstRunLearning.chatId : undefined
-                  }
-                  onViewAll={
-                    trialActivationLocked
-                      ? undefined
-                      : () => setActiveSection("history")
-                  }
-                />
-              </div>
-
-              <div
-                className={cn(trialActivationLocked && "pointer-events-none")}
-                aria-disabled={trialActivationLocked || undefined}
-                inert={trialActivationLocked || undefined}
-              >
-                <PlanExpirationNotice
-                  user={settings.user as AppUser | null}
-                  onClick={() => openSettings("account")}
-                />
-
-                <UpdateBanner variant="sidebar" className="mb-2" />
-
-                {/* Remote announcements and surveys use this non-blocking slot
-                    when their payload selects surface=sidebar. */}
-                <div id="announcement-sidebar-slot" />
-              </div>
-
-              <SidebarFooter teamToken={settings.user?.token} teamEntry={teamEntry} onTeam={openTeam} onSettings={() => openSettings()} onHelp={() => { void setActiveSection("help"); }}
-                isTranslucent={isTranslucent} hideHelp={isSectionHidden("help")} helpActive={activeSection === "help"} trialActivationLocked={trialActivationLocked} />
+      {!workflowsActive && (
+        <TooltipProvider delayDuration={400}>
+        <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+          <PopoverTrigger asChild>
+            <button type="button" data-testid="desktop-menu" aria-label={ui("Navigation")}
+              className={cn("fixed top-1 z-[46] grid size-8 place-items-center rounded-lg hover:bg-foreground/10",
+                reserveTrafficLights ? "left-[78px]" : "left-2",
+                activeSection === "timeline" && !menuOpen && "sr-only focus:not-sr-only")}>
+              <Ellipsis className="size-4" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" collisionPadding={12} className="z-[210] max-h-[85vh] w-60 overflow-y-auto rounded-lg p-2 text-sm [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-3 [&>button]:rounded-md [&>button]:px-3 [&>button]:py-2 [&>button:hover]:bg-muted">
+            {workflowsAvailable && <ProductSwitcher mode="screenpipe" onChange={changeMode} />}
+            <div className="flex items-center justify-between border-b px-3 py-2">
+              {ui("Recording")}
+              <RecordingStatus {...recordingStatusProps} openRequested={showRecordingControls} isTranslucent={false} />
             </div>
-          </AppSidebar>
-          )}
-          </TooltipProvider>
+            {mainSections.map(item => <button key={item.id} data-testid={`nav-${item.id}`} disabled={item.disabled}
+              aria-current={activeSection === item.id ? "page" : undefined}
+              onClick={() => {
+                setMenuOpen(false);
+                setActiveSection(item.id);
+                if (item.id === "home" && !trialActivationLocked) startNewChat();
+              }}>{item.icon}{item.label}{item.trailing}</button>)}
+            {!trialActivationLocked && <>
+              {!settings.disableTimeline && !isSectionHidden("timeline") && <button onClick={() => {
+                setMenuOpen(false);
+                window.dispatchEvent(new Event("open-starred-sessions"));
+              }}><Star className="size-4" />{ui("Starred moments")}</button>}
+              <button data-testid="nav-settings" onClick={() => openSettings()}><Settings className="size-4" />{ui("Settings")}</button>
+              <button onClick={() => { setMenuOpen(false); setCommandPaletteOpen(true); }}><Search className="size-4"/>{ui("All commands")}</button>
+              <PlanExpirationNotice user={settings.user as AppUser | null} onClick={() => openSettings("account")} />
+              <UpdateBanner variant="sidebar" />
+              <div id="announcement-sidebar-slot" />
+            </>}
+          </PopoverContent>
+        </Popover>
+        </TooltipProvider>
+      )}
 
           {/* Content.
               min-w-0 matters: without it this flex item refuses to shrink
@@ -1735,7 +1425,7 @@ function HomeContent() {
               narrow window with the sidebar open the whole pane gets
               clipped at the right window edge instead of truncating. */}
           <div className={cn("flex-1 min-w-0 flex flex-col h-full bg-background min-h-0 relative", workflowsActive && "hidden", isTranslucent ? "rounded-none" : "rounded-tr-lg")} data-testid="home-page">
-            <AnnualPlanBanner />
+            {activeSection !== "timeline" && <AnnualPlanBanner />}
             {/* ALWAYS-MOUNTED chat layer.
                 Hidden via CSS (display:none) when the user is on a non-chat
                 section, so the StandaloneChat component never unmounts. This
@@ -1744,12 +1434,7 @@ function HomeContent() {
                 state survives navigation to Timeline / Pipes / Settings.
                 Without this trick, switching tabs killed any in-flight
                 Pi response and lost the partial token stream.
-                The ChatSidebar (recents + live status) is part of the same
-                layer so it's mounted with the chat. The pi-event-router (see
-                the useEffect above) updates sidebar activity independently
-                of the chat panel, so background sessions keep pulsing in the
-                sidebar even on non-chat views — though the sidebar itself is
-                only visible when the user navigates back to the chat. */}
+*/}
             {trialActivationContent ?? (
               <div
                 className={cn(
@@ -1759,9 +1444,9 @@ function HomeContent() {
               >
                 <StandaloneChat
                   className="h-full"
-                  hideInlineHistory
+                  hideInlineHistory={false}
                   chatShortcutsEnabled={!workflowsActive && activeSection === "home"}
-                  sidebarCollapsed={sidebarCollapsed}
+                  sidebarCollapsed
                   firstRunLearningEnabled={!workflowsActive && activeSection === "home"}
                   statusNotice={activeSection === "home" ? memoryStatusNotice : undefined}
                 />

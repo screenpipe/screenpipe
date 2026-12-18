@@ -4,8 +4,9 @@
 
 "use client";
 
+import { commands } from "@/lib/utils/tauri";
 import { Button } from "@/components/ui/button";
-import { ChevronLeft, ChevronRight, ChevronDown, RefreshCw, CalendarIcon, Search, Play, Pause, Loader2, Mic, Volume2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Ellipsis, X, Minimize2, Settings, MessageCircle, RefreshCw, CalendarIcon, Search, Play, Pause, Loader2, Mic, Volume2 } from "lucide-react";
 import {
 	format,
 	isAfter,
@@ -76,6 +77,7 @@ interface TimelineControlsProps {
 	currentTime?: Date | null;
 	onDateChange: (date: Date) => Promise<any>;
 	onJumpToday: () => void;
+	toolsRef?: (node: HTMLDivElement | null) => void;
 	meetingPicker?: MeetingPickerProps;
 	onSearchClick?: () => void;
 	onChatClick?: () => void;
@@ -99,6 +101,7 @@ export function TimelineControls({
 	currentTime,
 	onDateChange,
 	onJumpToday,
+	toolsRef,
 	meetingPicker,
 	onSearchClick,
 	onChatClick,
@@ -118,6 +121,7 @@ export function TimelineControls({
   const ui = useGT();
 	const { isMac } = usePlatform();
 	const { settings } = useSettings();
+	const [toolsOpen, setToolsOpen] = useState(false);
 	const [calendarOpen, setCalendarOpen] = useState(false);
 	const calendarBounds = useMemo(
 		() =>
@@ -153,14 +157,7 @@ export function TimelineControls({
 		[settings.searchShortcut, settings.disabledShortcuts, isMac]
 	);
 
-	const chatShortcutDisplay = useMemo(
-		() => {
-			if (settings.disabledShortcuts.includes("showChatShortcut")) return "";
-			if (!settings.showChatShortcut) return "";
-			return formatShortcutDisplay(settings.showChatShortcut, isMac);
-		},
-		[settings.showChatShortcut, settings.disabledShortcuts, isMac]
-	);
+
 
 	const jumpDay = async (days: number) => {
 		const { start, end: today } = timelineCalendarBounds(
@@ -209,14 +206,14 @@ export function TimelineControls({
 
 
 			{/* Center section - Timeline controls */}
-			<div className={`flex max-w-full flex-wrap items-center justify-center gap-1 rounded-lg border border-border bg-background/95 p-1 shadow-lg backdrop-blur-md ${embedded ? "mt-1" : "mt-8"}`}>
+			<div className={`flex max-w-full items-center justify-center rounded-lg border border-white/20 bg-zinc-950/80 p-1 text-white shadow-lg backdrop-blur-xl [&_button]:text-white [&_button:hover]:bg-white/10 [&>button]:border-l [&>button]:border-white/10 [&>button]:rounded-none [&>button]:px-2.5 ${embedded ? "mt-1" : "mt-8"}`}>
 				<div className="flex items-center h-8">
 					<Button
 						variant="ghost"
 						size="icon"
 						aria-label={ui("Previous day")}
 						onClick={() => jumpDay(-1)}
-						className="h-8 w-8 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
+						className="h-8 w-8 text-white rounded-md hover:bg-foreground/10 transition-colors duration-150"
 						disabled={isAtEarliestDate || isNavigating}
 					>
 						<ChevronLeft className="h-4 w-4" />
@@ -226,7 +223,7 @@ export function TimelineControls({
 						<PopoverTrigger asChild>
 							<button
 								type="button"
-								className="px-2 h-8 text-xs font-medium text-foreground text-center rounded-md hover:bg-foreground/10 transition-colors duration-150 flex items-center justify-center gap-2"
+								className="px-2 h-8 text-xs font-medium text-white text-center rounded-md hover:bg-foreground/10 transition-colors duration-150 flex items-center justify-center gap-2"
 							>
 								{isNavigating ? (
 									<Loader2 className="h-3 w-3 animate-spin" />
@@ -238,7 +235,7 @@ export function TimelineControls({
 								    is redundant. Prefer the date of the frame under the playhead;
 								    fall back to currentDate during the brief load window. */}
 								<span>{new Intl.DateTimeFormat(uiLocale, {"month":"short","day":"numeric"}).format(currentTime ?? currentDate)}</span>
-								<ChevronDown className="h-3 w-3 opacity-60" />
+
 							</button>
 						</PopoverTrigger>
 						<PopoverContent
@@ -287,12 +284,38 @@ export function TimelineControls({
 						size="icon"
 						aria-label={ui("Next day")}
 						onClick={() => jumpDay(1)}
-						className="h-8 w-8 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
+						className="h-8 w-8 text-white rounded-md hover:bg-foreground/10 transition-colors duration-150"
 						disabled={isAtToday || isNavigating}
 					>
 						<ChevronRight className="h-4 w-4" />
 					</Button>
 
+        </div>
+
+				{onSearchClick && (
+					<button
+						type="button"
+						onClick={onSearchClick}
+						aria-label={ui("Search")}
+            title={searchShortcutDisplay || ui("Search")}
+						className="flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium hover:bg-foreground/10"
+					>
+						<Search className="h-4 w-4" />
+
+					</button>
+				)}
+
+				{meetingPicker && <MeetingPicker {...meetingPicker} day={currentTime ?? currentDate} />}
+
+        <Popover open={toolsOpen} onOpenChange={setToolsOpen}>
+          <PopoverTrigger asChild>
+            <button data-testid="timeline-tools" type="button" aria-label={ui("Timeline tools")} title={ui("Timeline tools")} className="grid h-8 place-items-center">
+              <Ellipsis className="size-4"/>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="end" collisionPadding={10} onWheel={e => e.stopPropagation()}
+            className="z-[200] max-h-[var(--radix-popover-content-available-height)] w-[min(336px,calc(100vw-20px))] space-y-3 overflow-auto rounded-lg">
+            <div className="flex flex-wrap items-center gap-1">
 					<Button
 						variant="ghost"
 						size="icon"
@@ -302,7 +325,6 @@ export function TimelineControls({
 					>
 						<RefreshCw className="h-4 w-4" />
 					</Button>
-				</div>
 
 				<TimelineDailySummary currentDate={currentDate} embedded={embedded} />
 
@@ -369,32 +391,30 @@ export function TimelineControls({
 					</div>
 				)}
 
-				{onSearchClick && (
-					<button
-						type="button"
-						onClick={onSearchClick}
-						title={searchShortcutDisplay || ui("Search")}
-						className="flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium hover:bg-foreground/10"
-					>
-						<Search className="h-4 w-4" />
-						{ui("Search")}
-					</button>
-				)}
+            </div>
+            <div ref={toolsRef} />
+            <div className="flex justify-between gap-2 text-sm">
+              {embedded && <button data-testid="timeline-navigation" onClick={() => {
+                setToolsOpen(false);
+                requestAnimationFrame(() => window.dispatchEvent(new Event("desktop-menu")));
+              }}>{ui("Navigation")}</button>}
+              {onChatClick && <button className="flex items-center gap-2" onClick={onChatClick}><MessageCircle className="size-4"/>{ui("Chat")}</button>}
+              <button data-testid="timeline-settings" className="flex items-center gap-2" onClick={() => {
+                setToolsOpen(false);
+                if (embedded) window.dispatchEvent(new CustomEvent("open-settings"));
+                else void commands.showWindow({ Home: { page: "general" } });
+              }}><Settings className="size-4"/>{ui("Settings")}</button>
+            </div>
+          </PopoverContent>
+        </Popover>
+        {!embedded && <>
+          <button type="button" aria-label={ui("Switch to window")} className="grid h-8 place-items-center" onClick={async () => {
+            await commands.showWindow({ Home: { page: "timeline" } });
+            await commands.closeWindow("Main");
+          }}><Minimize2 className="size-4"/></button>
+          <button type="button" aria-label={ui("Hide timeline")} className="grid h-8 place-items-center" onClick={() => commands.closeWindow("Main")}><X className="size-4"/></button>
+        </>}
 
-				{meetingPicker && <MeetingPicker {...meetingPicker} day={currentTime ?? currentDate} />}
-
-				{onChatClick && (
-					<button
-						type="button"
-						onClick={onChatClick}
-						className="flex items-center h-8 gap-1.5 px-2 font-medium rounded-md hover:bg-foreground/10 transition-colors duration-150 cursor-pointer group"
-					>
-						{chatShortcutDisplay ? (
-							<span className="text-xs text-muted-foreground">{chatShortcutDisplay}</span>
-						) : null}
-						<span className="text-xs text-foreground">Chat</span>
-					</button>
-				)}
 			</div>
 
 

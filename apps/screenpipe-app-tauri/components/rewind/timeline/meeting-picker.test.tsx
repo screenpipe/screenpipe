@@ -24,7 +24,7 @@ const meeting: Meeting = {
 function showPicker(selectedMeeting = "all", meetings = [meeting]) {
 	const change = vi.fn();
 	render(<MeetingPicker meetings={meetings} selectedMeeting={selectedMeeting} onMeetingChange={change} />);
-	fireEvent.click(screen.getByText("Meetings"));
+	fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
 	return change;
 }
 
@@ -62,7 +62,7 @@ describe("timeline meeting picker", () => {
 		const previous = { ...meeting, id: "yesterday", startTime: new Date(2026, 11, 14), endTime: new Date(2026, 11, 14, 1) };
 		render(<MeetingPicker meetings={[previous, meeting]} selectedMeeting="all" day={meeting.startTime}
 			onMeetingChange={vi.fn()} onTranscript={transcript} />);
-		fireEvent.click(screen.getByText("Meetings"));
+		fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
 		fireEvent.click(screen.getByText("Transcript"));
 		expect(transcript).toHaveBeenCalledWith("call");
 	});

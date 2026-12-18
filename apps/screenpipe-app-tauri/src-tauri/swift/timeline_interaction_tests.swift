@@ -251,7 +251,7 @@ private func testNoOverlaySwallowsHitTests(window: NSWindow) {
         ("scrubber", NSPoint(x: bounds.midX, y: 36)),
         ("frame canvas", NSPoint(x: bounds.midX, y: bounds.midY)),
         ("control bar", NSPoint(x: bounds.midX, y: bounds.maxY - 30)),
-        ("filter rail", NSPoint(x: 40, y: bounds.maxY - 90)),
+        ("left canvas", NSPoint(x: 40, y: bounds.maxY - 90)),
         ("bottom left", NSPoint(x: 24, y: 24)),
         ("bottom right", NSPoint(x: bounds.maxX - 24, y: 24)),
     ]
@@ -332,6 +332,22 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     expect(actionable.count == buttons.count,
            "every button must expose a press action, \(buttons.count - actionable.count) did not")
 
+    expect(!buttons.contains { ["Play", "Playback speed", "Jump to now", "daily summary", "hide captions"].contains($0.label) },
+           "the resting toolbar must keep secondary actions inside tools")
+    guard let tools = buttons.first(where: { $0.label == "Timeline tools" }) else {
+        failures.append("timeline tools missing")
+        return
+    }
+    press(tools)
+    pump(0.35)
+    guard let panel = NSApp.windows.first(where: { candidate in
+        candidate.isVisible && findButtons(in: candidate).contains { $0.label == "Zoom in" }
+    }) else {
+        failures.append("timeline tools did not present zoom and filters")
+        return
+    }
+    buttons = findButtons(in: panel)
+    expect(buttons.contains { $0.label == "Clear filters" }, "filters are available inside tools")
     if let dailySummary = buttons.first(where: { $0.label == "daily summary" }) {
         _ = TimelineActionBridge.shared.drainEmitted()
         press(dailySummary)
@@ -355,7 +371,7 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     // Resolve each current element afresh. Opening every popover in sequence
     // invalidates the previously fetched accessibility elements.
     func activate(_ label: String) {
-        let current = findButtons(in: window)
+        let current = findButtons(in: panel) + findButtons(in: window)
         guard let control = current.first(where: { $0.label == label }) else {
             failures.append("missing control \(label), found \(current.map(\.label))")
             return
@@ -373,6 +389,8 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     activate("Jump to now")
     expect(model.currentIndex != index, "pressing the control bar must move the playhead")
     resetModel(model)
+    activate("Done")
+    pump(0.35)
     let existing = Set(NSApp.windows.filter(\.isVisible).map(\.windowNumber))
     activate("Meetings")
     pump(0.35)
@@ -380,7 +398,7 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
         .flatMap { findButtons(in: $0) }.first { $0.label == "Close" }
     expect(close != nil, "the Meetings button opens a dismissible meeting picker")
     if let close { press(close) }
-    expect(buttons.contains { $0.label == "Filters" }, "the filter picker must be accessible")
+
 
     resetModel(model)
 }
@@ -674,9 +692,9 @@ private func testIcons() {
     let store = TimelineIconStore.shared
     store.resetForTesting()
 
-    for symbol in [TimelineFilterRail.captionsSymbol, TimelineFilterRail.tagSymbol] {
+    for symbol in ["captions.bubble", "ellipsis", "arrow.down.right.and.arrow.up.left"] {
         expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil,
-               "the filter rail symbol \(symbol) must exist on supported macOS versions")
+               "the timeline symbol \(symbol) must exist on supported macOS versions")
     }
 
     // Finder is always running, so its icon must resolve locally and instantly
