@@ -178,7 +178,6 @@ struct TimelineTranscriptPanel: View {
     @ObservedObject var model: TimelineViewModel
     @State private var query = ""
     @State private var speaker = ""
-    @State private var question = ""
     @State private var transcript = true
     @State private var record: TimelineMeetingRecord?
     @State private var loading = false
@@ -203,17 +202,6 @@ struct TimelineTranscriptPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 24).padding(.vertical, 18)
             }.id(transcript)
-            if let call = activeMeeting {
-                Divider()
-                HStack(spacing: 10) {
-                    Image(systemName: "sparkles").foregroundStyle(.secondary)
-                    TextField(uiText("Ask about this meeting"), text: $question)
-                        .textFieldStyle(.plain).onSubmit { ask(call) }
-                    icon("arrow.up.circle.fill", "Open in chat") { ask(call) }
-                        .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }.padding(14).background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
-                .padding(16)
-            }
         }
         .frame(maxWidth: 470, maxHeight: .infinity)
         .timelinePanelSurface()
@@ -221,7 +209,6 @@ struct TimelineTranscriptPanel: View {
         .task(id: activeMeeting?.id) {
             let call = activeMeeting
             query = ""
-            question = ""
             speaker = ""
             transcript = call == nil || model.filters.meetingId != call?.id
             record = nil
@@ -347,12 +334,6 @@ struct TimelineTranscriptPanel: View {
     @ViewBuilder private var notes: some View {
         if loading { ProgressView().controlSize(.small) }
         else if let record {
-            if !editing && (record.note ?? "").isEmpty, let call = activeMeeting {
-                Button(uiText("Summarize in chat")) {
-                    question = uiText("Summarize this meeting, including decisions and next steps.")
-                    ask(call)
-                }
-            }
             if editing {
                 Text(uiText("My notes")).font(.headline)
                 TextEditor(text: $draft).font(.system(size: 14)).scrollContentBackground(.hidden)
@@ -439,17 +420,6 @@ struct TimelineTranscriptPanel: View {
                 saveFailed = true
             }
         }
-    }
-
-    private func ask(_ call: TimelineMeeting) {
-        let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else { return }
-        let payload = TimelineAISelectionPayload(start: TimelineTime.iso(call.start), end: TimelineTime.iso(call.end),
-            apps: [record?.meeting_app].compactMap { $0 }, screenTextSamples: [],
-            audioTranscriptions: entries.prefix(12).map { String("\($0.speaker): \($0.text)".prefix(300)) },
-            question: prompt, frameCount: call.frameIndexRange.count)
-        guard let data = try? JSONEncoder().encode(payload), let json = String(data: data, encoding: .utf8) else { return }
-        model.emitAction("ask_ai_selection:\(json)")
     }
 
     @ViewBuilder private var content: some View {

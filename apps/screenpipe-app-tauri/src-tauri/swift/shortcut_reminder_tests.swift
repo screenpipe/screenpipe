@@ -520,7 +520,7 @@ private func testClampWithoutDisplaysIsIdentity() {
 
 /// Selecting a UI locale must translate labels and leave shortcut tokens intact.
 private func testLocalizedDisclosure() {
-    let sources = ["right-click", "star work session", "{minutes} min left · click to end", "timeline", "ask chat", "search", "mic capture", "live", "idle", "settings"]
+    let sources = ["right-click", "star work session", "{minutes} min left · click to end", "timeline", "Screenpipe menu", "search", "mic capture", "live", "idle", "settings"]
     let translations = Dictionary(uniqueKeysWithValues: sources.map { source in
         (SHA256.hash(data: Data(source.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined(), "localized " + source)
     })
@@ -528,21 +528,21 @@ private func testLocalizedDisclosure() {
     String(data: payload, encoding: .utf8)!.withCString { UILocalization.shared.update($0) }
     defer { "{\"locale\":\"en\",\"messages\":{}}".withCString { UILocalization.shared.update($0) } }
     let metrics = OverlayMetrics()
-    for (control, label) in [("star", "star work session"), ("timeline", "timeline"), ("chat", "ask chat"), ("search", "search"), ("settings", "settings")] {
-        let content = disclosureContent(for: control, overlayShortcut: "⌥Space", chatShortcut: "⌥C", searchShortcut: "⌥S", starShortcut: "⌥B", metrics: metrics)
+    for (control, label) in [("star", "star work session"), ("timeline", "timeline"), ("menu", "Screenpipe menu"), ("search", "search"), ("settings", "settings")] {
+        let content = disclosureContent(for: control, overlayShortcut: "⌥Space", searchShortcut: "⌥S", starShortcut: "⌥B", metrics: metrics)
         expect(content?.0 == "localized " + label, "untranslated overlay control: \(control)")
         if control == "star" { expect(content?.1 == "⌥B", "star shortcut was not preserved") }
         if control == "timeline" { expect(content?.1 == "⌥Space", "shortcut was translated") }
     }
     metrics.starredActive = true
     metrics.starredMinutesRemaining = 42
-    let activeStar = disclosureContent(for: "star", overlayShortcut: "", chatShortcut: "", searchShortcut: "", starShortcut: "⌥B", metrics: metrics)
+    let activeStar = disclosureContent(for: "star", overlayShortcut: "", searchShortcut: "", starShortcut: "⌥B", metrics: metrics)
     expect(activeStar?.0 == "localized 42 min left · click to end", "active session status must replace the start hint")
     expect(activeStar?.1 == "⌥B", "active session preserves its stop shortcut")
     metrics.starredActive = false
-    let disabledStar = disclosureContent(for: "star", overlayShortcut: "", chatShortcut: "", searchShortcut: "", starShortcut: "", metrics: metrics)
+    let disabledStar = disclosureContent(for: "star", overlayShortcut: "", searchShortcut: "", starShortcut: "", metrics: metrics)
     expect(disabledStar?.1 == "", "disabled star shortcut must not show a chord")
-    let brand = disclosureContent(for: "brand", overlayShortcut: "", chatShortcut: "", searchShortcut: "", starShortcut: "", metrics: metrics)
+    let brand = disclosureContent(for: "brand", overlayShortcut: "", searchShortcut: "", starShortcut: "", metrics: metrics)
     expect(brand?.0 == "screenpipe", "brand was translated")
     expect(brand?.1 == "localized right-click", "right-click hint was not translated")
 }

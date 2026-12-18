@@ -661,7 +661,7 @@ private let kBaseNotificationH: CGFloat = 34
 private let kRestingOpacity: Double = 0.50
 private let kAnimDur: Double = 0.2
 private var gSimplifiedUI = false
-private var kDockControls: [String] { gSimplifiedUI ? ["star", "audio", "brand"] : ["search", "chat", "star", "timeline", "audio", "brand"] }
+private var kDockControls: [String] { gSimplifiedUI ? ["star", "audio", "brand"] : ["search", "menu", "star", "timeline", "audio", "brand"] }
 
 /// Convert configured shortcuts to one stable, compact macOS glyph order.
 /// Settings historically stored both `Super+Control+…` and
@@ -1010,7 +1010,6 @@ func dockControl(
 func disclosureContent(
     for control: String?,
     overlayShortcut: String,
-    chatShortcut: String,
     searchShortcut: String,
     starShortcut: String,
     metrics: OverlayMetrics
@@ -1021,7 +1020,7 @@ func disclosureContent(
         ? uiText("{minutes} min left · click to end", ["minutes": String(metrics.starredMinutesRemaining)])
         : uiText("star work session"), starShortcut)
     case "timeline": return (uiText("timeline"), overlayShortcut)
-    case "chat": return (uiText("ask chat"), chatShortcut)
+    case "menu": return (uiText("Screenpipe menu"), nil)
     case "search": return (uiText("search"), searchShortcut)
     case "audio": return (uiText("mic capture"), metrics.audioActive ? uiText("live") : uiText("idle"))
     case "settings": return (uiText("settings"), nil)
@@ -1085,7 +1084,6 @@ struct ShortcutDisclosureView: View {
 struct ShortcutReminderView: View {
     @ObservedObject private var uiLocalization = UILocalization.shared
     let overlayShortcut: String
-    let chatShortcut: String
     let searchShortcut: String
     @ObservedObject var metrics: OverlayMetrics
     let scale: CGFloat
@@ -1320,7 +1318,7 @@ struct ShortcutReminderView: View {
     // MARK: - Collapsed icon
     // Hovering the visible chip expands to the full dock (driven by
     // ReminderTrackingView's .activeAlways NSTrackingArea). Clicking hides the
-    // overlay — the dock owns timeline, search, chat and settings, but nothing
+    // overlay — the dock owns timeline, search and settings, but nothing
     // dismissed the overlay without going through a menu first.
     private var collapsedView: some View {
         ZStack(alignment: .topTrailing) {
@@ -1377,9 +1375,10 @@ struct ShortcutReminderView: View {
             DockIconButton(icon: "magnifyingglass", active: metrics.hoveredControl == "search", scale: scale) {
                 onAction("open_search")
             }
-            DockIconButton(icon: "bubble.left.fill", active: metrics.hoveredControl == "chat", scale: scale) {
-                onAction("open_chat")
+            DockIconButton(icon: "ellipsis.circle", active: metrics.hoveredControl == "menu", scale: scale) {
+                onAction("open_tray_menu")
             }
+            .accessibilityLabel(uiText("Screenpipe menu"))
             }
             DockIconButton(icon: metrics.starredActive ? "star.fill" : "star", active: metrics.hoveredControl == "star", scale: scale, caption: metrics.starredActive ? "\(metrics.starredMinutesRemaining)m" : nil) {
                 onAction("open_starred_sessions")
@@ -2264,7 +2263,6 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
     private var meetingStopTimeoutWorkItem: DispatchWorkItem?
 
     private var overlayShortcut = "⌘⌃S"
-    private var chatShortcut = "⌘⌃L"
     private var searchShortcut = "⌘⌃K"
     private var starShortcut = "⌘⌃B"
     private var starredUntil: Int64 = 0
@@ -2858,7 +2856,6 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
         gSimplifiedUI = dict["simplifiedUI"] == "true"
         metrics.simplifiedUI = gSimplifiedUI
         if let s = dict["overlay"] { overlayShortcut = prettifyShortcut(s) }
-        if let s = dict["chat"] { chatShortcut = prettifyShortcut(s) }
         if let s = dict["search"] { searchShortcut = prettifyShortcut(s) }
         if let s = dict["star"] { starShortcut = prettifyShortcut(s) }
         if let s = dict["shortcutOverlaySize"] { setOverlayScale(s) }
@@ -3012,7 +3009,6 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
               let (label, value) = disclosureContent(
                   for: control,
                   overlayShortcut: overlayShortcut,
-                  chatShortcut: chatShortcut,
                   searchShortcut: searchShortcut,
                   starShortcut: starShortcut,
                   metrics: metrics
@@ -3662,7 +3658,6 @@ class ShortcutReminderController: NSObject, NSWindowDelegate {
         guard let panel = panel else { return }
         let view = ShortcutReminderView(
             overlayShortcut: overlayShortcut,
-            chatShortcut: chatShortcut,
             searchShortcut: searchShortcut,
             metrics: metrics,
             scale: gOverlayScale,
