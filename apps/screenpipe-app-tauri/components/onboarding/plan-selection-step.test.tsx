@@ -87,7 +87,7 @@ function checkoutForm(): HTMLFormElement {
 
 describe("hosted onboarding checkout", () => {
   it("navigates the existing webview with a hidden POST and keeps secrets out of URLs", async () => {
-    render(<PlanSelectionStep handleNextSlide={vi.fn()} />);
+    render(<PlanSelectionStep returnStatus={null} handleNextSlide={vi.fn()} />);
 
     await waitFor(() => expect(submitSpy).toHaveBeenCalledOnce());
     const form = checkoutForm();
@@ -109,17 +109,17 @@ describe("hosted onboarding checkout", () => {
   });
 
   it("submits only once when the local controller rerenders", async () => {
-    const view = render(<PlanSelectionStep handleNextSlide={vi.fn()} />);
+    const view = render(<PlanSelectionStep returnStatus={null} handleNextSlide={vi.fn()} />);
     await waitFor(() => expect(submitSpy).toHaveBeenCalledOnce());
 
-    view.rerender(<PlanSelectionStep handleNextSlide={vi.fn()} />);
+    view.rerender(<PlanSelectionStep returnStatus={null} handleNextSlide={vi.fn()} />);
     expect(submitSpy).toHaveBeenCalledOnce();
   });
 
   it("hands off the effective app language instead of the browser preference", async () => {
     mocks.locale = "ja";
     vi.spyOn(navigator, "language", "get").mockReturnValue("fr-FR");
-    render(<PlanSelectionStep handleNextSlide={vi.fn()} />);
+    render(<PlanSelectionStep returnStatus={null} handleNextSlide={vi.fn()} />);
     await waitFor(() => expect(submitSpy).toHaveBeenCalledOnce());
     expect(checkoutForm().querySelector<HTMLInputElement>('input[name="locale"]')?.value).toBe("ja");
   });
@@ -142,6 +142,15 @@ describe("hosted onboarding checkout", () => {
     ).toBe("http://localhost:3000/onboarding");
   });
 
+  it("advances an already resolved account without posting another checkout", async () => {
+    mocks.settings.user.has_payment_method = true;
+    const next = vi.fn();
+    render(<PlanSelectionStep returnStatus={null} handleNextSlide={next} />);
+
+    await waitFor(() => expect(next).toHaveBeenCalledOnce());
+    expect(submitSpy).not.toHaveBeenCalled();
+  });
+
   it("recovers once on a completed return and advances only after recovery finishes", async () => {
     window.history.replaceState(
       {},
@@ -156,7 +165,7 @@ describe("hosted onboarding checkout", () => {
         }),
     );
     const next = vi.fn();
-    const view = render(<PlanSelectionStep handleNextSlide={next} />);
+    const view = render(<PlanSelectionStep returnStatus="complete" handleNextSlide={next} />);
 
     await waitFor(() =>
       expect(mocks.loadUser).toHaveBeenCalledWith("token-1", true),
@@ -168,7 +177,7 @@ describe("hosted onboarding checkout", () => {
       ...mocks.settings.user,
       has_payment_method: true,
     };
-    view.rerender(<PlanSelectionStep handleNextSlide={next} />);
+    view.rerender(<PlanSelectionStep returnStatus="complete" handleNextSlide={next} />);
     expect(next).not.toHaveBeenCalled();
 
     await act(async () => finishRecovery?.());
@@ -189,7 +198,7 @@ describe("hosted onboarding checkout", () => {
     );
     const timerSpy = vi.spyOn(globalThis, "setTimeout");
     const next = vi.fn();
-    render(<PlanSelectionStep handleNextSlide={next} />);
+    render(<PlanSelectionStep returnStatus="complete" handleNextSlide={next} />);
 
     await waitFor(() =>
       expect(mocks.loadUser).toHaveBeenCalledWith("token-1", true),
@@ -221,7 +230,7 @@ describe("hosted onboarding checkout", () => {
     };
     const next = vi.fn();
 
-    render(<PlanSelectionStep handleNextSlide={next} />);
+    render(<PlanSelectionStep returnStatus="complete" handleNextSlide={next} />);
 
     await waitFor(() =>
       expect(mocks.loadUser).toHaveBeenCalledWith("token-1", true),
@@ -241,7 +250,7 @@ describe("hosted onboarding checkout", () => {
     window.history.replaceState({}, "", "/onboarding?checkout=complete");
     const next = vi.fn();
 
-    render(<PlanSelectionStep handleNextSlide={next} />);
+    render(<PlanSelectionStep returnStatus="complete" handleNextSlide={next} />);
     await act(async () => {
       await Promise.resolve();
     });
@@ -273,7 +282,7 @@ describe("hosted onboarding checkout", () => {
 
   it("does not auto-navigate after cancellation and retries in the same webview", async () => {
     window.history.replaceState({}, "", "/onboarding?checkout=cancelled");
-    render(<PlanSelectionStep handleNextSlide={vi.fn()} />);
+    render(<PlanSelectionStep returnStatus="cancelled" handleNextSlide={vi.fn()} />);
 
     expect(screen.getByText("Checkout was not completed")).toBeInTheDocument();
     expect(submitSpy).not.toHaveBeenCalled();
@@ -291,7 +300,7 @@ describe("hosted onboarding checkout", () => {
   it("keeps checkout required after cancellation", async () => {
     window.history.replaceState({}, "", "/onboarding?checkout=cancelled");
     const next = vi.fn();
-    render(<PlanSelectionStep handleNextSlide={next} />);
+    render(<PlanSelectionStep returnStatus="cancelled" handleNextSlide={next} />);
 
     expect(
       screen.queryByTestId("onboarding-plan-free"),
