@@ -6,7 +6,7 @@ import { useTimelineSelection } from "@/lib/hooks/use-timeline-selection";
 import { getStore, type ChatConversation } from "@/lib/hooks/use-settings";
 import { isAfter, subDays, addDays, startOfDay, format, formatDistanceToNow } from "date-fns";
 import { motion } from "framer-motion";
-import { SlidersHorizontal, Tag, ZoomIn, ZoomOut, Mic, Monitor, AppWindow, Globe, Hash, RotateCcw, Phone, PanelBottomClose, PanelBottomOpen, Clock } from "lucide-react";
+import { SlidersHorizontal, Tag, Plus, Minus, Mic, Monitor, AppWindow, Globe, Hash, RotateCcw, Phone, PanelBottomClose, PanelBottomOpen, Clock } from "lucide-react";
 import type { Meeting } from "@/lib/hooks/use-meetings";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -1227,14 +1227,16 @@ export const TimelineSlider = ({
 								))}
 							</div>
 						</details>}
-          <div className="flex items-center justify-between border-y py-2 text-sm">
-            {onRefresh && <button className="flex items-center gap-2 rounded p-1 hover:bg-muted" onClick={onRefresh}>
-              <RotateCcw className="size-4"/>{ui("Refresh timeline")}
-            </button>}
-            <button aria-label={ui("Zoom out")} onClick={() => setTargetZoom(z => Math.max(MIN_ZOOM, z / 1.5))}><ZoomOut className="size-4"/></button>
-            <span className="text-xs tabular-nums">{Math.round(targetZoom * 100)}%</span>
-            <button aria-label={ui("Zoom in")} onClick={() => setTargetZoom(z => Math.min(MAX_ZOOM, z * 1.5))}><ZoomIn className="size-4"/></button>
+          <div className="flex items-center justify-between border-b pb-1 text-sm font-medium [&>button]:grid [&>button]:size-8 [&>button]:place-items-center [&>button]:rounded-md [&>button:enabled:hover]:bg-accent [&>button:disabled]:opacity-35">
+            <button type="button" aria-label={ui("Zoom out")} disabled={targetZoom <= MIN_ZOOM}
+              onClick={() => setTargetZoom(z => Math.max(MIN_ZOOM, z / 1.5))}><Minus className="size-4"/></button>
+            <span className="tabular-nums">{Math.round(targetZoom * 100)}%</span>
+            <button type="button" aria-label={ui("Zoom in")} disabled={targetZoom >= MAX_ZOOM}
+              onClick={() => setTargetZoom(z => Math.min(MAX_ZOOM, z * 1.5))}><Plus className="size-4"/></button>
           </div>
+          {onRefresh && <button className="flex w-full items-center gap-2 rounded-md p-2 text-sm hover:bg-accent" onClick={onRefresh}>
+            <RotateCcw className="size-4"/>{ui("Refresh timeline")}
+          </button>}
           {frames.length > 1 && <button className="flex w-full items-center gap-2 rounded-md p-2 text-sm hover:bg-accent" onClick={() => {
             const anchor = Math.min(Math.max(0, currentIndex), frames.length - 1);
             selectFrames(anchor, anchor > 0 ? Math.max(0, anchor - 5) : Math.min(5, frames.length - 1));
