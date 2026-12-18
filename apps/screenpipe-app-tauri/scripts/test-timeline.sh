@@ -125,7 +125,11 @@ if [[ "${SCREENPIPE_TIMELINE_BUNDLED_TEST:-0}" == 1 ]]; then
 PLIST
     log="$out_dir/interaction.log"
     : > "$log"
-    open -n -W --stdout "$log" --stderr "$out_dir/interaction.err" "$bundle" --args "$shots_dir"
+    args=("$shots_dir")
+    if [[ "${SCREENPIPE_RECORD_MEETING:-0}" == 1 ]]; then
+        args+=("--record-meeting")
+    fi
+    open -n -W --stdout "$log" --stderr "$out_dir/interaction.err" "$bundle" --args "${args[@]}"
     cat "$log" "$out_dir/interaction.err"
     # open reports launch success even when the executable exits with failure.
     grep -q '^timeline interaction: .* checks passed' "$log"

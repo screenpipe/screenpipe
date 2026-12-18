@@ -54,6 +54,14 @@ private func fixtureFrames(count: Int = 200, base: Date = Date()) -> [StreamTime
         ("Slack", nil, true),
         ("Zoom", nil, true),
     ]
+    let lines = [
+        "Could you send me the revised invoice?",
+        "I’ll check invoice 4821 before Friday.",
+        "The extra freight charge is still pending.",
+        "Let’s hold the shipment until we have approval.",
+        "Can we confirm the delivery date today?",
+        "I’ll send the updated schedule after lunch.",
+    ]
     return (0..<count).map { i in
         let step = script[i % script.count]
         var metadata = DeviceMetadata()
@@ -67,7 +75,7 @@ private func fixtureFrames(count: Int = 200, base: Date = Date()) -> [StreamTime
             audio.append(AudioData(
                 deviceName: i % 2 == 0 ? "Mic" : "System Audio",
                 isInput: i % 2 == 0,
-                transcription: "line \(i)",
+                transcription: lines[(i / 6 * 2 + i % 2) % lines.count],
                 audioFilePath: "/tmp/Mic (input)_2026-08-15_19-10-22.mp4",
                 durationSecs: 12, startOffset: 0, audioChunkId: Int64(i),
                 speakerId: Int64(i % 2), speakerName: i % 2 == 0 ? "You" : "Ada"
@@ -383,6 +391,73 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     expect(buttons.contains { $0.label == "Filters" }, "the filter picker must be accessible")
 
     resetModel(model)
+}
+
+/// Capture just this test process's content views, including the SwiftUI
+/// popover in its own window. Never request access to the rest of the desktop.
+@MainActor
+private func testMeetingTranscript(window: NSWindow, model: TimelineViewModel, shots: String) {
+    resetModel(model)
+    let deadline = Date().addingTimeInterval(4)
+    while model.meetings.isEmpty && Date() < deadline { pump(0.05) }
+    guard let button = findButtons(in: window).first(where: { $0.label == "Meetings" }) else {
+        failures.append("Meetings not found for transcript navigation")
+        return
+    }
+    let previous = Set(NSApp.windows.filter(\.isVisible).map(\.windowNumber))
+    let recording = CommandLine.arguments.contains("--record-meeting")
+    let folder = URL(fileURLWithPath: shots).appendingPathComponent("meeting-run")
+    if recording { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+    let start = ProcessInfo.processInfo.systemUptime
+    func capture(_ seconds: Double) {
+        guard recording, let root = window.contentView else { pump(0.4); return }
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            autoreleasepool {
+                let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                let origin = window.convertToScreen(root.convert(root.bounds, to: nil)).origin
+                let image = NSImage(size: root.bounds.size)
+                image.lockFocus()
+                let layers = [window] + NSApp.windows.filter {
+                    $0.isVisible && !previous.contains($0.windowNumber)
+                }
+                for layer in layers {
+                    guard let view = layer.contentView,
+                          let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                    view.cacheDisplay(in: view.bounds, to: bitmap)
+                    let frame = layer.convertToScreen(view.convert(view.bounds, to: nil))
+                    bitmap.draw(in: frame.offsetBy(dx: -origin.x, dy: -origin.y))
+                }
+                image.unlockFocus()
+                if let tiff = image.tiffRepresentation,
+                   let data = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? data.write(to: folder.appendingPathComponent("\(elapsed).png"))
+                }
+            }
+            pump(0.055)
+        } while Date() < end
+    }
+
+    defer {
+        model.showAudioTranscript = false
+        model.resetFilters()
+        resetModel(model)
+    }
+    capture(1.5)
+    press(button)
+    capture(2)
+    let controls = NSApp.windows.filter { $0.isVisible && !previous.contains($0.windowNumber) }
+        .flatMap { findButtons(in: $0) }
+    guard let transcript = controls.first(where: { $0.label == "Transcript" }) else {
+        failures.append("missing transcript action: \(controls.map(\.label))")
+        return
+    }
+    press(transcript)
+    capture(2.5)
+    expect(model.showAudioTranscript, "the selected call must open its transcript")
+    let selected = model.meetings.first { $0.id == model.filters.meetingId }
+    expect(selected != nil && selected?.frameIndexRange.upperBound == model.currentIndex,
+           "the transcript must start on the selected meeting’s first frame")
 }
 
 /// The scrubber is a `Canvas` with one gesture over the whole strip, so the
@@ -1162,6 +1237,9 @@ private func runTests() {
         ("first mouse reaches content", { testFirstMouseReachesContent(window: window) }),
         ("control bar buttons respond",
          { testControlBarButtonsRespond(window: window, model: model) }),
+        ("meeting opens at first frame", {
+            if NSApp.isActive || CommandLine.arguments.contains("--record-meeting") { testMeetingTranscript(window: window, model: model, shots: shots) }
+        }),
         ("scrubber is reachable", { testScrubberIsReachable(window: window, model: model) }),
         ("scroll and magnify mapping", { testScrollAndMagnifyMapping(model: model) }),
         ("scroll event decoding", { testScrollEventDecoding(window: window) }),
