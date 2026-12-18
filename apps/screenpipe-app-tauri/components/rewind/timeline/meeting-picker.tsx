@@ -55,7 +55,7 @@ export function MeetingPicker({ meetings, day, selectedMeeting, onMeetingChange,
 			if (!value) setQuery("");
 		}}>
 			<PopoverTrigger asChild>
-				<button type="button" className="flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium hover:bg-foreground/10 aria-expanded:bg-foreground/10">
+				<button type="button" data-testid="timeline-meetings" className="flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium hover:bg-foreground/10 aria-expanded:bg-foreground/10">
 					<Video className="h-4 w-4" />
 					{ui("Meetings")}
 					{active && <Check className="h-3 w-3" aria-label={ui("Filtered")} />}

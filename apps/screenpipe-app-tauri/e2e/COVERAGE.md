@@ -11,8 +11,8 @@ and layer declared in the manifest, weighted by confidence and criticality.
 - Manifest: `e2e/coverage-map.json`
 - Specs directory: `e2e/specs`
 - Mapped specs: 135
-- Declared test blocks: 395
-- Weighted coverage points: 319.2
+- Declared test blocks: 396
+- Weighted coverage points: 319.9
 
 Confidence weights: strong=1.0, partial=0.7, conditional=0.4, smoke=0.3.
 Criticality weights: high=1.0, medium=0.7, low=0.4.
@@ -23,8 +23,8 @@ can execute more runtime cases than this number shows.
 
 | Platform | Specs | Declared tests | Weighted points | Layers | Features | Critical score |
 | --- | --- | --- | --- | --- | --- | --- |
-| windows | 102 | 336 | 281.6 | 15 | 116 | 85% |
-| macos | 130 | 356 | 288.6 | 17 | 123 | 88% |
+| windows | 102 | 337 | 282.3 | 15 | 116 | 85% |
+| macos | 130 | 357 | 289.3 | 17 | 123 | 88% |
 | linux | 92 | 289 | 247.2 | 14 | 112 | 80% |
 
 ## Runtime Results
@@ -49,8 +49,8 @@ pass/fail/skip counts.
 | os-integration | 5 specs / 36 tests / 31.8 pts | 14 specs / 35 tests / 23.7 pts | 3 specs / 20 tests / 15.8 pts |
 | performance | 3 specs / 45 tests / 45.0 pts | 5 specs / 36 tests / 31.8 pts | 2 specs / 30 tests / 30.0 pts |
 | pipes | 3 specs / 13 tests / 13.0 pts | 5 specs / 19 tests / 19.0 pts | 3 specs / 13 tests / 13.0 pts |
-| real-ui-e2e | 76 specs / 227 tests / 192.4 pts | 92 specs / 241 tests / 204.6 pts | 69 specs / 197 tests / 174.6 pts |
-| settings | 17 specs / 44 tests / 40.1 pts | 18 specs / 37 tests / 32.4 pts | 14 specs / 33 tests / 30.0 pts |
+| real-ui-e2e | 76 specs / 228 tests / 193.1 pts | 92 specs / 242 tests / 205.3 pts | 69 specs / 197 tests / 174.6 pts |
+| settings | 17 specs / 45 tests / 40.8 pts | 18 specs / 38 tests / 33.1 pts | 14 specs / 33 tests / 30.0 pts |
 | storage-privacy | 10 specs / 47 tests / 38.3 pts | 10 specs / 32 tests / 31.1 pts | 8 specs / 25 tests / 24.1 pts |
 | tauri-command | 26 specs / 74 tests / 60.4 pts | 37 specs / 93 tests / 76.0 pts | 24 specs / 71 tests / 58.5 pts |
 | window-lifecycle | 19 specs / 70 tests / 59.4 pts | 20 specs / 54 tests / 40.7 pts | 16 specs / 44 tests / 34.4 pts |
@@ -167,7 +167,7 @@ pass/fail/skip counts.
 | chat-workspace-tabs.spec.ts | windows, macos, linux | chat-ai, real-ui-e2e | chat, chat-tabs, chat-split-pane, right-panel-tabs | high | strong | real-user-flow | 2 | Native pointer clicks reach tabs, close, and new-chat controls above the window drag region; unused mount placeholders do not create extra untitled tabs. Multiple real chats remain in a non-destructive working set, a second live transcript stays visible, and promoting it swaps primary composer ownership. The right sidebar offers files and outputs, and the retired built-in browser returns HTTP 404. |
 | connected-share.spec.ts | windows, macos, linux | real-ui-e2e, local-api | meeting-notes, connections | high | strong | real-user-flow | 1 | Exercises the Send snapshot dialog from meeting notes across disconnected setup, connected direct-send, receipt, and Chat-draft destinations, with mocked connection APIs and screenshot coverage. |
 | db-hard-fault-fail-closed.spec.ts | windows, macos, linux | local-api, tauri-command, real-ui-e2e | database-hard-fault-containment, app-launch | high | strong | mixed | 2 | Opt-in packaged-desktop regression: causes real SQLITE_CORRUPT in the isolated E2E database, then proves the engine API and database owners stop while the desktop stays alive and does not respawn across the watchdog window. |
-| desktop-preferences.spec.ts | windows, macos | settings, real-ui-e2e | settings-ai, settings-recording | medium | strong | real-user-flow | 1 | Opt-in desktop walkthrough from General to platform-specific appearance controls, Audio & meetings and the connected apps filter. |
+| desktop-preferences.spec.ts | windows, macos | settings, real-ui-e2e | settings-ai, settings-recording | medium | strong | real-user-flow | 2 | Windows also finds a seeded call by speech and filters the transcript. Opt-in desktop walkthrough from General to platform-specific appearance controls, Audio & meetings and the connected apps filter. |
 | first-run-agent-handoff.spec.ts | windows, macos, linux | onboarding, real-ui-e2e | onboarding, first-run-learning, mcp-registration | high | partial | real-user-flow | 4 | Agent handoff beside the first-run summary: the summary stays primary and clickable whether or not an agent is offered, an offered target is never nameless or unclickable, the filesystem probe cannot break the ready banner or the summary click-through, opening the result collapses into the compact setup dock, and the paste instruction appears only after the handoff runs. Waits for the async probe before concluding absence. Does not assert WHICH agent: detectAiTools resolves the real home in the webview (SCREENPIPE_E2E_AI_TOOLS_HOME is Rust-only), so selection is host-dependent and is covered in lib/first-run/agent-handoff.test.ts and use-agent-handoff.test.ts. |
 | first-run-ai-summary.spec.ts | macos | onboarding, chat-ai, local-api, real-ui-e2e, tauri-command | onboarding, first-run-learning, chat, notifications | high | strong | real-user-flow | 3 | Opt-in hosted-AI lane for the post-setup summary: the real app starts its own Pi session through the Rust command and the production Worker under Miniflare. It proves a low-tier parsed-only fixture with one sustained app and no Timeline dependency reaches the model, accessibility evidence is used when parsed context is unavailable, and two transient activity-engine failures recover without a deterministic fallback. The seeded chat must hold the model's text and never the deterministic opener. Once ready, the real app must persist one content-free /notify entry whose primary deep link returns to the locally resolved summary and marks it opened. |
 | first-run-guide.spec.ts | windows, macos, linux | onboarding, chat-ai, real-ui-e2e | onboarding, chat, first-run-guide | high | strong | real-user-flow | 3 | Replayed first-run guide verifies the composer remains focused and clickable above its scrim, fails open when stacking defeats the lift, and remembers decline across reloads. |
