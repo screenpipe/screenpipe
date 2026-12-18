@@ -464,6 +464,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn windows_pac_failure_and_recovery_survive_normal_support_redaction() {
+        let logs = tempfile::tempdir().unwrap();
+        std::fs::write(
+            logs.path().join("screenpipe-app.2026-12-17.log"),
+            "windows_http_proxy stage=pac_download mode=explicit cause_code=12167 recovery=lookup_started\n\
+             windows_http_proxy stage=pac_download mode=explicit cause_code=12167 recovery=resolved outcome_code=0\n",
+        )
+        .unwrap();
+
+        let report = collect_redacted_from_dirs(&[logs.path().to_path_buf()])
+            .await
+            .unwrap();
+        for evidence in [
+            "stage=pac_download",
+            "mode=explicit",
+            "cause_code=12167",
+            "recovery=lookup_started",
+            "recovery=resolved",
+            "outcome_code=0",
+        ] {
+            assert!(
+                report.contains(evidence),
+                "support report lost {evidence}: {report}"
+            );
+        }
+        for private_field in ["http://", "https://", "@", "FindProxyForURL"] {
+            assert!(
+                !report.contains(private_field),
+                "support report contained {private_field}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn storage_support_report_works_without_a_recording_engine() {
         let root = tempfile::tempdir().unwrap();
         let archive = root.path().join("storage/payloads");
