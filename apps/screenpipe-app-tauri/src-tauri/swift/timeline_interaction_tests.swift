@@ -387,6 +387,11 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     }
     buttons = findButtons(in: panel)
     expect(buttons.contains { $0.label == "Filters" }, "filters are available inside tools")
+    for name in ["Keyboard shortcuts", "Settings", "Zoom out", "Zoom in", "Jump to now",
+                 "Copy frame text", "Copy frame image", "Select range"] {
+        expect(buttons.contains { $0.label == name }, "missing accessible timeline action: " + name)
+    }
+    expect(panel.frame.height < 330, "the compact timeline menu must fit without scrolling")
     if let dailySummary = buttons.first(where: { $0.label == "daily summary" }) {
         _ = TimelineActionBridge.shared.drainEmitted()
         press(dailySummary)

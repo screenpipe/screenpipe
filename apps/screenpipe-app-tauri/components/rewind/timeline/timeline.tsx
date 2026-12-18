@@ -6,7 +6,7 @@ import { useTimelineSelection } from "@/lib/hooks/use-timeline-selection";
 import { getStore, type ChatConversation } from "@/lib/hooks/use-settings";
 import { isAfter, subDays, addDays, startOfDay, format, formatDistanceToNow } from "date-fns";
 import { motion } from "framer-motion";
-import { SlidersHorizontal, Tag, Plus, Minus, Mic, Monitor, AppWindow, Globe, Hash, RotateCcw, Phone, PanelBottomClose, PanelBottomOpen, Clock } from "lucide-react";
+import { SlidersHorizontal, ChevronDown, Crop, Plus, Minus, Mic, Monitor, AppWindow, Globe, Hash, RotateCcw, Phone, PanelBottomClose, PanelBottomOpen, Clock } from "lucide-react";
 import type { Meeting } from "@/lib/hooks/use-meetings";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -113,6 +113,9 @@ function formatUiEvent(ev: UiEventSummary): { icon: string; label: string; conte
 }
 
 interface TimelineSliderProps {
+	zoomHost?: HTMLDivElement | null;
+	frameHost?: HTMLDivElement | null;
+	momentCount?: number;
 	toolsHost?: HTMLDivElement | null;
 	frames: StreamTimeSeriesResponse[];
 	currentIndex: number;
@@ -379,7 +382,7 @@ const PlayheadTimeChip = React.memo(function PlayheadTimeChip({
 });
 
 export const TimelineSlider = ({
-	toolsHost,
+	toolsHost, zoomHost, frameHost, momentCount,
 	frames = [],
 	currentIndex,
 	onFrameChange,
@@ -1195,15 +1198,14 @@ export const TimelineSlider = ({
 		<div className="relative w-full" dir="rtl">
       {toolsHost && createPortal(
         <div ref={filtersRef} dir="ltr" className="space-y-1">
-          {onClearFilters && <details data-timeline-filters="">
-            <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md p-2 hover:bg-accent"><SlidersHorizontal className="size-4"/>{ui("Filters")}<kbd className="ml-auto text-xs text-muted-foreground">F</kbd></summary>
-          <div className="mb-2 flex justify-end">
-
-								<button type="button" className="text-xs underline underline-offset-4" onClick={onClearFilters}>
-									{ui("Clear filters")}
-								</button>
-							</div>
-							<div className="grid grid-cols-2 gap-3 px-2">
+          {onClearFilters && <details data-timeline-filters="" className="group">
+            <summary className="flex h-8 cursor-pointer list-none items-center gap-2.5 rounded-md px-2 hover:bg-accent group-open:font-semibold">
+              <SlidersHorizontal className="size-4 group-open:hidden"/>{ui("Filters")}
+              <kbd className="ml-auto text-xs text-muted-foreground group-open:hidden">F</kbd>
+              <button type="button" className="ml-auto hidden text-xs font-normal text-muted-foreground hover:text-foreground group-open:block"
+                onClick={event => { event.preventDefault(); onClearFilters(); }}>{ui("Clear filters")}</button>
+            </summary>
+            <div className="flex flex-col gap-2 border-y px-1 py-2">
 								{([
 									[ui("App"), viewportAppNames, selectedAppName, onAppChange],
 									[ui("Display"), allDeviceIds, selectedDeviceId, onDeviceChange],
@@ -1212,9 +1214,10 @@ export const TimelineSlider = ({
 									[ui("Tag"), viewportTags, selectedTag, onTagChange],
 									[ui("Meeting"), meetings.map(call => call.id), selectedMeeting, onMeetingChange],
 								] as const).map(([label, options, value, change]) => (
-									<label key={label} className="min-w-0 space-y-1 text-xs text-muted-foreground">
-										<span>{label}</span>
-										<select className="h-9 w-full rounded-md border bg-background px-2 text-foreground"
+									<label key={label} className="grid min-w-0 grid-cols-[88px_minmax(0,1fr)] items-center gap-2">
+										<span className="truncate" title={label}>{label}</span>
+                                        <div className="relative min-w-0">
+                                        <select className="h-[30px] w-full appearance-none truncate rounded-md bg-foreground/5 pl-2.5 pr-7 text-foreground disabled:opacity-40 [&>option]:bg-popover"
 											value={value} disabled={!change || (!options.length && value === "all")}
 											onChange={event => change?.(event.target.value)}>
 											<option value="all">{ui("All")}</option>
@@ -1223,25 +1226,37 @@ export const TimelineSlider = ({
 												return <option key={item} value={item}>{call ? call.startTime.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : item}</option>;
 											})}
 										</select>
-									</label>
+                                        <ChevronDown className="pointer-events-none absolute right-2 top-2 size-3.5 text-muted-foreground" />
+                                        </div>
+                                    </label>
 								))}
 							</div>
-						</details>}
-          <div className="flex items-center justify-between border-b pb-1 text-sm font-medium [&>button]:grid [&>button]:size-8 [&>button]:place-items-center [&>button]:rounded-md [&>button:enabled:hover]:bg-accent [&>button:disabled]:opacity-35">
+						<div className="flex items-center justify-between px-1 pt-2">
+              <span className="tabular-nums text-muted-foreground">{momentCount ?? frames.length} {ui("moments")}</span>
+              <button type="button" className="h-[30px] rounded-md bg-foreground/10 px-3 font-medium" onClick={event => {
+                const details = event.currentTarget.closest("details");
+                if (details) { details.open = false; details.querySelector("summary")?.focus(); }
+              }}>{ui("Done")}</button>
+            </div>
+          </details>}
+        </div>, toolsHost)}
+        {zoomHost && createPortal(
+          <div className="flex items-center justify-between font-medium [&>button]:grid [&>button]:size-8 [&>button]:place-items-center [&>button]:rounded-md [&>button:enabled:hover]:bg-foreground/10 [&>button:disabled]:opacity-35">
             <button type="button" aria-label={ui("Zoom out")} disabled={targetZoom <= MIN_ZOOM}
               onClick={() => setTargetZoom(z => Math.max(MIN_ZOOM, z / 1.5))}><Minus className="size-4"/></button>
             <span className="tabular-nums">{Math.round(targetZoom * 100)}%</span>
             <button type="button" aria-label={ui("Zoom in")} disabled={targetZoom >= MAX_ZOOM}
               onClick={() => setTargetZoom(z => Math.min(MAX_ZOOM, z * 1.5))}><Plus className="size-4"/></button>
-          </div>
-          {onRefresh && <button className="flex w-full items-center gap-2 rounded-md p-2 text-sm hover:bg-accent" onClick={onRefresh}>
-            <RotateCcw className="size-4"/>{ui("Refresh timeline")}
+          </div>, zoomHost)}
+        {frameHost && createPortal(<>
+          {onRefresh && <button title={ui("Refresh timeline")} aria-label={ui("Refresh timeline")} onClick={onRefresh}>
+            <RotateCcw className="size-4"/>
           </button>}
-          {frames.length > 1 && <button className="flex w-full items-center gap-2 rounded-md p-2 text-sm hover:bg-accent" onClick={() => {
+          {frames.length > 1 && <button title={ui("Select range")} aria-label={ui("Select range")} onClick={() => {
             const anchor = Math.min(Math.max(0, currentIndex), frames.length - 1);
             selectFrames(anchor, anchor > 0 ? Math.max(0, anchor - 5) : Math.min(5, frames.length - 1));
-          }}><Tag className="size-4"/>{ui("Select range")}</button>}
-        </div>, toolsHost)}
+          }}><Crop className="size-4"/></button>}
+        </>, frameHost)}
 
 			<div
 				ref={(el) => {

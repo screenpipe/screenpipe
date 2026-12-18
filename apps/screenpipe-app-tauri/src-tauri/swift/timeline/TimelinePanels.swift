@@ -459,64 +459,73 @@ struct TimelineFilterPicker: View {
 
     var body: some View {
         let facets = model.viewportFacetValues
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(spacing: 8) {
             HStack {
                 Text(uiText("Filters")).font(.headline)
                 Spacer()
                 Button(uiText("Clear filters")) { model.resetFilters() }
-                    .disabled(!model.filters.isActive)
-            }
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
-                GridRow {
-                    facet(uiText("App"), facets.apps, \.appName)
-                    facet(uiText("Display"), facets.devices, \.deviceId)
-                }
-                GridRow {
-                    facet(uiText("Website"), facets.domains, \.domain)
-                    facet(uiText("Speaker"), facets.speakers, \.speaker)
-                }
-                GridRow {
-                    facet(uiText("Tag"), model.viewportTags, \.tag)
-                    facet(uiText("Meeting"), model.meetings.map(\.id), \.meetingId)
-                }
-            }
-            Button { model.showSubtitles.toggle() } label: {
-                Label(model.showSubtitles ? uiText("Hide captions") : uiText("Show captions"), systemImage: "captions.bubble")
-            }
-            .accessibilityLabel(model.showSubtitles ? uiText("hide captions") : uiText("show captions"))
+                    .buttonStyle(.plain).font(.caption).disabled(!model.filters.isActive)
+            }.frame(height: 26)
+            Divider()
+            facet(uiText("App"), facets.apps, \.appName)
+            facet(uiText("Display"), facets.devices, \.deviceId)
+            facet(uiText("Website"), facets.domains, \.domain)
+            facet(uiText("Speaker"), facets.speakers, \.speaker)
+            facet(uiText("Tag"), model.viewportTags, \.tag)
+            facet(uiText("Meeting"), model.meetings.map(\.id), \.meetingId)
+            Divider()
             HStack {
                 Text("\(model.matchingIndices?.count ?? model.frames.count) " + uiText("moments"))
                     .foregroundStyle(.secondary).monospacedDigit()
                 Spacer()
-                Button(uiText("Done")) { presented = false }.keyboardShortcut(.defaultAction)
+                Button { presented = false } label: {
+                    Text(uiText("Done")).fontWeight(.medium)
+                        .padding(.horizontal, 14).frame(height: 30)
+                        .background(Color.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+                }.buttonStyle(.plain).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(16).frame(width: 380)
+        .font(.system(size: 13))
+        .padding(14).frame(width: 312)
         .timelinePanelSurface()
     }
 
     private func facet(_ label: String, _ values: [String], _ key: WritableKeyPath<TimelineFilters, String?>) -> some View {
         let current = model.filters[keyPath: key]
         let options = values + (current.map { values.contains($0) ? [] : [$0] } ?? [])
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            Picker(label, selection: Binding<String?>(
-                get: { model.filters[keyPath: key] },
-                set: { value in
-                    guard current != value, let toggled = value ?? current else { return }
-                    model.applyFilter(key, toggled)
-                }
-            )) {
-                Text(uiText("All")).tag(nil as String?)
-                ForEach(options, id: \.self) { value in
-                    if key == \.meetingId, let meeting = model.meetings.first(where: { $0.id == value }) {
-                        Text(TimelineTheme.clockFormatter.string(from: meeting.start)).tag(Optional(value))
-                    } else {
-                        Text(value).tag(Optional(value))
-                    }
-                }
+        func name(_ value: String) -> String {
+            if key == \.meetingId, let meeting = model.meetings.first(where: { $0.id == value }) {
+                return TimelineTheme.clockFormatter.string(from: meeting.start)
             }
-            .labelsHidden().frame(maxWidth: .infinity).disabled(options.isEmpty)
+            return value
+        }
+        let title = current.map(name) ?? uiText("All")
+        return HStack(spacing: 8) {
+            Text(label).lineLimit(1).frame(width: 88, alignment: .leading).help(label)
+            Menu {
+                Picker(label, selection: Binding<String?>(
+                    get: { model.filters[keyPath: key] },
+                    set: { value in
+                        guard current != value, let toggled = value ?? current else { return }
+                        model.applyFilter(key, toggled)
+                    }
+                )) {
+                    Text(uiText("All")).tag(nil as String?)
+                    ForEach(options, id: \.self) { value in Text(name(value)).tag(Optional(value)) }
+                }.pickerStyle(.inline).labelsHidden()
+            } label: {
+                HStack {
+                    Text(title).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10).frame(maxWidth: .infinity).frame(height: 30)
+                .background(Color.primary.opacity(current == nil ? 0.05 : 0.10), in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+            .disabled(options.isEmpty)
+            .accessibilityLabel(label).accessibilityValue(title).help(title)
         }
     }
 }

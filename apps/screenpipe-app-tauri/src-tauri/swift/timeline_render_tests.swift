@@ -946,13 +946,13 @@ private func testZoomRow(shots: String) {
     for target in [TimelineGeometry.minZoom, 1, TimelineGeometry.maxZoom] {
         model.zoom.target = target
         let row = TimelineZoomRow(model: model).foregroundStyle(Color.white).background(TimelineTheme.charcoal)
-        guard let rep = render(row, size: CGSize(width: 276, height: 32)) else {
+        guard let rep = render(row, size: CGSize(width: 118, height: 32)) else {
             failures.append("could not render zoom row")
             return
         }
         write(rep, to: shots, name: "zoom-\(Int(target * 100))")
         // The symbols have different heights. Their centers must line up.
-        let scale = rep.pixelsWide / 276
+        let scale = rep.pixelsWide / 118
         func center(_ start: Int) -> CGFloat {
             var rows = [Int]()
             for y in 0..<rep.pixelsHigh {
@@ -963,7 +963,7 @@ private func testZoomRow(shots: String) {
             guard let first = rows.first, let last = rows.last else { return -100 }
             return CGFloat(first + last + 1) / CGFloat(2 * scale)
         }
-        for start in [0, 122, 244] {
+        for start in [0, 43, 86] {
             expect(abs(center(start) - 16) <= 2, "center the zoom controls at target \(target), x=\(start)")
         }
     }
