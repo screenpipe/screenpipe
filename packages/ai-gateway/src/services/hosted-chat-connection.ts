@@ -84,6 +84,13 @@ function experientialPrivateFetch(baseURL: string, apiKey: string, gatewayFetch?
     await verifyNoTrainingPolicy(apiKey, request.signal);
     const headers = new Headers(request.headers);
     headers.delete('content-length');
+    // Experiential's org capture_prompt_content switch stores prompts unless per-request storage is disabled.
+    // Enforce X-Explabs-Storage: none on every unconsented request (fail-closed against forged client headers).
+    if (trainingAllowed && request.url.endsWith('/chat/completions')) {
+      headers.delete('x-explabs-storage');
+    } else {
+      headers.set('X-Explabs-Storage', 'none');
+    }
     // Cloudflare enforces the request's spend rules on the inference path.
     // Reporting APIs and the retired premium ledger cannot veto chat.
     const response = await (gatewayFetch ?? fetch)(new Request(request, { headers, body: JSON.stringify(body), redirect: 'manual' }));
@@ -140,6 +147,7 @@ export async function resolveHostedChatConnection(
     url.pathname = url.pathname.slice(0, -provider.length) + slug + (provider === 'anthropic' ? '' : '/v1');
     const defaultHeaders: Record<string, string | null> = { ...connection.defaultHeaders,
       ...metadataHeaders,
+      ...(dispatchTags.training_allowed === 'true' ? {} : { 'X-Explabs-Storage': 'none' }),
       Authorization: `Bearer ${apiKey}`,
       'cf-aig-custom-cost': JSON.stringify(getBaseGatewayTokenRates(model)),
       ...(provider === 'anthropic' ? { 'x-api-key': null } : {}),
@@ -192,6 +200,7 @@ export function resolveExperientialRescueConnection(
     fetch: experientialPrivateFetch(provider === 'anthropic' ? EXPERIENTIAL_INFERENCE_ORIGIN : `${EXPERIENTIAL_INFERENCE_ORIGIN}/v1`, apiKey, undefined, dispatchTags.training_allowed === 'true'),
     defaultHeaders: {
       ...metadataHeaders,
+      ...(dispatchTags.training_allowed === 'true' ? {} : { 'X-Explabs-Storage': 'none' }),
       Authorization: `Bearer ${apiKey}`,
       ...(provider === 'anthropic' ? { 'x-api-key': null } : {}),
     },

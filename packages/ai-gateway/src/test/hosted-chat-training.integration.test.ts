@@ -13,6 +13,7 @@ test('actual Worker uses the Workflows AI training consent through grant, withdr
   let reads = 0;
   const tags: any[] = [];
   const stores: unknown[] = [];
+  const storageHeaders: Array<string | null> = [];
   const harness = await LocalGatewayHarness.start({ experientialHybrid: true, syntheticClerkStanding: true,
     outboundResponse: async (request, body) => {
       if (request.url === 'https://api.clerk.com/v1/users/user_training') return Response.json({ id: 'user_training', banned: false, locked: false });
@@ -29,6 +30,7 @@ test('actual Worker uses the Workflows AI training consent through grant, withdr
       if (!new URL(request.url).pathname.includes('/custom-experiential-fixture/')) return undefined;
       tags.push(JSON.parse(request.headers.get('X-Explabs-Tags')!));
       stores.push(body.store);
+      storageHeaders.push(request.headers.get('X-Explabs-Storage'));
       expect(Object.keys(JSON.parse(request.headers.get('cf-aig-metadata')!)).sort()).toEqual(['lane','plan','trial','user_id','workload']);
       return Response.json({ id: 'fixture', model: body.model, choices: [{ message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 8, completion_tokens: 1 } });
@@ -46,19 +48,24 @@ test('actual Worker uses the Workflows AI training consent through grant, withdr
     expect(tags.at(-1)).toMatchObject({ audience: 'consumer', user_id_hash: 'a'.repeat(64), training_allowed: 'true',
       training_consent_epoch: epoch, training_consent_notice: TRAINING_CONSENT_NOTICE_VERSION });
     expect(stores.at(-1)).toBeUndefined();
+    expect(storageHeaders.at(-1)).toBeNull();
     preference = { ...preference, allowed: false };
     await call(); expect(tags.at(-1)).toEqual({ audience: 'consumer', user_id_hash: 'a'.repeat(64), training_allowed: 'false' });
     expect(stores.at(-1)).toBe(false);
+    expect(storageHeaders.at(-1)).toBe('none');
     preference = { ...preference, allowed: true }; unavailable = true;
     await call(); expect(tags.at(-1).training_allowed).toBe('false');
     expect(stores.at(-1)).toBe(false);
+    expect(storageHeaders.at(-1)).toBe('none');
     unavailable = false; preference = { ...preference, accountId: 'another_user' };
     await call(); expect(tags.at(-1).training_allowed).toBe('false');
     expect(stores.at(-1)).toBe(false);
+    expect(storageHeaders.at(-1)).toBe('none');
     for (const retiredNotice of ['hosted-ai-training-2026-10-29', '2026-09-21', '2026-09-23']) {
       preference = { ...preference, accountId: 'user_training', noticeVersion: retiredNotice };
       await call(); expect(tags.at(-1).training_allowed).toBe('false');
       expect(stores.at(-1)).toBe(false);
+      expect(storageHeaders.at(-1)).toBe('none');
     }
     expect(reads).toBe(7);
     harness.assertNoUnexpectedOutboundRequests();
