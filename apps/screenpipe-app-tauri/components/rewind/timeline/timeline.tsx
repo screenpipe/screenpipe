@@ -347,7 +347,7 @@ const PlayheadTimeChip = React.memo(function PlayheadTimeChip({
 			{/* Vertical playhead line through the bar (Rewind-style) — marks the
 			    current position cleanly instead of glowing the current frame. */}
 			<div
-				className="fixed z-[9997] pointer-events-none"
+				className="fixed z-[47] pointer-events-none"
 				style={{
 					left: `clamp(64px, ${rect.x}px, calc(100vw - 64px))`,
 					top: `${rect.y - 4}px`,
@@ -359,7 +359,7 @@ const PlayheadTimeChip = React.memo(function PlayheadTimeChip({
 				}}
 			/>
 			<div
-				className="fixed z-[9998] flex flex-col items-center pointer-events-none"
+				className="fixed z-[48] flex flex-col items-center pointer-events-none"
 				style={{
 					left: `clamp(64px, ${rect.x}px, calc(100vw - 64px))`,
 					top: `${rect.y}px`,
@@ -1195,8 +1195,8 @@ export const TimelineSlider = ({
 		<div className="relative w-full" dir="rtl">
       {toolsHost && createPortal(
         <div ref={filtersRef} dir="ltr" className="space-y-1">
-          {onClearFilters && <details className="px-2">
-            <summary className="flex cursor-pointer list-none items-center gap-2 py-2 hover:text-zinc-300"><SlidersHorizontal className="size-4"/>{ui("Filters")}</summary>
+          {onClearFilters && <details className="px-2" data-timeline-filters="">
+            <summary className="flex cursor-pointer list-none items-center gap-2 py-2 hover:text-zinc-300"><SlidersHorizontal className="size-4"/>{ui("Filters")}<kbd className="ml-auto text-xs text-muted-foreground">F</kbd></summary>
           <div className="mb-2 flex justify-end">
 
 								<button type="button" className="text-xs underline underline-offset-4" onClick={onClearFilters}>

@@ -129,9 +129,29 @@ export function TimelineControls({
   const showSetting = (section: string) => {
     setToolsOpen(false);
     if (embedded) window.dispatchEvent(new CustomEvent("open-settings", { detail: { section } }));
-    else void commands.showWindow({ Home: { page: section } });
+    else void commands.showWindow({ Home: { page: section } }).then(() => commands.closeWindow("Main"));
   };
   const [toolsOpen, setToolsOpen] = useState(false);
+  useEffect(() => {
+    const openFilters = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey
+        || event.key.toLowerCase() !== "f" || document.querySelector('[aria-modal="true"]')) return;
+      if (event.target instanceof HTMLElement && (event.target.isContentEditable ||
+        event.target.closest("input,textarea,select"))) return;
+      if (!toolsOpen && document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
+      setToolsOpen(true);
+      requestAnimationFrame(() => {
+        const filters = document.querySelector<HTMLDetailsElement>("[data-timeline-filters]");
+        if (filters) {
+          filters.open = !filters.open;
+          filters.querySelector("summary")?.focus();
+        }
+      });
+    };
+    window.addEventListener("keydown", openFilters);
+    return () => window.removeEventListener("keydown", openFilters);
+  }, [toolsOpen]);
 	const [calendarOpen, setCalendarOpen] = useState(false);
 	const calendarBounds = useMemo(
 		() =>
@@ -325,7 +345,7 @@ export function TimelineControls({
             </button>
           </PopoverTrigger>
           <PopoverContent align="end" collisionPadding={10} onWheel={e => e.stopPropagation()}
-            className="dark z-[200] max-h-[var(--radix-popover-content-available-height)] w-[min(320px,calc(100vw-20px))] overflow-auto rounded-lg border-white/15 bg-[#151618]/95 p-2 text-sm text-white shadow-xl backdrop-blur-xl [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-2 [&>button]:rounded-md [&>button]:px-2 [&>button]:py-2 [&>button:hover]:bg-white/10">
+            className="dark [&:has(details[open])>button]:hidden [&:has(details[open])_details~*]:hidden z-[200] max-h-[var(--radix-popover-content-available-height)] w-[min(320px,calc(100vw-20px))] overflow-auto rounded-lg border-white/15 bg-[#151618]/95 p-2 text-sm text-white shadow-xl backdrop-blur-xl [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-2 [&>button]:rounded-md [&>button]:px-2 [&>button]:py-2 [&>button:hover]:bg-white/10">
             <div className="flex items-center justify-between p-2 font-semibold">{ui("Timeline")}
               <button onClick={() => setToolsOpen(false)} aria-label={ui("Close timeline tools")}><X className="size-4"/></button>
             </div>

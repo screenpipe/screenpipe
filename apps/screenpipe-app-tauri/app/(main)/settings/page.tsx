@@ -26,6 +26,7 @@ import {
   ListChecks,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { formatShortcutDisplay } from "@/lib/chat-utils";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { ManagedSwitch } from "@/components/enterprise-locked-setting";
 import { commands } from "@/lib/utils/tauri";
@@ -255,7 +256,7 @@ function SettingsContent() {
   const allItems: NavItem[] = navGroups.flatMap((g) => g.items as NavItem[]);
   const preferenceValues: Partial<Record<SettingsSection, string>> = {
     display: settings.disableTimeline ? gt("Off") : settings.overlayMode === "window" ? gt("Window") : gt("Overlay"),
-    shortcuts: settings.disabledShortcuts?.includes("showScreenpipeShortcut") ? gt("Off") : settings.showScreenpipeShortcut,
+    shortcuts: settings.disabledShortcuts?.includes("showScreenpipeShortcut") ? gt("Off") : formatShortcutDisplay(settings.showScreenpipeShortcut, isMac),
     recording: settings.disableVision ? gt("Off") : settings.disableScreenshots ? gt("Text only") : gt("On"),
     audio: settings.disableAudio ? gt("Off") : gt("On"),
     privacy: settings.apiAuth === false ? gt("Off") : gt("On"),
@@ -422,7 +423,7 @@ function SettingsContent() {
   const launch = isMac ? gt("Launch at login") : gt("Launch at startup");
   const icon = isWindows ? gt("Show on taskbar") : gt("Show in Dock");
   const mode = settings.overlayMode === "window" ? "window" : "fullscreen";
-  const heading = (label: string) => <h3 className="mt-4 mb-1 text-xs font-medium text-zinc-400">{label}</h3>;
+  const heading = (label: string) => <h3 className="mt-4 mb-1 [@media(max-height:740px)]:mt-2 text-xs font-medium text-zinc-400">{label}</h3>;
   function row(Icon: React.ElementType, label: string, value?: string, action?: () => void, control?: React.ReactNode, test?: string) {
     const content = <>
       <Icon className="size-4 shrink-0 text-zinc-400" />
@@ -430,8 +431,8 @@ function SettingsContent() {
       {value && <span className="max-w-[42%] truncate text-xs text-zinc-400">{value}</span>}
       {action && <ChevronLeft className="size-3.5 rotate-180 text-zinc-400" />}
     </>;
-    return <div key={label} data-preference-row="" className="flex min-h-10 items-center gap-3 border-b border-white/[.075] text-sm">
-      {action ? <button data-testid={test} onClick={action} className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded px-1 hover:bg-white/5">{content}</button>
+    return <div key={label} data-preference-row="" className="flex min-h-10 [@media(max-height:740px)]:min-h-9 items-center gap-3 border-b border-white/[.075] text-sm">
+      {action ? <button data-testid={test} onClick={action} className="flex min-h-10 [@media(max-height:740px)]:min-h-9 min-w-0 flex-1 items-center gap-2.5 rounded px-1 hover:bg-white/5">{content}</button>
         : <div className="flex flex-1 items-center gap-2.5 px-1">{content}</div>}
       {control}
     </div>;

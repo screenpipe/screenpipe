@@ -399,6 +399,12 @@ private func testKeyboard() {
     expect(TimelineActionBridge.shared.drainEmitted().contains("close_window"),
            "escape with nothing to dismiss asks to close the window")
 
+    let previousFilterRequest = model.filterRequest
+    expect(handler.handle(TimelineKeyEvent(keyCode: 3, characters: "f")), "F opens filters")
+    expect(model.filterRequest == previousFilterRequest + 1, "F requests the facet panel")
+    expect(!handler.handle(TimelineKeyEvent(keyCode: 3, characters: "f", command: true)),
+           "Find is not intercepted by the filter shortcut")
+
     // `/` opens search and clears filters, matching the webview.
     model.applyFilter(\.appName, "Slack")
     _ = TimelineActionBridge.shared.drainEmitted()

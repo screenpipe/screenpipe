@@ -472,6 +472,10 @@ struct TimelineControlBar: View {
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(TimelineTheme.border))
         .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
         .padding(.horizontal, 12)
+        .onChange(of: model.filterRequest) { _ in
+            showFacets = true
+            filtersOpen = true
+        }
     }
 
     private var controls: some View {
