@@ -184,10 +184,10 @@ function SettingsContent() {
     [isSectionHidden, showPermissions],
   );
 
-  type Page = SettingsSection | "connections" | "overview" | "advanced";
+  type Page = SettingsSection | "connections" | "overview";
   const [section, updateSection] = useQueryState<Page>("section", {
     defaultValue: "overview",
-    parse: value => value === "connections" || value === "advanced" || ALL_SETTINGS_SECTIONS.includes(value as SettingsSection)
+    parse: value => value === "connections" || ALL_SETTINGS_SECTIONS.includes(value as SettingsSection)
       ? value as Page : "overview",
     serialize: value => value,
   });
@@ -199,12 +199,11 @@ function SettingsContent() {
   const titles = { screen: gt("Screen recording"), audio: gt("Audio recording"), languages: gt("Languages"),
     exclusions: gt("Exclusions"), retention: gt("Storage & retention") };
   const root = section === "overview";
-  const advanced = section === "advanced";
-  const hidden = !root && !advanced && isSettingsSectionHidden(section);
-  const [returnPage, setReturnPage] = useState<"overview" | "advanced">("overview");
+  const hidden = !root && isSettingsSectionHidden(section);
+  const [searchOpen, setSearchOpen] = useState(false);
   function visit(id: Page) {
     setDetail(undefined);
-    setReturnPage(advanced ? "advanced" : "overview");
+    setSearchOpen(false);
     setSection(id);
   }
 
@@ -308,7 +307,7 @@ function SettingsContent() {
     if (section === "general") {
       posthog.capture("settings_general_opened");
     }
-    if (!root && !advanced && section !== "connections") rememberSettingsSection(section);
+    if (!root && section !== "connections") rememberSettingsSection(section);
   }, [section]);
 
   // Reset highlight to top whenever the query changes.
@@ -335,7 +334,10 @@ function SettingsContent() {
 
   const onSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Escape") {
-      if (searchQuery) { e.preventDefault(); setSearchQuery(""); }
+      e.preventDefault();
+      e.stopPropagation();
+      setSearchQuery("");
+      setSearchOpen(false);
       return;
     }
     if (!searchQuery || results.length === 0) return;
@@ -371,13 +373,15 @@ function SettingsContent() {
         (t?.isContentEditable ?? false);
       if (editable && t !== searchInputRef.current) return;
       e.preventDefault();
-      if (!advanced) { visit("advanced"); requestAnimationFrame(() => searchInputRef.current?.focus()); }
-      searchInputRef.current?.focus();
-      searchInputRef.current?.select();
+      setSearchOpen(true);
+      requestAnimationFrame(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      });
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [advanced]);
+  }, []);
 
   const renderSection = () => {
     switch (section) {
@@ -491,7 +495,6 @@ function SettingsContent() {
     {!isSettingsSectionHidden("storage") && row(HardDrive, gt("Storage & retention"), preferenceValues.storage, () => setDetail("retention"), null, "settings-nav-storage")}
     <div className="mt-3">
       {!isSettingsSectionHidden("connections") && row(Plug, gt("Connections"), undefined, () => visit("connections"), null, "settings-nav-connections")}
-      {row(SlidersHorizontal, gt("Advanced"), undefined, () => visit("advanced"), null, "settings-advanced")}
       {row(User, gt("Account"), undefined, () => visit("account"), null, "settings-nav-account")}
     </div>
     {pending && <p className="my-2 text-xs text-muted-foreground">{gt("Restart to apply recording changes.")}</p>}
@@ -499,22 +502,16 @@ function SettingsContent() {
   return <div className="flex h-full min-w-0 flex-1 items-center justify-center bg-black/45 p-3 pt-7 backdrop-blur-xl">
     <section aria-label={gt("Settings")} data-testid="settings-panel" className={cn(
       "flex max-h-full w-full flex-col overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-xl",
-      root || advanced || section === "connections" ? "max-w-[560px]" : "max-w-2xl"
+      root || section === "connections" ? "max-w-[560px]" : "max-w-2xl"
     )}>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-5">
-        {(!root || detail) && <button aria-label={gt("Back")} data-testid="settings-back" className="rounded-md p-1.5 hover:bg-accent" onClick={() => detail ? setDetail(undefined) : setSection(advanced ? "overview" : returnPage)}><ChevronLeft className="size-4"/></button>}
-        <h2 className="flex-1 text-sm font-semibold">{root && detail ? titles[detail] : root ? gt("Settings") : advanced ? gt("Advanced") : currentLabel}</h2>
+        {(!root || detail) && <button aria-label={gt("Back")} data-testid="settings-back" className="rounded-md p-1.5 hover:bg-accent" onClick={() => detail ? setDetail(undefined) : setSection("overview")}><ChevronLeft className="size-4"/></button>}
+        <h2 className="flex-1 text-sm font-semibold">{root && detail ? titles[detail] : root ? gt("Settings") : currentLabel}</h2>
         <button data-testid="settings-back-to-app" aria-label={gt("Close settings")} onClick={close} className="rounded-md p-1.5 hover:bg-accent"><X className="size-4"/></button>
       </header>
-      <div key={section} className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">
-        {root ? detail === "exclusions" ? (!isSettingsSectionHidden("privacy") && <div className="pt-4"><PrivacySection exclusionsOnly/></div>)
-          : detail === "retention" ? (!isSettingsSectionHidden("storage") && <div className="pt-4"><DiskUsageSection compact/></div>)
-          : isSettingsSectionHidden("recording") ? compact(() => {}, false)
-          : <RecordingSettings section="screen" overview={compact} detail={detail}
-              onDetail={isSettingsSectionHidden("privacy") && detail === "screen" ? undefined : setDetail}/>
-          : advanced ? <>
-        <PopoverPrimitive.Root open={!!searchQuery}>
-          <PopoverPrimitive.Trigger asChild>
+      {searchOpen && <div className="px-5">
+        <PopoverPrimitive.Root open={!!searchQuery} onOpenChange={open => { if (!open) setSearchQuery(""); }}>
+          <PopoverPrimitive.Anchor asChild>
             <div className="py-2">
               <SettingsSearchInput
                 ref={searchInputRef}
@@ -524,7 +521,7 @@ function SettingsContent() {
                 translucent={false}
               />
             </div>
-          </PopoverPrimitive.Trigger>
+          </PopoverPrimitive.Anchor>
           <PopoverPrimitive.Portal>
             <PopoverPrimitive.Content
               align="start"
@@ -546,14 +543,14 @@ function SettingsContent() {
             </PopoverPrimitive.Content>
           </PopoverPrimitive.Portal>
         </PopoverPrimitive.Root>
-
-
-          {navGroups.map(group => group.items.length > 0 && <div key={group.label}>
-            {heading(group.label)}
-            {group.items.map(item => <button key={item.id} data-testid={`settings-nav-${item.id}`} onClick={() => visit(item.id)}
-              className="flex w-full items-center gap-2.5 rounded-md border-b border-border/70 px-1 py-2.5 text-sm font-medium hover:bg-accent [&_svg]:text-muted-foreground">{item.icon}{item.label}<ChevronLeft className="ml-auto size-4 rotate-180"/></button>)}
-          </div>)}
-        </> : !hidden && <div className="pt-4">{renderSection()}</div>}
+      </div>}
+      <div key={section} className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">
+        {root ? detail === "exclusions" ? (!isSettingsSectionHidden("privacy") && <div className="pt-4"><PrivacySection exclusionsOnly/></div>)
+          : detail === "retention" ? (!isSettingsSectionHidden("storage") && <div className="pt-4"><DiskUsageSection compact/></div>)
+          : isSettingsSectionHidden("recording") ? compact(() => {}, false)
+          : <RecordingSettings section="screen" overview={compact} detail={detail}
+              onDetail={isSettingsSectionHidden("privacy") && detail === "screen" ? undefined : setDetail}/>
+          : !hidden && <div className="pt-4">{renderSection()}</div>}
       </div>
     </section>
   </div>;
