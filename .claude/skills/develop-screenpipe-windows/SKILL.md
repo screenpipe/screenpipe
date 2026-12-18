@@ -58,8 +58,13 @@ one-time image build is required.
      `./infra/windows-dev-image/build.sh` so `C:\spdev` and `sccache` stay warm.
 6. Test observable behavior, including every branch of the product invariant,
    rather than merely proving compilation or matching source text.
-7. Record the VM-owned console desktop and upload durable logs, native exit
-   code, video, and exact tested SHA before delivery.
+7. Record a **focused 4–180s feature demonstration** (`record-acceptance-demo.ps1`)
+   ONLY after builds and tests succeed — **never** record during `git fetch`,
+   Rust compilation, or background Codex execution. The video must visibly show
+   the actual feature working on the console desktop (app window, installer,
+   service transition, or live before/after walkthrough); `autonomous-worker.ps1`
+   verifies `acceptance.mp4` with `ffprobe.exe` and rejects missing or `>180s`
+   recordings before delivery.
 8. When delivery is authorized, the VM uses its GitHub App installation to
    push a branch in the installed repository, create the PR, and
    updates its body with the durable video link and tested SHA.
