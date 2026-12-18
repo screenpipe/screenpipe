@@ -146,3 +146,57 @@ describe("desktop moment search", () => {
     expect(localFetch).not.toHaveBeenCalled();
   });
 });
+
+describe("message evidence", () => {
+  beforeEach(() => { localFetch.mockReset(); runAgent.mockReset(); });
+  const unrelated = { ...screen, content: { ...screen.content, text: "Messages · Shruti · #general · Hello team", app_name: "Slack" } };
+  const direct = { ...screen, content: { ...screen.content, frame_id: 44, app_name: "Slack", text: "Shruti  4:10 PM  Let's meet on Monday." } };
+  const parsed = { type: "Parsed", content: { ...screen.content, frame_id: 45, items: [
+    { kind: "message", actor: "Alex", body: "Ask Shruti" },
+    { kind: "message", actor: "Shruti Shah", body: "See you on Monday." },
+  ] } };
+
+  it("uses the author on fallback, even when only one source succeeds", async () => {
+    runAgent.mockRejectedValue(new Error("offline"));
+    localFetch.mockImplementation(async url => {
+      expect(new URL(url, "http://localhost").searchParams.get("q")).toBe("shruti");
+      if (url.includes("content_type=parsed")) return Response.json({ data: [parsed] });
+      throw new Error("busy");
+    });
+    const result = await searchWithScreenpipeAuto("messages of shruti", scope, signal(), vi.fn());
+    expect(result.moments.map(m => m.excerpt)).toEqual(["Shruti Shah: See you on Monday."]);
+    expect(result.partial).toBe(true);
+  });
+
+  it("rejects sidebar names, repeated frames and unrelated citations even during streaming", async () => {
+    const onHits = vi.fn(), activity = vi.fn();
+    runAgent.mockImplementation(async ({ onEvent }) => {
+      onEvent({ type: "tool_execution_start", toolName: "search_captures", args: { kind: "screen", query: "Shruti" } });
+      onEvent({ type: "tool_execution_end", toolName: "search_captures", result: { details: {
+        searched: true, hits: [unrelated, direct, { ...direct, content: { ...direct.content, frame_id: 46 } }, audio]
+          .map((row, i) => ({ row, ref: String(i) })),
+      } } });
+      return '{"refs":["0","1","2","3"]}';
+    });
+    const result = await searchWithScreenpipeAuto("messages from Shruti", scope, signal(), onHits, activity);
+    expect(activity.mock.calls[0][0]).toContain("Shruti");
+    expect(onHits.mock.calls[0][0].map((m: {id:string}) => m.id)).toEqual(["screen-44"]);
+    expect(result.moments.map(m => m.id)).toEqual(["screen-44"]);
+  });
+});
+
+it("looks for a matching Messages conversation even when the agent checked only parsed messages", async () => {
+  runAgent.mockImplementation(async ({ onEvent }) => {
+    onEvent({ type: "tool_execution_end", toolName: "search_captures",
+      result: { details: { searched: true, hits: [] } } });
+    return '{"refs":[]}';
+  });
+  localFetch.mockImplementation(async url => Response.json({
+    data: url.includes("window_name=shruti") ? [1, 2].map(frame_id => ({
+      type: "OCR", content: { ...screen.content, frame_id, app_name: "Messages",
+        window_name: "Shruti Shah", text: "Other contacts and recent chats" },
+    })) : [],
+  }));
+  const result = await searchWithScreenpipeAuto("messages of Shruti", scope, signal(), vi.fn());
+  expect(result.moments.map(m => m.excerpt)).toEqual(["Shruti Shah"]);
+});

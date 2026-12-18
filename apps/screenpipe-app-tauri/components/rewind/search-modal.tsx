@@ -607,6 +607,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
       : "modal";
   const { isMac } = usePlatform();
   const [query, setQuery] = useState("");
+  const [searchSteps, setSearchSteps] = useState<string[]>([]);
   const [momentSearch, setMomentSearch] = useState<MomentSearchState | null>(null);
   const [selectedMomentId, setSelectedMomentId] = useState<string>();
   const [expandedAudioId, setExpandedAudioId] = useState<string>();
@@ -818,12 +819,15 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     momentRequest.current = controller;
     setSelectedMomentId(undefined);
     setExpandedAudioId(undefined);
+    setSearchSteps([]);
     setMomentSearch({ phase: "finding", moments: [] });
     focusInput();
     const scope = { screenOnly: contentFilter === "screen", app: appFilter, domain: domainFilter, date: timeFilter, ...filters };
     try {
       const result = await searchWithScreenpipeAuto(query, scope, controller.signal, moments => {
         if (!controller.signal.aborted) setMomentSearch({ phase: "searching", moments });
+      }, step => {
+        if (!controller.signal.aborted) setSearchSteps(steps => [...steps, step]);
       });
       if (!controller.signal.aborted) setMomentSearch(result);
     } catch {
@@ -2596,12 +2600,13 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   };
 
   const renderFrameCard = ({
-    result, index, navIndex, momentId, isActive, active, group, highlightTerms, onSelect, onHover, onUnavailable,
+    result, index, navIndex, excerpt, momentId, isActive, active, group, highlightTerms, onSelect, onHover, onUnavailable,
   }: {
     result: Pick<SearchMatch, "frame_id" | "timestamp" | "app_name" | "window_name" | "url" | "text_positions">;
     index: number;
     navIndex?: number;
     momentId?: string;
+    excerpt?: string;
     isActive: boolean;
     active: boolean;
     group?: SearchMatchGroup;
@@ -2681,6 +2686,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             {result.app_name}
           </p>
         </div>
+        {excerpt && <p className="mx-2 mb-2 line-clamp-2 text-xs leading-4 text-muted-foreground" title={excerpt}>{excerpt}</p>}
       </div>
     );
   };
@@ -2796,6 +2802,20 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     const busy = state.phase === "finding" || state.phase === "searching";
     return (
       <>
+        {(busy || searchSteps.length > 0) && (
+          <details className="group mx-2 my-1 text-xs text-muted-foreground">
+            <summary className="flex items-center gap-2 cursor-pointer py-1.5 hover:text-foreground">
+              {busy ? <Loader2 aria-hidden size={14} className="shrink-0 motion-safe:animate-spin" /> : <Search aria-hidden size={14} />}
+              <span role="status" className="truncate">
+                {busy ? searchSteps.at(-1) || ui("Starting search…") : ui("Search activity")}
+              </span>
+              {searchSteps.length > 0 && <span aria-hidden className="shrink-0 group-open:rotate-90">›</span>}
+            </summary>
+            <ol className="ml-1.5 border-l pl-3">
+              {searchSteps.map((step, index) => <li key={index} className="py-1 break-words">{step}</li>)}
+            </ol>
+          </details>
+        )}
         {state.partial && <p role="status" className="px-2 pt-2 text-xs text-muted-foreground">{ui("Some captures could not be searched")}</p>}
         {!busy && !orderedMoments.length && (
           <EmptyMessage
@@ -2809,7 +2829,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
           <div>
             <div data-frame-grid className="grid gap-2.5" style={FRAME_GRID_STYLE}>
               {screenMoments.map((moment, index) => renderFrameCard({
-                result: momentFrames[index],
+                result: momentFrames[index], excerpt: moment.excerpt,
                 index, momentId: moment.id, isActive: selectedMoment?.id === moment.id,
                 active: true, highlightTerms: [],
                 onSelect: () => openMoment(moment),
@@ -3818,14 +3838,9 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             {momentSearch && (
               <>
                 <span role="status" className="flex items-center gap-1.5">
-                  {momentSearch.phase === "finding" || momentSearch.phase === "searching" ? (
-                    <>
-                      <Loader2 aria-hidden="true" size={12} className="shrink-0 motion-safe:animate-spin" />
-                      {ui("Searching…")}
-                    </>
-                  ) : {
+                  {momentSearch.phase === "finding" || momentSearch.phase === "searching" ? null : {
                     complete: ui("AI results"),
-                    fallback: momentSearch.quotaReached ? ui("AI limit reached · Related matches") : ui("Related matches"),
+                    fallback: momentSearch.quotaReached ? ui("AI limit reached · Saved matches") : ui("AI unavailable · Saved matches"),
                     error: ui("Search unavailable"),
                   }[momentSearch.phase]}
                 </span>
