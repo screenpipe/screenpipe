@@ -126,26 +126,29 @@ struct TimelineRootView: View {
                     .padding(.bottom, 120)
             }
 
-            if model.showMeetings {
-                Color.black.opacity(0.10)
-                    .contentShape(Rectangle())
-                    .onTapGesture { model.showMeetings = false }
+            if model.showMeetings || model.showAudioTranscript {
+                if model.showMeetings {
+                    Color.black.opacity(0.10)
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.showMeetings = false }
+                }
                 GeometryReader { proxy in
                     // Leave the centered toolbar intact. Narrow windows put the drawer below it.
                     let room = (proxy.size.width - (embedded ? 300 : 390)) / 2 - 24
                     let compact = room < 360
-                    TimelineMeetingBrowser(model: model, presented: $model.showMeetings)
+                    Group {
+                        if model.showMeetings {
+                            TimelineMeetingBrowser(model: model, presented: $model.showMeetings)
+                        } else {
+                            TimelineTranscriptPanel(model: model)
+                        }
+                    }
                         .frame(maxWidth: compact ? 470 : min(470, room))
                         .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                         .padding(.top, topSafeInset + (compact ? (embedded ? 48 : 64) : 0))
                         .padding(12)
                 }
-            } else if model.showAudioTranscript {
-                TimelineTranscriptPanel(model: model)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(.top, topSafeInset + 72)
-                    .padding(.trailing, 20)
             }
         }
         .background(TimelineTheme.canvasBackground)
