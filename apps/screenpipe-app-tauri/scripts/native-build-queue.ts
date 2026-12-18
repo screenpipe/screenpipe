@@ -37,6 +37,8 @@ type BuildMode =
   | "signed"
   | "packaged-updater"
   | "test"
+  | "updater-test"
+  | "updater-release"
   | "persistence-test"
   | "persistence-release"
   | "persistence-package"
@@ -423,6 +425,8 @@ function modeLabel(mode: BuildMode): string {
     case "signed": return "signed debug-dev app build";
     case "packaged-updater": return "packaged macOS updater regression";
     case "test": return "queued native app tests";
+    case "updater-test": return "Windows on-demand updater service tests";
+    case "updater-release": return "Windows on-demand updater service release build";
     case "persistence-test": return "Windows persistence supervisor tests";
     case "persistence-release": return "Windows persistence supervisor release build";
     case "persistence-package": return "Windows persistent enterprise installer build";
@@ -465,6 +469,18 @@ async function perform(mode: BuildMode, args: string[]): Promise<number> {
       }
       return run(nativeTestCommand(args), env);
     }
+    case "updater-test":
+      return run([
+        "cargo", "test", "--manifest-path", "src-tauri/Cargo.toml",
+        "--profile", "debug-dev", "-p", "screenpipe-updater",
+        ...args,
+      ], env);
+    case "updater-release":
+      return run([
+        "cargo", "build", "--manifest-path", "src-tauri/Cargo.toml",
+        "--release", "-p", "screenpipe-updater", "--bins",
+        ...args,
+      ], env);
     case "persistence-test":
       return run([
         "cargo", "test", "--manifest-path", "src-tauri/Cargo.toml",
@@ -568,34 +584,20 @@ async function perform(mode: BuildMode, args: string[]): Promise<number> {
       const config = upstreamTemplate
         ? upstreamMachineEnterpriseConfig(updaterArtifacts)
         : unsignedEnterpriseConfig(updaterArtifacts);
-      const persistenceE2e = env.SCREENPIPE_PERSISTENCE_E2E === "1";
-      if (persistenceE2e && (
-        !env.SCREENPIPE_PERSISTENCE_E2E_PUBLIC_KEY
-        || !env.SCREENPIPE_PERSISTENCE_E2E_PUBLIC_KEY_RAW
-      )) {
+      const updaterE2e = env.SCREENPIPE_UPDATER_E2E === "1";
+      if (updaterE2e && !env.SCREENPIPE_UPDATER_E2E_PUBLIC_KEY_RAW) {
         console.error(
-          "[native-build-queue] persistence E2E requires both disposable public-key forms",
+          "[native-build-queue] updater E2E requires SCREENPIPE_UPDATER_E2E_PUBLIC_KEY_RAW",
         );
         return 2;
       }
-      const supervisorFeatures = persistenceE2e
-        ? ["--features", "persistence-updater-e2e"]
+      const updaterFeatures = updaterE2e
+        ? ["--features", "updater-e2e"]
         : [];
-      let helperExit = await run([
+      const helperExit = await run([
         "cargo", "build", "--manifest-path", "src-tauri/Cargo.toml",
-        "--release", "-p", "screenpipe-persistence-supervisor", "--bins",
-        "--target", target, ...supervisorFeatures,
-      ], env);
-      if (helperExit !== 0) return helperExit;
-      const manifestTool = findWindowsManifestTool();
-      if (!manifestTool) {
-        console.error("[native-build-queue] Windows SDK mt.exe is required");
-        return 2;
-      }
-      helperExit = await run([
-        manifestTool,
-        "-manifest", "src-tauri/windows/persistence-supervisor/persistence.manifest",
-        `-outputresource:${join(cargoTargetRoot(), target, "release", "remove-screenpipe-persistence.exe")};#1`,
+        "--release", "-p", "screenpipe-updater", "--bins",
+        "--target", target, ...updaterFeatures,
       ], env);
       if (helperExit !== 0) return helperExit;
       if (build) {
@@ -759,6 +761,8 @@ async function main(): Promise<number> {
     "signed",
     "packaged-updater",
     "test",
+    "updater-test",
+    "updater-release",
     "persistence-test",
     "persistence-release",
     "persistence-package",
@@ -770,7 +774,7 @@ async function main(): Promise<number> {
   }
 
   console.error(
-    "usage: bun scripts/native-build-queue.ts <dev|build|e2e|signed|packaged-updater|test|persistence-test|persistence-release|persistence-package|persistence-bundle|enterprise-bundle|status>",
+    "usage: bun scripts/native-build-queue.ts <dev|build|e2e|signed|packaged-updater|test|updater-test|updater-release|persistence-test|persistence-release|persistence-package|persistence-bundle|enterprise-bundle|status>",
   );
   return 2;
 }

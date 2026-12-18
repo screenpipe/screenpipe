@@ -803,7 +803,7 @@
   FileOpen $1 "$PLUGINSDIR\screenpipe-kill.ps1" w
   IfErrors ${_SP_SKIP}
     FileWriteUTF16LE /BOM $1 '$$d = "$INSTDIR"; if (-not $$d.EndsWith([char]92)) { $$d = $$d + [char]92 }$\r$\n'
-    FileWriteUTF16LE $1 'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.ToLower().StartsWith($$d.ToLower()) -and $$_.Name -ne "uninstall.exe" } | ForEach-Object { $$p = $$_.ProcessId; Stop-Process -Id $$p -Force -ErrorAction SilentlyContinue; Wait-Process -Id $$p -Timeout 5 -ErrorAction SilentlyContinue }$\r$\n'
+    FileWriteUTF16LE $1 'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.ToLower().StartsWith($$d.ToLower()) -and $$_.Name -notin @("uninstall.exe", "screenpipe-updater.exe") } | ForEach-Object { $$p = $$_.ProcessId; Stop-Process -Id $$p -Force -ErrorAction SilentlyContinue; Wait-Process -Id $$p -Timeout 5 -ErrorAction SilentlyContinue }$\r$\n'
     FileClose $1
     DetailPrint "Stopping processes from $INSTDIR..."
     ; Disable WOW64 FS redirection so System32 resolves to the real 64-bit dir.
@@ -944,15 +944,6 @@
   !ifdef SCREENPIPE_PERSISTENT_INSTALLER
     DetailPrint "Stopping the Screenpipe persistence supervisor before installation..."
     !insertmacro _SP_StopPersistenceService
-  !else
-    !ifdef SCREENPIPE_CUSTOM_ENTERPRISE_INSTALLER
-      ${If} $InstallScope == "all"
-      ${AndIf} $ExplicitAllUsers = 1
-        ; Fresh enrollment is a no-op here; an explicit repair/enrollment of an
-        ; already owned machine copy must release the packaged helper first.
-        !insertmacro _SP_StopPersistenceService
-      ${EndIf}
-    !endif
   !endif
 
   !insertmacro _SP_KillProcesses
@@ -967,6 +958,7 @@
   !insertmacro _SP_ClearLockedFile "bun.exe"
   !insertmacro _SP_ClearLockedFile "screenpipe.exe"
   !insertmacro _SP_ClearLockedFile "screenpipe-app.exe"
+  !insertmacro _SP_ClearLockedFile "screenpipe-updater.exe"
   !insertmacro _SP_ClearLockedFile "${SCREENPIPE_USER_MAIN_BINARY}"
   !insertmacro _SP_ClearLockedFile "ffmpeg.exe"
   !insertmacro _SP_ClearLockedFile "ffprobe.exe"
@@ -994,16 +986,21 @@
     CreateShortcut "$SMPROGRAMS\Remove Screenpipe Enterprise Persistence.lnk" "$INSTDIR\remove-screenpipe-persistence.exe"
   !else
     !ifdef SCREENPIPE_CUSTOM_ENTERPRISE_INSTALLER
-      ; Only an explicit all-users choice enrolls the ordinary package in
-      ; protected machine servicing. Detecting an old HKLM install is not consent.
+      ; Only system-level installs (/SPALLUSERS, "For all users", LocalSystem,
+      ; or an already enrolled updater installation) register the dormant
+      ; OnDemand ScreenpipeUpdater service. Per-user installs never register it.
+      ReadEnvStr $2 "ProgramData"
       ${If} $InstallScope == "all"
-      ${AndIf} $ExplicitAllUsers = 1
-        DetailPrint "Registering protected Screenpipe machine updates..."
-        nsExec::ExecToLog /TIMEOUT=30000 '"$INSTDIR\screenpipe-persistence-supervisor.exe" install-machine-update'
-        Pop $0
-        ${If} $0 != 0
-          MessageBox MB_OK|MB_ICONSTOP "Setup could not register protected machine updates (exit $0)." /SD IDOK
-          Abort "machine update registration failed"
+      ${AndIf} ${FileExists} "$INSTDIR\screenpipe-updater.exe"
+        ${If} $ExplicitAllUsers = 1
+        ${OrIf} ${FileExists} "$2\screenpipe\updater\enabled"
+          DetailPrint "Registering on-demand Screenpipe update service..."
+          nsExec::ExecToLog /TIMEOUT=30000 '"$INSTDIR\screenpipe-updater.exe" install'
+          Pop $0
+          ${If} $0 != 0
+            MessageBox MB_OK|MB_ICONSTOP "Setup could not register the Screenpipe update service (exit $0)." /SD IDOK
+            Abort "machine updater registration failed"
+          ${EndIf}
         ${EndIf}
       ${EndIf}
     !endif
@@ -1024,17 +1021,17 @@
   !else
     !ifdef SCREENPIPE_CUSTOM_ENTERPRISE_INSTALLER
       ReadEnvStr $2 "ProgramData"
-      ${If} ${FileExists} "$INSTDIR\screenpipe-persistence-supervisor.exe"
-      ${AndIf} ${FileExists} "$2\screenpipe\persistence\machine-update-enabled"
+      ${If} $UpdateMode <> 1
+      ${AndIf} ${FileExists} "$INSTDIR\screenpipe-updater.exe"
+      ${AndIf} ${FileExists} "$2\screenpipe\updater\enabled"
       ${AndIf} $InstalledMainBinaryName == "${MAINBINARYNAME}.exe"
-        ; The helper performs the protected, Unicode-safe exact owner/path
-        ; comparison before touching the service or marker.
-        nsExec::ExecToLog /TIMEOUT=30000 '"$INSTDIR\screenpipe-persistence-supervisor.exe" remove'
+        DetailPrint "Removing on-demand Screenpipe update service..."
+        nsExec::ExecToLog /TIMEOUT=30000 '"$INSTDIR\screenpipe-updater.exe" remove'
         Pop $0
         ${If} $0 != 0
-          MessageBox MB_OK|MB_ICONSTOP "Uninstall could not remove protected machine updates (exit $0)." /SD IDOK
-          Abort "machine update removal failed"
-          ${EndIf}
+          MessageBox MB_OK|MB_ICONSTOP "Uninstall could not remove the Screenpipe update service (exit $0)." /SD IDOK
+          Abort "machine updater removal failed"
+        ${EndIf}
       ${EndIf}
     !endif
   !endif

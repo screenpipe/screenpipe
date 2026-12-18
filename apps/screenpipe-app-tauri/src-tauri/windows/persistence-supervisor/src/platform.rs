@@ -59,9 +59,8 @@ use windows_service::service_dispatcher;
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 use crate::{
-    accepted_update_action, is_path_within, launch_decision, log_path, machine_update_marker_path,
-    marker_path, path_eq, policy_disabled_path, policy_enforcement_from_exit_code,
-    select_active_session, state_dir,
+    accepted_update_action, is_path_within, launch_decision, log_path, marker_path, path_eq,
+    policy_disabled_path, policy_enforcement_from_exit_code, select_active_session, state_dir,
     AcceptedUpdateAction, AcceptedUpdateTransaction, LaunchDecision, SnapshotFile, UpdateRequest,
     APP_EXE, INSTALLED_STATE_FILE, MAX_UPDATE_ATTEMPTS, POLICY_REFRESH_SECONDS, RECHECK_SECONDS,
     RECOVERY_SUPERVISOR_FILE, REMOVER_EXE, SERVICE_DISPLAY_NAME, SERVICE_NAME, SUPERVISOR_EXE,
@@ -129,7 +128,6 @@ pub fn run_supervisor_command() -> Result<()> {
     let args = env::args().collect::<Vec<_>>();
     match args.get(1).map(String::as_str) {
         Some("install") => install_persistence(),
-        Some("install-machine-update") => install_machine_update(),
         Some("prepare-upgrade") => prepare_upgrade(),
         Some("remove") => remove_persistence(),
         Some("watch-update") => watch_update_resilient(),
@@ -176,7 +174,6 @@ fn run_service() -> Result<()> {
     log_event("info", "service_started", "supervision active");
 
     let app_path = installed_app_path()?;
-    let update_only = machine_update_marker_matches_app(&app_path) && !marker_matches_app(&app_path);
     let mut enforce_persistence = cached_policy_enforcement();
     let mut next_policy_refresh = Instant::now();
     let mut policy_refresh_in_flight = false;
@@ -196,7 +193,7 @@ fn run_service() -> Result<()> {
             Err(error) => log_event("warn", "update_request_rejected", &error.to_string()),
         }
 
-        if !update_only && !policy_refresh_in_flight && Instant::now() >= next_policy_refresh {
+        if !policy_refresh_in_flight && Instant::now() >= next_policy_refresh {
             policy_refresh_in_flight = true;
             next_policy_refresh = Instant::now() + Duration::from_secs(POLICY_REFRESH_SECONDS);
             let policy_tx = event_tx.clone();
@@ -207,9 +204,7 @@ fn run_service() -> Result<()> {
             });
         }
 
-        if !update_only {
-            supervise_once(&app_path, enforce_persistence);
-        }
+        supervise_once(&app_path, enforce_persistence);
         match event_rx.recv_timeout(Duration::from_secs(RECHECK_SECONDS)) {
             Ok(WorkerEvent::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(WorkerEvent::Wake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -445,10 +440,6 @@ $current = ([string]$current).Split('+')[0]
 $url = $base + '/api/app-update/enterprise/windows-x86_64/' + [Uri]::EscapeDataString($current)
 $response = Invoke-RestMethod -Method Get -Uri $url -Headers $headers -TimeoutSec 15
 if (-not $response.version) { exit 22 }
-if ($env:SCREENPIPE_MACHINE_UPDATE_SIGNATURE) {
-  $signature = (Get-Content -LiteralPath $env:SCREENPIPE_MACHINE_UPDATE_SIGNATURE -Raw).Trim()
-  if (-not $response.signature -or $signature -cne ([string]$response.signature).Trim()) { exit 25 }
-}
 $packageVersion = (Get-Item -LiteralPath $env:SCREENPIPE_PERSISTENCE_PACKAGE).VersionInfo.ProductVersion
 if (-not $packageVersion) { exit 23 }
 $packageVersion = ([string]$packageVersion).Split('+')[0]
@@ -506,15 +497,11 @@ fn try_launch_persistence_update(app_path: &Path) -> Result<bool> {
     crate::validate_update_request(&request, &installed, &published, &packaged)
         .map_err(|error| error.to_string())?;
     let snapshot = create_pre_update_snapshot(app_path, &staging)?;
-    // Publishing request.json is the user's app handing off a restart. It
-    // exits immediately afterwards and may be gone before validation finishes.
-    let relaunch_profile = machine_update_marker_matches_app(app_path).then_some(profile);
     write_transaction(
         &transaction_path,
         &AcceptedUpdateTransaction {
             request,
             attempts: 0,
-            relaunch_profile,
             snapshot_version: snapshot.0,
             app_sha256: snapshot.1,
             supervisor_sha256: snapshot.2,
@@ -828,14 +815,12 @@ fn reconcile_quiescent_transaction(staging: &Path, runner_state: &Path) -> Resul
         AcceptedUpdateAction::ReconcileInstalled | AcceptedUpdateAction::ReconcileNewer => {
             finish_update(staging, runner_state)?;
             reconcile_installed_service(&app_path)?;
-            relaunch_after_machine_update(&app_path, transaction.relaunch_profile.as_deref())?;
             Ok(true)
         }
         AcceptedUpdateAction::RestoreSnapshot | AcceptedUpdateAction::Exhausted => {
             restore_pre_update_snapshot(&app_path, staging, &transaction)?;
             latch_failed_update(staging, runner_state, &transaction.request.version)?;
             reconcile_installed_service(&app_path)?;
-            relaunch_after_machine_update(&app_path, transaction.relaunch_profile.as_deref())?;
             Ok(true)
         }
         AcceptedUpdateAction::Install => Ok(false),
@@ -858,7 +843,6 @@ fn recover_accepted_transaction(staging: &Path, runner_state: &Path, reason: &st
         AcceptedUpdateAction::ReconcileInstalled | AcceptedUpdateAction::ReconcileNewer => {
             finish_update(staging, runner_state)?;
             reconcile_installed_service(&app_path)?;
-            relaunch_after_machine_update(&app_path, transaction.relaunch_profile.as_deref())?;
             log_event("warn", "update_guard_reconciled", reason);
             Ok(())
         }
@@ -868,7 +852,6 @@ fn recover_accepted_transaction(staging: &Path, runner_state: &Path, reason: &st
             restore_pre_update_snapshot(&app_path, staging, &transaction)?;
             latch_failed_update(staging, runner_state, &transaction.request.version)?;
             reconcile_installed_service(&app_path)?;
-            relaunch_after_machine_update(&app_path, transaction.relaunch_profile.as_deref())?;
             log_event("error", "update_guard_recovered", reason);
             Ok(())
         }
@@ -1008,13 +991,9 @@ fn drain_update_job(job: &OwnedHandle, deadline: Instant) -> Result<()> {
 }
 
 fn run_update_installer(staging: &Path) -> Result<()> {
-    let app_path = installed_app_path()?;
-    let mut command = Command::new(staging.join(UPDATE_PACKAGE_FILE));
-    command.args(["/S", "/UPDATE"]);
-    if machine_update_marker_matches_app(&app_path) {
-        command.arg("/SPALLUSERS");
-    }
-    let mut installer = command.spawn()?;
+    let mut installer = Command::new(staging.join(UPDATE_PACKAGE_FILE))
+        .args(["/S", "/UPDATE"])
+        .spawn()?;
     let installer_pid = installer.id();
     let deadline = Instant::now() + Duration::from_secs(INSTALLER_TIMEOUT_SECONDS);
     loop {
@@ -1538,17 +1517,7 @@ fn published_update_versions(
         .parent()
         .ok_or("installed app path has no parent directory")?
         .join("enterprise.json");
-    // The ordinary package uses the exact signature in the Enterprise updater
-    // response. The separate persistent artifact has its own detached signature.
-    let mut command = Command::new("powershell.exe");
-    command.env_remove("SCREENPIPE_MACHINE_UPDATE_SIGNATURE");
-    if machine_update_marker_matches_app(app_path) {
-        command.env(
-            "SCREENPIPE_MACHINE_UPDATE_SIGNATURE",
-            package_path.with_file_name(UPDATE_SIGNATURE_FILE),
-        );
-    }
-    let output = command
+    let output = Command::new("powershell.exe")
         .args([
             "-NoLogo",
             "-NoProfile",
@@ -1563,9 +1532,6 @@ fn published_update_versions(
         .env("SCREENPIPE_PERSISTENCE_WEB_BASE", web_base())
         .stderr(Stdio::null())
         .output()?;
-    if output.status.code() == Some(25) {
-        return Err("machine update signature differs from the published Enterprise installer".into());
-    }
     if !output.status.success() {
         return Err(format!(
             "published update check exited with {:?}",
@@ -1739,29 +1705,6 @@ fn process_identity(pid: u32) -> Option<(u32, PathBuf)> {
     ))
 }
 
-fn relaunch_after_machine_update(app_path: &Path, requesting_profile: Option<&Path>) -> Result<()> {
-    let Some(requesting_profile) = requesting_profile else {
-        return Ok(());
-    };
-    let Some(session_id) = active_interactive_session()? else {
-        return Ok(());
-    };
-    // A different user can be at the console after logoff or reboot.
-    let active_profile = user_profile_for_session(session_id)?;
-    if !active_profile.is_some_and(|active| path_eq(&active, requesting_profile))
-        || matching_process_sessions(app_path)?.contains(&session_id)
-    {
-        return Ok(());
-    }
-    let pid = launch_in_session(app_path, session_id)?;
-    log_event(
-        "info",
-        "machine_update_app_relaunched",
-        &format!("session={session_id} pid={pid}"),
-    );
-    Ok(())
-}
-
 fn launch_in_session(app_path: &Path, session_id: u32) -> Result<u32> {
     let mut user_token = HANDLE::default();
     unsafe { WTSQueryUserToken(session_id, &mut user_token) }?;
@@ -1909,56 +1852,6 @@ fn install_persistence() -> Result<()> {
         &format!("app={}", app_path.display()),
     );
     Ok(())
-}
-
-fn install_machine_update() -> Result<()> {
-    let supervisor = env::current_exe()?;
-    if supervisor.file_name() != Some(OsStr::new(SUPERVISOR_EXE)) {
-        return Err("machine update enrollment must run from the packaged supervisor".into());
-    }
-    let app_path = installed_app_path()?;
-    validate_program_files_install(&supervisor)?;
-    let program_data = env::var_os("ProgramData").ok_or("ProgramData is unavailable")?;
-    let state = state_dir(Path::new(&program_data));
-    let parent = state.parent().ok_or("machine update state has no parent")?;
-    reject_reparse_components(parent, Path::new(&program_data))?;
-    create_protected_directory(parent, false)?;
-    reject_reparse_components(&state, Path::new(&program_data))?;
-    create_protected_directory(&state, true)?;
-    protect_directory(
-        supervisor
-            .parent()
-            .ok_or("supervisor has no install directory")?,
-    )?;
-    protect_private_directory(&state)?;
-    if !marker_matches_app(&app_path) {
-        let marker = machine_update_marker_path(Path::new(&program_data));
-        fs::write(&marker, app_path.as_os_str().to_string_lossy().as_bytes())?;
-        protect_readable_file(&marker)?;
-    }
-    write_installed_state(&app_path)?;
-    let staging = state.join(UPDATE_STAGING_DIR);
-    if trusted_update_maintenance(&staging)? {
-        register_service(&supervisor)?;
-    } else {
-        create_and_start_service(&supervisor)?;
-    }
-    log_event(
-        "info",
-        "machine_update_installed",
-        &format!("app={}", app_path.display()),
-    );
-    Ok(())
-}
-
-fn machine_update_marker_matches_app(app_path: &Path) -> bool {
-    let Some(program_data) = env::var_os("ProgramData") else {
-        return false;
-    };
-    fs::read_to_string(machine_update_marker_path(Path::new(&program_data)))
-        .ok()
-        .map(|value| PathBuf::from(value.trim()))
-        .is_some_and(|expected| path_eq(&expected, app_path))
 }
 
 fn create_and_start_service(supervisor: &Path) -> Result<()> {
@@ -2135,14 +2028,10 @@ pub fn remove_persistence() -> Result<()> {
     let persistence_owner = fs::read_to_string(marker_path(Path::new(&program_data)))
         .ok()
         .is_some_and(|owner| path_eq(Path::new(owner.trim()), &expected_app));
-    let update_owner = fs::read_to_string(machine_update_marker_path(Path::new(&program_data)))
-        .ok()
-        .is_some_and(|owner| path_eq(Path::new(owner.trim()), &expected_app));
-    if !persistence_owner && !update_owner {
-        return Err("this installation does not own the machine service registration".into());
+    if !persistence_owner {
+        return Err("this installation does not own the persistence service registration".into());
     }
     remove_marker()?;
-    let _ = fs::remove_file(machine_update_marker_path(Path::new(&program_data)));
     remove_service()?;
 
     let install_dir = current
@@ -2476,9 +2365,7 @@ fn installed_app_path() -> Result<PathBuf> {
         return Ok(adjacent);
     }
     let program_data = env::var_os("ProgramData").ok_or("ProgramData is unavailable")?;
-    let marker = fs::read_to_string(marker_path(Path::new(&program_data))).or_else(|_| {
-        fs::read_to_string(machine_update_marker_path(Path::new(&program_data)))
-    })?;
+    let marker = fs::read_to_string(marker_path(Path::new(&program_data)))?;
     let app = PathBuf::from(marker.trim());
     if !app.is_file() {
         return Err(format!("installed app is missing: {}", app.display()).into());
@@ -2500,9 +2387,7 @@ fn installed_app_target_path() -> Result<PathBuf> {
         return Ok(adjacent);
     }
     let program_data = env::var_os("ProgramData").ok_or("ProgramData is unavailable")?;
-    let marker = fs::read_to_string(marker_path(Path::new(&program_data))).or_else(|_| {
-        fs::read_to_string(machine_update_marker_path(Path::new(&program_data)))
-    })?;
+    let marker = fs::read_to_string(marker_path(Path::new(&program_data)))?;
     let app = PathBuf::from(marker.trim());
     let program_files = env::var_os("ProgramFiles").ok_or("ProgramFiles is unavailable")?;
     if !is_path_within(&app, Path::new(&program_files)) {
@@ -2549,93 +2434,9 @@ fn log_event(level: &str, event: &str, detail: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
     use std::sync::Mutex;
 
     static PROGRAM_DATA_TEST: Mutex<()> = Mutex::new(());
-
-    fn run_published_signature_check(manifest_signature: &str) -> std::process::ExitStatus {
-        let root = env::temp_dir().join(format!(
-            "screenpipe-published-signature-test-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        let config = root.join("enterprise.json");
-        let signature = root.join(UPDATE_SIGNATURE_FILE);
-        fs::write(&config, br#"{"license_key":"disposable-test"}"#).unwrap();
-        fs::write(&signature, "ordinary-package-signature\n").unwrap();
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let manifest_signature = manifest_signature.to_owned();
-        let server = thread::spawn(move || {
-            for request_index in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0_u8; 4096];
-                let _ = stream.read(&mut request).unwrap();
-                let body = if request_index == 0 {
-                    r#"{"appUpdatePolicy":{"mode":"screenpipe"}}"#.to_owned()
-                } else {
-                    format!(
-                        r#"{{"version":"999.0.0","signature":"{manifest_signature}"}}"#
-                    )
-                };
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                )
-                .unwrap();
-            }
-        });
-
-        let encoded_script = base64::engine::general_purpose::STANDARD.encode(
-            PUBLISHED_UPDATE_POWERSHELL
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>(),
-        );
-        let versioned_executable =
-            Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
-        let status = Command::new("powershell.exe")
-            .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-EncodedCommand",
-                &encoded_script,
-            ])
-            .env("SCREENPIPE_PERSISTENCE_ENTERPRISE_CONFIG", &config)
-            .env(
-                "SCREENPIPE_PERSISTENCE_WEB_BASE",
-                format!("http://{address}"),
-            )
-            .env("SCREENPIPE_PERSISTENCE_APP", versioned_executable)
-            .env("SCREENPIPE_PERSISTENCE_PACKAGE", versioned_executable)
-            .env("SCREENPIPE_MACHINE_UPDATE_SIGNATURE", &signature)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        server.join().unwrap();
-        fs::remove_dir_all(root).unwrap();
-        status
-    }
-
-    #[test]
-    fn machine_update_requires_the_manifest_signature_for_the_ordinary_package() {
-        assert!(run_published_signature_check("ordinary-package-signature").success());
-        assert_eq!(
-            run_published_signature_check("different-package-signature").code(),
-            Some(25)
-        );
-    }
 
     fn acl_test_dir(parent: &Path, case: &str) -> PathBuf {
         let path = parent.join(format!(

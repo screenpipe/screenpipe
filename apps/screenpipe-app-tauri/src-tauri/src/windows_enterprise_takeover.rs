@@ -39,10 +39,11 @@ pub(crate) fn handoff_to_registered_user_install(arguments: &[String]) -> Result
 }
 
 fn handoff_to_registered_user_install_inner(arguments: &[String]) -> Result<bool, String> {
-    // Persistent Enterprise is owned by its protected supervisor and managed
-    // updater. Its marker identifies this exact executable; an unrelated HKCU
-    // ordinary registration must never redirect it out of that ownership path.
-    if crate::enterprise_persistence::installed() {
+    // Persistent Enterprise is owned by its protected supervisor, and explicit
+    // system-level installs are owned by the dormant ScreenpipeUpdater service.
+    // Their markers identify this exact executable; an unrelated HKCU ordinary
+    // registration must never redirect it out of that ownership path.
+    if crate::enterprise_persistence::installed() || crate::machine_updater::installed() {
         return Ok(false);
     }
     let registered_exe = match registered_user_enterprise_executable() {

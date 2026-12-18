@@ -2247,14 +2247,16 @@ jobs:
           ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
           ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
         run: |
+          bun run build:updater-service --target x86_64-pc-windows-msvc
           bun run build:persistence-supervisor --target x86_64-pc-windows-msvc
 
           $target = "src-tauri\target\x86_64-pc-windows-msvc\release"
+          $updater = Join-Path $target "screenpipe-updater.exe"
           $supervisor = Join-Path $target "screenpipe-persistence-supervisor.exe"
           $remover = Join-Path $target "remove-screenpipe-persistence.exe"
           $manifest = "src-tauri\windows\persistence-supervisor\persistence.manifest"
-          foreach ($path in @($supervisor, $remover, $manifest)) {
-            if (-not (Test-Path -LiteralPath $path)) { throw "Missing persistence build input: $path" }
+          foreach ($path in @($updater, $supervisor, $remover, $manifest)) {
+            if (-not (Test-Path -LiteralPath $path)) { throw "Missing Windows helper build input: $path" }
           }
 
           $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" -File |
@@ -2264,15 +2266,17 @@ jobs:
           & $mt -nologo -manifest $manifest "-outputresource:$remover;#1"
           if ($LASTEXITCODE -ne 0) { throw "mt.exe failed to embed the remover elevation manifest" }
 
+          & powershell -ExecutionPolicy Bypass -File src-tauri\sign-ssl.ps1 $updater
+          if ($LASTEXITCODE -ne 0) { throw "Could not sign on-demand updater helper" }
           & powershell -ExecutionPolicy Bypass -File src-tauri\sign-ssl.ps1 $supervisor
           if ($LASTEXITCODE -ne 0) { throw "Could not sign persistence supervisor" }
           & powershell -ExecutionPolicy Bypass -File src-tauri\sign-ssl.ps1 $remover
           if ($LASTEXITCODE -ne 0) { throw "Could not sign persistence removal tool" }
 
-          foreach ($path in @($supervisor, $remover)) {
+          foreach ($path in @($updater, $supervisor, $remover)) {
             $signature = Get-AuthenticodeSignature -LiteralPath $path
             if ($signature.Status -ne 'Valid') {
-              throw "Persistence helper signature is $($signature.Status): $path"
+              throw "Windows helper signature is $($signature.Status): $path"
             }
           }
 

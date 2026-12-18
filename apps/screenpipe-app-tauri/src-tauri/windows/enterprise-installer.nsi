@@ -632,6 +632,27 @@ Function DetectExplicitAllUsersChoice
   ${StrLoc} $1 $0 " /SPALLUSERS " ">"
   ${If} $1 != ""
     StrCpy $ExplicitAllUsers 1
+    Return
+  ${EndIf}
+  ; Services and MDM agents running as NT AUTHORITY\SYSTEM (S-1-5-18,
+  ; WinLocalSystemSid = 22) have no interactive user profile; install
+  ; machine-wide in Program Files rather than systemprofile\AppData\Local.
+  ; Ordinary elevated human administrators are NOT S-1-5-18 and stay per-user
+  ; unless /SPALLUSERS or "For all users" is explicitly chosen.
+  System::Alloc 68
+  Pop $0
+  ${If} $0 P<> 0
+    StrCpy $1 68
+    System::Call 'advapi32::CreateWellKnownSid(i 22, p 0, p r0, *i r1r1) i.r2'
+    ${If} $2 != 0
+      StrCpy $2 0
+      System::Call 'advapi32::CheckTokenMembership(p 0, p r0, *i .r2) i.r1'
+      ${If} $1 != 0
+      ${AndIf} $2 != 0
+        StrCpy $ExplicitAllUsers 1
+      ${EndIf}
+    ${EndIf}
+    System::Free $0
   ${EndIf}
 FunctionEnd
 
@@ -1255,12 +1276,12 @@ Section Install
     File /oname=${SCREENPIPE_USER_MAIN_BINARY} "${MAINBINARYSRCPATH}"
   ${Else}
     File "${MAINBINARYSRCPATH}"
+    ReadEnvStr $2 "ProgramData"
     ${If} $ExplicitAllUsers = 1
-      ; Both signed helpers are built beside the Enterprise executable before bundling.
-      !searchreplace SP_SERVICE_SOURCE "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "screenpipe-persistence-supervisor.exe"
-      !searchreplace SP_REMOVER_SOURCE "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "remove-screenpipe-persistence.exe"
-      File /oname=screenpipe-persistence-supervisor.exe "${SP_SERVICE_SOURCE}"
-      File /oname=remove-screenpipe-persistence.exe "${SP_REMOVER_SOURCE}"
+    ${OrIf} ${FileExists} "$2\screenpipe\updater\enabled"
+      ; The signed on-demand updater helper is built beside the Enterprise executable before bundling.
+      !searchreplace SP_UPDATER_SOURCE "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "screenpipe-updater.exe"
+      File /oname=screenpipe-updater.exe "${SP_UPDATER_SOURCE}"
     ${EndIf}
   ${EndIf}
 
@@ -1510,8 +1531,7 @@ Section Uninstall
   Delete "$INSTDIR\$InstalledMainBinaryName"
 
   ${If} $InstalledMainBinaryName == "${MAINBINARYNAME}.exe"
-    Delete "$INSTDIR\screenpipe-persistence-supervisor.exe"
-    Delete "$INSTDIR\remove-screenpipe-persistence.exe"
+    Delete "$INSTDIR\screenpipe-updater.exe"
   ${EndIf}
 
   ; Delete resources
