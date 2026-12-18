@@ -933,6 +933,46 @@ private func testIconChipRenders(shots: String) {
     }
 }
 
+@MainActor
+private func testDailySummaryUnderlay() {
+    let rect = NSRect(x: 0, y: 0, width: 900, height: 600)
+    let host = NSPanel(contentRect: rect.offsetBy(dx: -5000, dy: -5000),
+                       styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+    host.backgroundColor = .black
+    host.isOpaque = true
+    let material = NSVisualEffectView(frame: rect)
+    material.blendingMode = .behindWindow
+    material.material = .menu
+    host.contentView?.addSubview(material)
+    host.orderBack(nil)
+    let controller = TimelineWindowController()
+    defer { controller.close(); host.orderOut(nil) }
+    func place(_ underlay: Bool) {
+        expect(controller.attach(config: TimelineAPIConfig(port: 0),
+                                 hostWindowNumber: host.windowNumber, rect: rect,
+                                 hostWindowLabel: "home", underlay: underlay), "attach timeline")
+        pump(0.1)
+    }
+    place(false)
+    let child = controller.currentWindowForTesting
+    let model = controller.currentModel
+    place(true)
+    place(true) // a resize must not overwrite the original background
+    expect(!host.isOpaque && host.backgroundColor.alphaComponent == 0,
+           "Daily summary must not cover the timeline with the Home window background")
+    expect(material.isHidden, "Home's menu material must not obscure the frame")
+    expect(child?.isVisible == true && child?.parent === host, "keep native frame visible")
+    place(false)
+    expect(controller.currentModel === model && controller.currentWindowForTesting === child,
+           "closing Daily summary preserves the timeline")
+    expect(host.isOpaque && host.backgroundColor == .black && !material.isHidden,
+           "restore the original Home background")
+    place(true)
+    controller.detach()
+    expect(host.isOpaque && host.backgroundColor == .black && !material.isHidden,
+           "leaving the timeline restores the host")
+}
+
 /// Attaching is how the timeline replaces a slice of the app rather than
 /// floating as a second window, so the geometry has to be right: the child sits
 /// exactly over the rect the webview reserved, and follows the parent.
@@ -1506,6 +1546,7 @@ private func runTests() {
     }
 
     let groups: [(String, () -> Void)] = [
+        ("Daily summary underlay", testDailySummaryUnderlay),
         ("idle and hidden lifecycle", { testIdleAndHiddenLifecycle(model: model) }),
         ("no overlay swallows hit tests", { testNoOverlaySwallowsHitTests(window: window) }),
         ("first mouse reaches content", { testFirstMouseReachesContent(window: window) }),

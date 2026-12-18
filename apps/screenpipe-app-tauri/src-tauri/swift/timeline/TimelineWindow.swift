@@ -778,6 +778,33 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
     /// open the native child sits below its transparent host, so the panel can
     /// render above the timeline instead of forcing the timeline to disappear.
     private var attachedUnderlay = false
+
+    // A clear webview alone isn't enough. Home's native background and
+    // behind-window material also sit above a child ordered below the host.
+    private weak var clearHost: NSWindow?
+    private var restoreBackground: (() -> Void)?
+
+    private func setClearHost(_ host: NSWindow?) {
+        guard host !== clearHost else { return }
+        restoreBackground?()
+        restoreBackground = nil
+        clearHost = host
+        guard let host else { return }
+
+        let opaque = host.isOpaque
+        let color = host.backgroundColor
+        let materials = (host.contentView?.subviews ?? []).compactMap { $0 as? NSVisualEffectView }
+            .filter { !$0.isHidden && $0.blendingMode == .behindWindow && $0.material == .menu }
+        host.isOpaque = false
+        host.backgroundColor = .clear
+        materials.forEach { $0.isHidden = true }
+        restoreBackground = { [weak host] in
+            host?.backgroundColor = color
+            host?.isOpaque = opaque
+            materials.forEach { $0.isHidden = false }
+        }
+    }
+
     private var parentObservers: [NSObjectProtocol] = []
     /// Cancels a pending attached-window blur when focus comes back inside the
     /// overlay before the normal 300 ms dismissal debounce expires.
@@ -992,6 +1019,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         self.hostWindowNumber = host.windowNumber
         attachedRect = rect
 
+        setClearHost(underlay && hostWindowLabel == "home" ? host : nil)
         if underlay && window.isKeyWindow { host.makeKey() }
         if window.parent !== host || attachedUnderlay != underlay {
             window.parent?.removeChildWindow(window)
@@ -1129,6 +1157,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         hostWindowLabel = nil
         attachedRect = nil
         attachedUnderlay = false
+        setClearHost(nil)
         guard let window else { return }
         window.parent?.removeChildWindow(window)
         window.orderOut(nil)
@@ -1150,6 +1179,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         hostWindowLabel = nil
         attachedRect = nil
         attachedUnderlay = false
+        setClearHost(nil)
         removeKeyMonitor()
         model?.stop()
         if let window {
@@ -1161,6 +1191,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        setClearHost(nil)
         removeKeyMonitor()
         model?.stop()
         model = nil
