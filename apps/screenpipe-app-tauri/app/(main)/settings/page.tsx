@@ -30,6 +30,7 @@ import * as PopoverPrimitive from "@radix-ui/react-popover";
 import { ManagedSwitch } from "@/components/enterprise-locked-setting";
 import { commands } from "@/lib/utils/tauri";
 import { useToast } from "@/components/ui/use-toast";
+import { DiskUsageSection } from "@/components/settings/disk-usage-section";
 import { Switch } from "@/components/ui/switch";
 import { useQueryState } from "nuqs";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -179,11 +180,16 @@ function SettingsContent() {
       ? value as Page : "overview",
     serialize: value => value,
   });
+  type Detail = "screen" | "audio" | "languages" | "exclusions" | "retention";
+  const [detail, setDetail] = useState<Detail>();
+  const titles = { screen: gt("Screen recording"), audio: gt("Audio recording"), languages: gt("Languages"),
+    exclusions: gt("Exclusions"), retention: gt("Storage & retention") };
   const root = section === "overview";
   const advanced = section === "advanced";
   const hidden = !root && !advanced && isSettingsSectionHidden(section);
   const [returnPage, setReturnPage] = useState<"overview" | "advanced">("overview");
   function visit(id: Page) {
+    setDetail(undefined);
     setReturnPage(advanced ? "advanced" : "overview");
     setSection(id);
   }
@@ -471,19 +477,19 @@ function SettingsContent() {
     {(!isSettingsSectionHidden("recording") || !isSettingsSectionHidden("storage") || !isSettingsSectionHidden("privacy")) && heading(gt("Capture & privacy"))}
     {!isSettingsSectionHidden("recording") && <>
       {row(Monitor, gt("Screen recording"), settings.disableVision ? gt("Off") : settings.disableScreenshots ? gt("Text only") : settings.useAllMonitors ? gt("All displays") : settings.monitorIds?.includes("default") ? gt("Main display") : gt("Selected displays"),
-        () => visit("recording"), <ManagedSwitch className={toggleClass} aria-label={gt("Screen recording")} settingKey="disableVision"
+        () => setDetail("screen"), <ManagedSwitch className={toggleClass} aria-label={gt("Screen recording")} settingKey="disableVision"
           checked={!settings.disableVision} disabled={disabled} onCheckedChange={on => change({ disableVision: !on })}/>, "settings-nav-recording")}
       {row(Mic, gt("Audio recording"), settings.disableAudio ? gt("Off") : settings.useSystemDefaultAudio ? gt("System default") : settings.audioDevices?.join(", ") || gt("System default"),
-        () => visit("audio"), <ManagedSwitch className={toggleClass} aria-label={gt("Audio recording")} settingKey="disableAudio"
+        () => setDetail("audio"), <ManagedSwitch className={toggleClass} aria-label={gt("Audio recording")} settingKey="disableAudio"
           checked={!settings.disableAudio} disabled={disabled} onCheckedChange={on => change({ disableAudio: !on })}/>, "settings-nav-audio")}
       {row(Languages, gt("Languages"), settings.languages?.join(", ") || gt("Automatic"), () => {
-        visit("audio"); scrollToSettingsField(gt("Languages"));
+        setDetail("languages");
       })}
     </>}
     {!isSettingsSectionHidden("privacy") && row(Shield, gt("Exclusions"), rules === 1 ? gt("1 rule") : rules ? gt("{count} rules", { count: rules }) : gt("None"), () => {
-      visit("privacy"); scrollToSettingsField(gt("Content filters"));
+      setDetail("exclusions");
     }, null, "settings-nav-privacy")}
-    {!isSettingsSectionHidden("storage") && row(HardDrive, gt("Storage & retention"), preferenceValues.storage, () => visit("storage"), null, "settings-nav-storage")}
+    {!isSettingsSectionHidden("storage") && row(HardDrive, gt("Storage & retention"), preferenceValues.storage, () => setDetail("retention"), null, "settings-nav-storage")}
     <div className="mt-3">
       {row(SlidersHorizontal, gt("Advanced"), undefined, () => visit("advanced"), null, "settings-advanced")}
       {row(User, gt("Account"), undefined, () => visit("account"), null, "settings-nav-account")}
@@ -496,12 +502,17 @@ function SettingsContent() {
       root ? "max-w-[560px] border-white/15 bg-[#131416]/95 text-zinc-50" : "max-w-2xl bg-background text-foreground"
     )}>
       <header className={cn("flex h-12 shrink-0 items-center gap-2 border-b px-5", root && "border-white/10")}>
-        {!root && <button aria-label={gt("Back")} data-testid="settings-back" className="rounded p-1 hover:bg-foreground/10" onClick={() => setSection(advanced ? "overview" : returnPage)}><ChevronLeft className="size-4"/></button>}
-        <h2 className="flex-1 text-sm font-semibold">{root ? gt("Settings") : advanced ? gt("Advanced") : currentLabel}</h2>
+        {(!root || detail) && <button aria-label={gt("Back")} data-testid="settings-back" className="rounded p-1 hover:bg-foreground/10" onClick={() => detail ? setDetail(undefined) : setSection(advanced ? "overview" : returnPage)}><ChevronLeft className="size-4"/></button>}
+        <h2 className="flex-1 text-sm font-semibold">{root && detail ? titles[detail] : root ? gt("Settings") : advanced ? gt("Advanced") : currentLabel}</h2>
         <button data-testid="settings-back-to-app" aria-label={gt("Close settings")} onClick={close} className="rounded p-1 hover:bg-white/10"><X className="size-4"/></button>
       </header>
       <div key={section} className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">
-        {root ? (isSettingsSectionHidden("recording") ? compact(() => {}, false) : <RecordingSettings section="screen" overview={compact}/>) : advanced ? <>
+        {root ? detail === "exclusions" ? (!isSettingsSectionHidden("privacy") && <div className="dark pt-4"><PrivacySection exclusionsOnly/></div>)
+          : detail === "retention" ? (!isSettingsSectionHidden("storage") && <div className="dark pt-4"><DiskUsageSection compact/></div>)
+          : isSettingsSectionHidden("recording") ? compact(() => {}, false)
+          : <RecordingSettings section="screen" overview={compact} detail={detail}
+              onDetail={isSettingsSectionHidden("privacy") && detail === "screen" ? undefined : setDetail}/>
+          : advanced ? <>
         <PopoverPrimitive.Root open={!!searchQuery}>
           <PopoverPrimitive.Trigger asChild>
             <div className="py-2">

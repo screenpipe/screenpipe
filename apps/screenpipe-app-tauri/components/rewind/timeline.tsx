@@ -131,7 +131,8 @@ export default function Timeline({ embedded = false, onDismiss }: {
 
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const navBarRef = useRef<HTMLDivElement | null>(null);
-	const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null);
+	const [captionsVisible, setCaptionsVisible] = useState(true);
+  const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null);
 	const filtersRef = useRef<HTMLDivElement | null>(null);
 	const scrubberRef = useRef<HTMLDivElement | null>(null);
 	// Stable guardRefs object for Live Text click guards — refs are stable, so useMemo with empty deps is fine
@@ -1409,6 +1410,23 @@ export default function Timeline({ embedded = false, onDismiss }: {
 				<div ref={navBarRef} className={`absolute top-0 left-0 right-0 z-40 px-4 pb-4 ${embedded ? "pt-2" : "pt-[calc(env(safe-area-inset-top)+16px)]"}`}>
 					<TimelineControls
             toolsRef={setToolsHost}
+            captionsVisible={captionsVisible}
+            onToggleCaptions={() => setCaptionsVisible(value => !value)}
+            onCopyFrame={visualFrame ? async image => {
+              const device = visualFrame.devices[0];
+              const text = device?.metadata.text || device?.metadata.ocr_text;
+              if (!device || (!image && !text)) {
+                toast({ title: ui("No frame text available") });
+                return;
+              }
+              try {
+                if (image) await commands.copyFrameToClipboard(Number(device.frame_id));
+                else await commands.copyTextToClipboard(text!);
+                toast({ title: image ? ui("Copied image") : ui("Copied text") });
+              } catch {
+                toast({ title: ui("Copy failed"), variant: "destructive" });
+              }
+            } : undefined}
 						currentDate={currentDate}
 						currentTime={currentFrame ? new Date(currentFrame.timestamp) : null}
 						startAndEndDates={startAndEndDates}
@@ -1479,14 +1497,14 @@ export default function Timeline({ embedded = false, onDismiss }: {
 
 				{/* Keep speech above the time strip and away from the toolbar */}
 				<div className={`absolute bottom-28 left-1/2 w-[min(580px,90%)] -translate-x-1/2 z-[35]`}>
-					<SubtitleBar
+					{captionsVisible && <SubtitleBar
 						frames={frames}
 						currentIndex={currentIndex}
 						isPlaying={isPlaying}
 						onClick={() => setShowAudioTranscript(true)}
 						transcriptionPaused={health?.audio_pipeline?.transcription_paused && !!health?.audio_pipeline?.meeting_app}
 						meetingApp={health?.audio_pipeline?.meeting_app}
-					/>
+					/>}
 				</div>
 
 				{/* Loading/Error States - Progressive loading: only block when no frames yet */}

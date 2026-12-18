@@ -1390,7 +1390,7 @@ function HomeContent() {
             </button>
           </PopoverTrigger>
           <PopoverContent align="start" collisionPadding={12} className="z-[210] max-h-[85vh] w-60 overflow-y-auto rounded-lg p-2 text-sm [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-3 [&>button]:rounded-md [&>button]:px-3 [&>button]:py-2 [&>button:hover]:bg-muted">
-            {workflowsAvailable && <ProductSwitcher mode="screenpipe" onChange={changeMode} />}
+            {workflowsAvailable && <ProductSwitcher mode="screenpipe" onChange={mode => { setMenuOpen(false); changeMode(mode); }} />}
             <div className="flex items-center justify-between border-b px-3 py-2">
               {ui("Recording")}
               <RecordingStatus {...recordingStatusProps} openRequested={showRecordingControls} isTranslucent={false} />

@@ -1764,7 +1764,9 @@ function HighFpsCard({
 
 type RecordingSettingsSection = "audio" | "screen";
 
-export function RecordingSettings({ section, overview }: {
+export function RecordingSettings({ section, overview, detail, onDetail }: {
+  detail?: "screen" | "audio" | "languages";
+  onDetail?: (page: "languages" | "exclusions") => void;
   section: RecordingSettingsSection;
   overview?: (change: (update: Partial<Pick<SettingsStore, "disableAudio" | "disableVision">>) => void, pending: boolean) => React.ReactNode;
 }) {
@@ -2241,7 +2243,7 @@ export function RecordingSettings({ section, overview }: {
 
   useEffect(() => {
     // Opening the overview must never reconcile the user's device list.
-    if (overview) return;
+    if (overview && !detail) return;
     const loadDevices = async () => {
       try {
         // Fetch monitors using Tauri command
@@ -2262,6 +2264,7 @@ export function RecordingSettings({ section, overview }: {
         setAvailableAudioDevices(audioDevices);
         if (!monitors.length || !audioResult.data) return;
 
+        if (overview) return;
         // Update monitors — match by stable ID, with backward compat for old numeric IDs
         // and fuzzy fallback when only position changed (name+resolution still match)
         const availableStableIds = monitors.map((m) => m.stableId);
@@ -2339,7 +2342,7 @@ export function RecordingSettings({ section, overview }: {
 
     loadDevices();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [detail]);
 
   // Enhanced validation for specific fields
   const validateDeepgramApiKey = useCallback((apiKey: string): FieldValidationResult => {
@@ -2733,9 +2736,70 @@ Your screen is a pipe. Everything you see, hear, and type flows through it. Scre
     handleSettingsChange({ ignoredMeetingApps: next }, true);
   };
 
-  // The compact controls share the recorder's save queue and restart rules.
+  // Keep the summary and its capture pages on the same settings write queue.
+  // The advanced screens below still own per-device tuning and diagnostics.
+  const selectClass = "max-w-[56%] rounded-md border border-white/15 bg-zinc-900 px-2 py-1 text-sm";
+  const line = "flex min-h-12 w-full items-center justify-between gap-3 border-b border-white/10 text-sm";
+  const switchClass = "data-[state=checked]:bg-[#c6ff37] [&>span]:bg-white [&>span[data-state=checked]]:bg-black data-[state=unchecked]:bg-zinc-600";
   if (overview) return <>
-    {overview(handleSettingsChange, hasUnsavedChanges)}
+    {!detail ? overview(handleSettingsChange, hasUnsavedChanges) : (
+      <div ref={sectionRootRef} data-testid={`section-settings-${detail}`}>
+        {detail === "screen" && <>
+          <label className={line}>{ui("Screen recording")}
+            <ManagedSwitch className={switchClass} settingKey="disableVision" checked={!settings.disableVision}
+              onCheckedChange={enabled => handleSettingsChange({ disableVision: !enabled })}/>
+          </label>
+          <label className={line}>{ui("Record")}
+            <select className={selectClass} value={settings.useAllMonitors ? "all" : settings.monitorIds.length === 1 ? settings.monitorIds[0] : "custom"}
+              onChange={event => {
+                const value = event.target.value;
+                handleSettingsChange(value === "all" ? { useAllMonitors: true } : { useAllMonitors: false, monitorIds: [value] });
+              }}>
+              <option value="all">{ui("All displays")}</option>
+              <option value="default">{ui("Main display")}</option>
+              {settings.monitorIds.length !== 1 && <option disabled value="custom">{ui("Selected displays")}</option>}
+              {availableMonitors.map(m => <option key={m.stableId} value={m.stableId}>{m.name} · {m.width} × {m.height}</option>)}
+            </select>
+          </label>
+          {onDetail && <button className={line} onClick={() => onDetail("exclusions")}>{ui("Exclusions")}<span className="text-zinc-400">{ui("Apps & websites")} ›</span></button>}
+          <p className="my-4 text-sm text-zinc-400">{ui("Changes apply to new recordings. Your existing timeline stays available.")}</p>
+        </>}
+        {detail === "audio" && <>
+          <label className={line}>{ui("Audio recording")}
+            <ManagedSwitch className={switchClass} settingKey="disableAudio" checked={!settings.disableAudio}
+              onCheckedChange={enabled => handleDisableAudioChange(!enabled)}/>
+          </label>
+          <label className={line}>{ui("System default devices")}
+            <ManagedSwitch className={switchClass} settingKey="useSystemDefaultAudio" checked={settings.useSystemDefaultAudio ?? true}
+              onCheckedChange={enabled => handleSettingsChange({ useSystemDefaultAudio: enabled })}/>
+          </label>
+          {!settings.useSystemDefaultAudio && ["input", "output"].map(kind => {
+            const devices = availableAudioDevices.filter(d => getAudioDeviceType(d.name) === kind);
+            return <div key={kind}>
+              <h3 className="mt-4 text-xs text-zinc-400">{kind === "input" ? ui("Microphone") : ui("System audio")}</h3>
+              {!devices.length && <p className="py-2 text-sm">{ui("No devices available")}</p>}
+              {devices.map(device => <label key={device.name} className={line}>
+                {getAudioDeviceDisplayName(device.name)}
+                <Switch className={switchClass} checked={settings.audioDevices.includes(device.name)}
+                  onCheckedChange={() => handleAudioDeviceChange(device.name)}/>
+              </label>)}
+            </div>;
+          })}
+          <button className={line} onClick={() => onDetail?.("languages")}>{ui("Languages")}<span className="text-zinc-400">{languageTriggerLabel} ›</span></button>
+        </>}
+        {detail === "languages" && <>
+          <label className={line}>{ui("Spoken language")}
+            <select className={selectClass} value={settings.languages.length > 1 ? "multiple" : settings.languages[0] ?? ""}
+              onChange={e => handleSettingsChange({ languages: e.target.value ? [e.target.value] : [] })}>
+              <option value="">{ui("Automatic")}</option>
+              {settings.languages.length > 1 && <option disabled value="multiple">{languageTriggerLabel}</option>}
+              {supportedLanguageOptions.map(language => <option key={language.code} value={language.code}>{language.name}</option>)}
+            </select>
+          </label>
+          <p className="mt-4 text-sm text-zinc-400">{ui("Use Automatic if you switch languages. Choose a language to improve transcription when you usually speak just one.")}</p>
+        </>}
+      </div>
+    )}
     {hasUnsavedChanges && (
       <Button className="sticky bottom-2 w-full" disabled={isUpdating || Object.keys(validationErrors).length > 0}
         onClick={handleUpdate} data-testid="recording-settings-apply-restart">
