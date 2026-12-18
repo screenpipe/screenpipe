@@ -253,6 +253,7 @@ final class TimelineViewModel: ObservableObject {
     @Published private(set) var isLoading = true
     @Published private(set) var isNavigating = false
     @Published private(set) var isResolvingExternalNavigation = false
+    @Published var showMeetings = false
     @Published var showAudioTranscript = false
     @Published var showSubtitles = true
     @Published var activePopoverGroupIndex: Int?

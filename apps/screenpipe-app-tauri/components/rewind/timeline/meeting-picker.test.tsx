@@ -63,8 +63,25 @@ describe("timeline meeting picker", () => {
 		render(<MeetingPicker meetings={[previous, meeting]} selectedMeeting="all" day={meeting.startTime}
 			onMeetingChange={vi.fn()} onTranscript={transcript} />);
 		fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
-		fireEvent.click(screen.getByText("Transcript"));
+		fireEvent.click(screen.getByText("Elena"));
 		expect(transcript).toHaveBeenCalledWith("call");
+	});
+
+	it("keeps the day picker in the drawer and jumps with the clock without opening a transcript", () => {
+		const change = vi.fn();
+		const transcript = vi.fn();
+		const move = vi.fn();
+		render(<MeetingPicker meetings={[meeting]} selectedMeeting="all" day={meeting.startTime}
+			onDayChange={move} atEnd onMeetingChange={change} onTranscript={transcript} />);
+		fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
+		expect(screen.getByRole("dialog", { name: "Meetings" })).toHaveTextContent("1 Meeting · 15 min");
+		expect(screen.getByRole("button", { name: "Next day" })).toBeDisabled();
+		fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+		expect(move).toHaveBeenCalledWith(-1);
+		fireEvent.click(screen.getByRole("button", { name: "Show in timeline" }));
+		expect(change).toHaveBeenCalledWith("call");
+		expect(transcript).not.toHaveBeenCalled();
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("distinguishes an empty day from an unsuccessful search", () => {

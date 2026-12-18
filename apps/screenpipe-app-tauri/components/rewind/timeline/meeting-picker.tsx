@@ -4,20 +4,23 @@
 
 import { useMemo, useState } from "react";
 import { useGT } from "gt-react";
-import { Check, ChevronRight, Search, Video, X } from "lucide-react";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ChevronLeft, ChevronRight, Clock3, Search, Users, X } from "lucide-react";
+import * as Dialog from "@radix-ui/react-dialog";
 import type { Meeting } from "@/lib/hooks/use-meetings";
 import { useUiLocale } from "@/lib/i18n/provider";
 
 export interface MeetingPickerProps {
 	meetings: Meeting[];
 	day?: Date;
+	onDayChange?: (delta: number) => void;
+	atStart?: boolean;
+	atEnd?: boolean;
 	selectedMeeting: string;
 	onMeetingChange: (id: string) => void;
 	onTranscript?: (id: string) => void;
 }
 
-export function MeetingPicker({ meetings, day, selectedMeeting, onMeetingChange, onTranscript }: MeetingPickerProps) {
+export function MeetingPicker({ meetings, day, onDayChange, atStart, atEnd, selectedMeeting, onMeetingChange, onTranscript }: MeetingPickerProps) {
 	const ui = useGT();
 	const locale = useUiLocale();
 	const [open, setOpen] = useState(false);
@@ -49,68 +52,75 @@ export function MeetingPicker({ meetings, day, selectedMeeting, onMeetingChange,
 		return entry ? [{ meeting, names, excerpt: entry.transcription }] : [];
 	}) : [], [open, calls, needle, locale]);
 
+	const minutes = (m: Meeting) => Math.max(1, Math.round((m.endTime.getTime() - m.startTime.getTime()) / 60000));
+	const iconButton = "grid size-8 shrink-0 place-items-center rounded-md hover:bg-muted disabled:opacity-30";
 	return (
-		<Popover open={open} onOpenChange={(value) => {
+		<Dialog.Root open={open} onOpenChange={value => {
 			setOpen(value);
 			if (!value) setQuery("");
 		}}>
-			<PopoverTrigger asChild>
-				<button type="button" data-testid="timeline-meetings" aria-label={ui("Meetings")} title={ui("Meetings")} className="flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium hover:bg-foreground/10 aria-expanded:bg-foreground/10">
-					<Video className="h-4 w-4" />
-					{active && <Check className="h-3 w-3" aria-label={ui("Filtered")} />}
+			<Dialog.Trigger asChild>
+				<button type="button" data-testid="timeline-meetings" aria-label={ui("Meetings")} title={ui("Meetings")}
+					className={iconButton}>
+					<Users className="size-4" fill={active ? "currentColor" : "none"} />
 				</button>
-			</PopoverTrigger>
-			<PopoverContent onWheel={(event) => event.stopPropagation()} align="end" sideOffset={10} collisionPadding={12} aria-label={ui("Meetings")}
-				className="z-[200] flex max-h-[var(--radix-popover-content-available-height)] w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-lg p-0 shadow-xl">
-				<div className="flex items-center justify-between px-4 pt-3">
-					<h2 className="text-sm font-semibold">{ui("Meetings")}</h2>
-					{day && <span className="text-xs text-muted-foreground">{day.toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric" })}</span>}
-					<button type="button" aria-label={ui("Close")} onClick={() => { setOpen(false); setQuery(""); }}
-						className="rounded-md p-1.5 hover:bg-muted"><X className="h-4 w-4" /></button>
-				</div>
-				<label className="mx-4 my-3 flex items-center gap-2 rounded-md border bg-muted/50 px-3 focus-within:ring-1 focus-within:ring-ring">
-					<Search className="h-4 w-4 text-muted-foreground" />
-					<input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
-						aria-label={ui("Search meetings")} placeholder={ui("Search speakers or transcripts")}
-						className="h-9 min-w-0 flex-1 bg-transparent text-sm outline-none" />
-				</label>
-				{active && <button type="button" className="px-4 pb-3 text-left text-xs underline underline-offset-4" onClick={() => select("all")}>
-					{ui("Clear meeting filter")}
-				</button>}
-				<div className="min-h-0 divide-y overflow-y-auto overscroll-contain border-t">
-					{matches.length === 0 && <p role="status" className="p-6 text-center text-sm text-muted-foreground">
-						{calls.length ? ui("No matching meetings") : ui("No meetings detected on this day")}
-					</p>}
-					{matches.map(({ meeting, names, excerpt }) => {
-						const selected = selectedMeeting === meeting.id;
-						return (
-							<div key={meeting.id} className="flex items-center pr-2">
-							<button type="button" aria-pressed={selected}
-								onClick={() => select(selected ? "all" : meeting.id)}
-								className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left hover:bg-muted focus-visible:bg-muted aria-pressed:bg-muted">
-								<span className="shrink-0 text-xs tabular-nums">
-									{meeting.startTime.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}
-									<span className="mt-1 block text-muted-foreground">
-										{Math.max(1, Math.round((meeting.endTime.getTime() - meeting.startTime.getTime()) / 60000))} {ui("min")}
-									</span>
-								</span>
-								<span className="min-w-0 flex-1">
-									<span className="block truncate text-sm font-medium">{names}</span>
-									<span className="block truncate text-xs text-muted-foreground">{excerpt}</span>
-								</span>
-								{selected ? <Check className="h-4 w-4" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
-							</button>
-							{onTranscript && (
-								<button type="button" onClick={() => select(meeting.id, onTranscript)}
-									className="rounded-md px-2 py-2 text-xs hover:bg-muted">
-									{ui("Transcript")}
-								</button>
-							)}
+			</Dialog.Trigger>
+			<Dialog.Portal>
+				<Dialog.Overlay className="fixed inset-0 z-[199] bg-black/10" />
+				<Dialog.Content aria-describedby={undefined} onWheel={e => e.stopPropagation()}
+					className="fixed bottom-3 right-3 top-20 z-[200] flex w-[min(470px,calc(100vw-24px))] min-[1180px]:top-3 min-[1180px]:w-[min(470px,calc(50vw-220px))] flex-col overflow-hidden rounded-xl border bg-popover text-sm text-popover-foreground shadow-xl outline-none">
+					<div className="flex h-[54px] shrink-0 items-center justify-between border-b px-5">
+						<Dialog.Title className="font-semibold">{ui("Meetings")}</Dialog.Title>
+						<Dialog.Close aria-label={ui("Close")} className={iconButton}><X className="size-4" /></Dialog.Close>
+					</div>
+					<div className="flex min-h-0 flex-1 flex-col px-5">
+						{day && <div className="flex h-[58px] shrink-0 items-center justify-between font-semibold">
+							<button aria-label={ui("Previous day")} disabled={!onDayChange || atStart} onClick={() => onDayChange?.(-1)} className={iconButton}><ChevronLeft className="size-4" /></button>
+							{day.toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric" })}
+							<button aria-label={ui("Next day")} disabled={!onDayChange || atEnd} onClick={() => onDayChange?.(1)} className={iconButton}><ChevronRight className="size-4" /></button>
+						</div>}
+						{(calls.length > 0 || query) && <label className="flex items-center gap-2 rounded-lg border bg-muted/50 px-3 focus-within:ring-1 focus-within:ring-ring">
+							<Search className="size-4 text-muted-foreground" />
+							<input type="search" value={query} onChange={event => setQuery(event.target.value)}
+								aria-label={ui("Search meetings")} placeholder={ui("Find a call, person or phrase")}
+								className="h-9 min-w-0 flex-1 bg-transparent outline-none" />
+						</label>}
+						{active && <button className="pt-3 text-left text-xs underline underline-offset-4" onClick={() => select("all")}>
+							{ui("Clear meeting filter")}
+						</button>}
+						{matches.length === 0 ? <p role="status" className="m-auto p-6 text-center text-muted-foreground">
+							{calls.length ? ui("No matching meetings") : ui("No meetings detected on this day")}
+						</p> : <>
+							<div className="pb-2 pt-4 font-mono text-[11px] uppercase text-muted-foreground">
+								{matches.length} {matches.length === 1 ? ui("Meeting") : ui("Meetings")} · {matches.reduce((n, item) => n + minutes(item.meeting), 0)} {ui("min")}
 							</div>
-						);
-					})}
-				</div>
-			</PopoverContent>
-		</Popover>
+							<div key={dayKey} className="min-h-0 overflow-y-auto overscroll-contain">
+								{matches.map(({ meeting, names, excerpt }) => (
+									<div key={meeting.id} className="flex items-center gap-1 border-t hover:bg-muted data-[active=true]:bg-muted" data-active={selectedMeeting === meeting.id}>
+										<button type="button" title={onTranscript ? ui("Transcript") : ui("Show in timeline")}
+											onClick={() => select(meeting.id, onTranscript ?? onMeetingChange)}
+											className="flex h-[78px] min-w-0 flex-1 items-center gap-3 text-left focus-visible:bg-muted">
+											<span className="w-[54px] shrink-0 font-mono text-[13px]">
+												{meeting.startTime.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}
+												<span className="mt-1 block text-[11px] text-muted-foreground">{minutes(meeting)}m</span>
+											</span>
+											<span className="min-w-0 flex-1">
+												<span className="block truncate text-[15px] font-semibold">{names || ui("Meeting")}</span>
+												<span className="mt-1 block truncate text-[13px] text-muted-foreground">{excerpt}</span>
+											</span>
+											<ChevronRight className="size-4 text-muted-foreground" />
+										</button>
+										<button type="button" onClick={() => select(meeting.id)}
+											aria-label={ui("Show in timeline")} title={ui("Show in timeline")} className={iconButton}>
+											<Clock3 className="size-4 text-muted-foreground" />
+										</button>
+									</div>
+								))}
+							</div>
+						</>}
+					</div>
+				</Dialog.Content>
+			</Dialog.Portal>
+		</Dialog.Root>
 	);
 }

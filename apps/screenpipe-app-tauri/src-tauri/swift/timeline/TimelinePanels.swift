@@ -533,58 +533,107 @@ struct TimelineMeetingBrowser: View {
                 || Calendar.current.isDate($0.end, inSameDayAs: day)
         }
         let results = calls.filter { $0.matches(query, in: model.frames) }
-        VStack(spacing: 12) {
+        VStack(spacing: 0) {
             HStack {
-                Text(uiText("Meetings")).font(.headline)
+                Text(uiText("Meetings")).font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Button { presented = false } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).accessibilityLabel(uiText("Close"))
-            }
-            HStack {
-                Button { model.jumpDay(-1) } label: { Image(systemName: "chevron.left") }
-                    .disabled(model.isNavigating || model.isAtEarliest).help(uiText("Previous day"))
-                Spacer()
-                Text(day, style: .date).font(.subheadline)
-                Spacer()
-                Button { model.jumpDay(1) } label: { Image(systemName: "chevron.right") }
-                    .disabled(model.isAtToday).help(uiText("Next day"))
-            }
-            TextField(uiText("Search speakers or transcripts"), text: $query)
-                .textFieldStyle(.roundedBorder)
-            if let selected = model.filters.meetingId {
-                Button(uiText("Clear meeting filter")) { model.applyFilter(\.meetingId, selected) }
-            }
-            if results.isEmpty {
-                Text(calls.isEmpty ? uiText("No meetings detected on this day") : uiText("No matching meetings"))
-                    .foregroundStyle(.secondary).padding(.vertical, 30)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(results) { call in
-                            Divider()
-                            HStack(alignment: .top, spacing: 14) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(TimelineTheme.clockFormatter.string(from: call.start)).monospacedDigit()
-                                    Text("\(call.durationMinutes) " + uiText("min")).font(.caption).foregroundStyle(.secondary)
-                                }
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(call.speakers.joined(separator: ", ")).fontWeight(.medium).lineLimit(2)
-                                    HStack {
-                                        Button(uiText("Show in timeline")) { jump(call, transcript: false) }
-                                        Button(uiText("Transcript")) { jump(call, transcript: true) }
-                                    }.controlSize(.small)
-                                }
-                            }
+                icon("xmark", uiText("Close")) { presented = false }
+            }.padding(.horizontal, 20).frame(height: 54)
+            Divider()
+            VStack(spacing: 0) {
+                HStack {
+                    icon("chevron.left", uiText("Previous day")) { model.jumpDay(-1) }
+                        .disabled(model.isNavigating || model.isAtEarliest)
+                    Spacer()
+                    Text(day, format: .dateTime.weekday(.abbreviated).month(.abbreviated).day())
+                        .font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    icon("chevron.right", uiText("Next day")) { model.jumpDay(1) }
+                        .disabled(model.isAtToday)
+                }.frame(height: 58)
+                if !calls.isEmpty || !query.isEmpty {
+                    HStack(spacing: 9) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField(uiText("Find a call, person or phrase"), text: $query)
+                            .textFieldStyle(.plain)
+                        if !query.isEmpty {
+                            icon("xmark.circle.fill", uiText("Clear search")) { query = "" }
                         }
                     }
-                }.frame(height: min(320, CGFloat(results.count) * 84))
-            }
-        }.padding(16).frame(width: 380)
+                    .padding(.horizontal, 10).frame(height: 38)
+                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.1)))
+                }
+                if let selected = model.filters.meetingId {
+                    Button(uiText("Clear meeting filter")) { model.applyFilter(\.meetingId, selected) }
+                        .buttonStyle(.plain).padding(.top, 12)
+                }
+                if results.isEmpty {
+                    Spacer()
+                    Image(systemName: "person.2").font(.title2).padding(.bottom, 10)
+                    Text(calls.isEmpty ? uiText("No meetings detected on this day") : uiText("No matching meetings"))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                } else {
+                    let unit = results.count == 1 ? uiText("Meeting") : uiText("Meetings")
+                    Text("\(results.count) \(unit)  ·  \(results.reduce(0) { $0 + $1.durationMinutes }) \(uiText("min"))".uppercased())
+                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 18).padding(.bottom, 8)
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(results) { call in
+                                Divider()
+                                row(call)
+                            }
+                        }
+                    }.id(day.formatted(date: .numeric, time: .omitted))
+                }
+            }.padding(.horizontal, 20)
+        }
+        .frame(maxWidth: 470, maxHeight: .infinity)
         .timelinePanelSurface()
+        .contentShape(Rectangle())
+    }
+
+    private func icon(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).frame(width: 30, height: 30).contentShape(Rectangle())
+        }.buttonStyle(TimelinePlainButtonStyle()).accessibilityLabel(label).help(label)
+    }
+
+    private func row(_ call: TimelineMeeting) -> some View {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let names = call.speakers.joined(separator: ", ")
+        let preview = call.frameIndexRange.reversed().lazy
+            .filter { model.frames.indices.contains($0) }
+            .flatMap { TimelineFrames.allAudio(model.frames[$0]) }
+            .map { $0.transcription.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty && (term.isEmpty || names.localizedCaseInsensitiveContains(term) || $0.localizedCaseInsensitiveContains(term)) }
+        return HStack(spacing: 4) {
+            Button { jump(call, transcript: true) } label: {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(call.start, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute())
+                            .font(.system(size: 13, weight: .medium, design: .monospaced))
+                        Text("\(call.durationMinutes)m").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                    }.frame(width: 54, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(names.isEmpty ? uiText("Meeting") : names).font(.system(size: 15, weight: .semibold))
+                        if let preview { Text(preview).font(.system(size: 13)).foregroundStyle(.secondary) }
+                    }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                }.frame(height: 78).contentShape(Rectangle())
+            }
+            .buttonStyle(TimelinePlainButtonStyle())
+            .accessibilityLabel(uiText("Transcript"))
+            .accessibilityValue(names)
+            .help(uiText("Transcript"))
+            icon("clock", uiText("Show in timeline")) { jump(call, transcript: false) }
+        }
+        .background(model.filters.meetingId == call.id ? Color.primary.opacity(0.07) : .clear)
     }
 
     private func jump(_ call: TimelineMeeting, transcript: Bool) {
-        // Frames are newest first. The upper bound is the start of the call.
         model.filters.meetingId = call.id
         model.setIndex(call.frameIndexRange.upperBound)
         model.showAudioTranscript = transcript
