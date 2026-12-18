@@ -1038,6 +1038,7 @@ async fn main() {
     .await;
 
     let recording_state = RecordingState {
+        vision_metrics: Default::default(),
         server_lifecycle: Arc::new(tokio::sync::Mutex::new(())),
         server: Arc::new(tokio::sync::Mutex::new(None)),
         server_shutdown: Default::default(),

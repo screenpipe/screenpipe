@@ -97,6 +97,140 @@ fn audio_backlog_is_stalled(
     backlog_deep_and_old && no_recent_progress
 }
 
+fn freshness_threshold_secs() -> u64 {
+    // 60 seconds — tight enough to detect real stalls, loose enough to
+    // tolerate adaptive FPS (0.1-0.5 fps) and brief DB contention spikes.
+    // The explicit debug fault shortens only this freshness window so the E2E
+    // lane can observe the same `frame_status=stale` transition in seconds.
+    // Four seconds still leaves three 1Hz healthy confirmations after restart;
+    // a two-second window made one recovered frame expire before the pill
+    // could prove sustained recovery.
+    {
+        #[cfg(debug_assertions)]
+        {
+            if crate::event_driven_capture::e2e_capture_loop_silent_fault_started() {
+                4u64
+            } else {
+                match std::env::var("SCREENPIPE_E2E_SEED").ok() {
+                    // Cold loops wake on a five-second backstop. Eight seconds
+                    // keeps a healthy parked loop fresh while still
+                    // reproducing the pre-fix attempt-clock false stale
+                    // transition quickly.
+                    Some(seeds)
+                        if seeds
+                            .split(',')
+                            .any(|seed| seed.trim() == "focus-cold-heartbeat") =>
+                    {
+                        8u64
+                    }
+                    _ => 60u64,
+                }
+            }
+        }
+        #[cfg(not(debug_assertions))]
+        60u64
+    }
+}
+
+/// The native watcher also runs when raw-only startup omits the HTTP server.
+pub fn raw_frame_status(manager: &crate::vision_manager::VisionManager) -> &'static str {
+    frame_liveness(
+        &manager.vision_metrics().snapshot(),
+        !manager.monitor_capture_expected(),
+        crate::sleep_monitor::screen_is_locked(),
+        Utc::now().timestamp() as u64,
+        freshness_threshold_secs(),
+    )
+}
+
+fn frame_liveness(
+    vision_snap: &screenpipe_screen::MetricsSnapshot,
+    disabled: bool,
+    locked: bool,
+    now: u64,
+    threshold_secs: u64,
+) -> &'static str {
+    // Use the most recent DB write, capture attempt, or loop iteration for the
+    // basic "is alive" check. Focus-aware capture can intentionally park a
+    // non-focused display without attempts for minutes; its loop heartbeat
+    // distinguishes that healthy state from a blocked or exited task.
+    let last_frame_ts = vision_snap
+        .last_db_write_ts
+        .max(vision_snap.last_capture_attempt_ts)
+        .max(vision_snap.last_capture_loop_heartbeat_ts);
+    if disabled {
+        "disabled"
+    } else if locked {
+        "ok"
+    } else if last_frame_ts == 0 {
+        "not_started"
+    } else if vision_snap.last_raw_snapshot_ts != 0
+        && vision_snap
+            .last_raw_snapshot_write_ts
+            .saturating_sub(vision_snap.last_raw_snapshot_ts)
+            >= threshold_secs
+    {
+        // A new ledger write can contain an old cached texture. Compare the two
+        // clocks only on real JPEG writes so parked loops do not age into faults.
+        "stale"
+    } else if now.saturating_sub(last_frame_ts) < threshold_secs {
+        "ok"
+    } else {
+        "stale"
+    }
+}
+
+#[test]
+fn raw_frame_health_follows_capture_progress_across_the_database_handoff() {
+    let metrics = screenpipe_screen::PipelineMetrics::new();
+    let mut sample = metrics.snapshot();
+    let window = freshness_threshold_secs();
+    let now = window * 3;
+    let status =
+        |s: &screenpipe_screen::MetricsSnapshot| frame_liveness(s, false, false, now, window);
+    assert_eq!(status(&sample), "not_started");
+    sample.last_db_write_ts = now - window;
+    assert_eq!(status(&sample), "stale");
+    sample.last_capture_loop_heartbeat_ts = now - window + 1;
+    assert_eq!(status(&sample), "ok");
+    sample.last_capture_loop_heartbeat_ts = now - window;
+    assert_eq!(status(&sample), "stale");
+    assert_eq!(
+        frame_liveness(&sample, true, false, now, window),
+        "disabled"
+    );
+    assert_eq!(frame_liveness(&sample, false, true, now, window), "ok");
+    sample.last_capture_attempt_ts = now;
+    assert_eq!(status(&sample), "ok");
+}
+
+#[test]
+fn raw_frame_health_reused_pixels_do_not_become_fresh_on_write() {
+    let metrics = screenpipe_screen::PipelineMetrics::new();
+    let window = freshness_threshold_secs();
+    let now = window * 3;
+    let status = || frame_liveness(&metrics.snapshot(), false, false, now, window);
+    metrics
+        .last_capture_loop_heartbeat_ts
+        .store(now, Ordering::Relaxed);
+    metrics.record_raw_snapshot(now - window, now - window);
+    assert_eq!(status(), "ok", "deliberately parked capture loop");
+    metrics.record_raw_snapshot(now - window, now - 1);
+    assert_eq!(status(), "ok");
+    metrics.record_raw_snapshot(now - window, now);
+    assert_eq!(status(), "stale", "repeated old JPEG despite active loop");
+    metrics.record_raw_snapshot(now, now);
+    metrics.record_raw_snapshot(now - window, now);
+    assert_eq!(
+        status(),
+        "ok",
+        "late completion cannot regress a newer frame"
+    );
+    metrics.reset_raw_snapshot_clock();
+    assert_eq!(metrics.snapshot().last_raw_snapshot_ts, 0);
+    assert_eq!(metrics.snapshot().last_raw_snapshot_write_ts, 0);
+}
+
 // This predicate is shared by the live health route and its regression eval.
 fn vision_persistence_stalled(
     now: u64,
@@ -1247,10 +1381,6 @@ async fn health_check_inner(state: &Arc<AppState>) -> HealthCheckResponse {
         .map(|manager| manager.monitor_capture_expected())
         .unwrap_or(true);
 
-    // Use the most recent DB write, capture attempt, or loop iteration for the
-    // basic "is alive" check. Focus-aware capture can intentionally park a
-    // non-focused display without attempts for minutes; its loop heartbeat
-    // distinguishes that healthy state from a blocked or exited task.
     // Stage marker for the aggregate loop. Only meaningful alongside a stale
     // frame_status: a healthy loop overwrites it several times a second.
     let (vision_loop_stage, vision_loop_stage_entered_ts) = {
@@ -1258,10 +1388,6 @@ async fn health_check_inner(state: &Arc<AppState>) -> HealthCheckResponse {
         (stage, (ts > 0).then_some(ts))
     };
 
-    let last_frame_ts = vision_snap
-        .last_db_write_ts
-        .max(vision_snap.last_capture_attempt_ts)
-        .max(vision_snap.last_capture_loop_heartbeat_ts);
     let last_frame = if vision_snap.last_db_write_ts > 0 {
         Utc.timestamp_opt(vision_snap.last_db_write_ts as i64, 0)
             .single()
@@ -1346,38 +1472,7 @@ async fn health_check_inner(state: &Arc<AppState>) -> HealthCheckResponse {
     let audio_waiting_for_meeting = meetings_only_idle.waiting_for_meeting;
     let meeting_detector_unavailable = meetings_only_idle.detector_unavailable;
 
-    // 60 seconds — tight enough to detect real stalls, loose enough to
-    // tolerate adaptive FPS (0.1-0.5 fps) and brief DB contention spikes.
-    // The explicit debug fault shortens only this freshness window so the E2E
-    // lane can observe the same `frame_status=stale` transition in seconds.
-    // Four seconds still leaves three 1Hz healthy confirmations after restart;
-    // a two-second window made one recovered frame expire before the pill
-    // could prove sustained recovery.
-    let threshold_secs = {
-        #[cfg(debug_assertions)]
-        {
-            if crate::event_driven_capture::e2e_capture_loop_silent_fault_started() {
-                4u64
-            } else {
-                match std::env::var("SCREENPIPE_E2E_SEED").ok() {
-                    // Cold loops wake on a five-second backstop. Eight seconds
-                    // keeps a healthy parked loop fresh while still
-                    // reproducing the pre-fix attempt-clock false stale
-                    // transition quickly.
-                    Some(seeds)
-                        if seeds
-                            .split(',')
-                            .any(|seed| seed.trim() == "focus-cold-heartbeat") =>
-                    {
-                        8u64
-                    }
-                    _ => 60u64,
-                }
-            }
-        }
-        #[cfg(not(debug_assertions))]
-        60u64
-    };
+    let threshold_secs = freshness_threshold_secs();
 
     // Detect DB write stalls: capture loop is alive (heartbeat fresh) but DB
     // writes have stopped. This indicates pool exhaustion or DB lock contention
@@ -1545,19 +1640,13 @@ async fn health_check_inner(state: &Arc<AppState>) -> HealthCheckResponse {
         false
     };
 
-    let frame_status = if state.vision_disabled {
-        "disabled"
-    } else if !vision_capture_expected {
-        "disabled" // all selected displays are user-paused or asleep/inactive
-    } else if crate::sleep_monitor::screen_is_locked() {
-        "ok" // screen locked — no captures expected, not a real stall
-    } else if last_frame_ts == 0 {
-        "not_started"
-    } else if now.timestamp() as u64 - last_frame_ts < threshold_secs {
-        "ok"
-    } else {
-        "stale"
-    };
+    let frame_status = frame_liveness(
+        &vision_snap,
+        state.vision_disabled || !vision_capture_expected,
+        crate::sleep_monitor::screen_is_locked(),
+        now_ts,
+        threshold_secs,
+    );
 
     // Why vision is in that state, in terms the user can act on. Permission is
     // only ever named when the permission monitor's last known result says so.

@@ -315,6 +315,10 @@ pub struct PipelineMetrics {
     /// `/health` distinguish an intentional pixel-capture pause from a real
     /// capture failure instead of blaming OS permission for both.
     pub screenshot_capture_state: AtomicU8,
+    // Raw-only sessions have no indexed frame clock. Never advance this
+    // timestamp for UI events, an AX-only write, or a reused texture.
+    raw_snapshot_ts: AtomicU64,
+    raw_snapshot_write_ts: AtomicU64,
     /// Total number of capture operations attempted, regardless of outcome.
     /// Pair with `frames_captured` (successful persists) to detect silent loss between
     /// attempt and write — `attempts - captured - dedup_skips` over a window that should
@@ -371,6 +375,8 @@ impl PipelineMetrics {
             capture_loop_heartbeats: AtomicU64::new(0),
             loop_stage: AtomicU8::new(CaptureLoopStage::Unknown as u8),
             loop_stage_entered_ts: AtomicU64::new(0),
+            raw_snapshot_ts: AtomicU64::new(0),
+            raw_snapshot_write_ts: AtomicU64::new(0),
             screenshot_capture_state: AtomicU8::new(ScreenshotCaptureState::Enabled as u8),
             capture_attempts: AtomicU64::new(0),
             dedup_skips: AtomicU64::new(0),
@@ -378,6 +384,18 @@ impl PipelineMetrics {
             frames_corrupt_green: AtomicU64::new(0),
             db_latency_window: Mutex::new(RollingLatencyWindow::new()),
         }
+    }
+
+    pub fn reset_raw_snapshot_clock(&self) {
+        self.raw_snapshot_write_ts.store(0, Ordering::Relaxed);
+        self.raw_snapshot_ts.store(0, Ordering::Relaxed);
+    }
+
+    pub fn record_raw_snapshot(&self, captured_at: u64, written_at: u64) {
+        self.raw_snapshot_ts
+            .fetch_max(captured_at, Ordering::Relaxed);
+        self.raw_snapshot_write_ts
+            .fetch_max(written_at, Ordering::Release);
     }
 
     /// Record that a frame was captured and sent to queues.
@@ -742,6 +760,8 @@ impl PipelineMetrics {
             ocr_queue_depth: self.ocr_queue_depth.load(Ordering::Relaxed),
             video_queue_depth: self.video_queue_depth.load(Ordering::Relaxed),
             pipeline_stall_count: self.pipeline_stall_count.load(Ordering::Relaxed),
+            last_raw_snapshot_write_ts: self.raw_snapshot_write_ts.load(Ordering::Acquire),
+            last_raw_snapshot_ts: self.raw_snapshot_ts.load(Ordering::Relaxed),
             last_db_write_ts: self.last_db_write_ts.load(Ordering::Relaxed),
             last_capture_attempt_ts: self.last_capture_attempt_ts.load(Ordering::Relaxed),
             last_capture_loop_heartbeat_ts: self
@@ -808,6 +828,10 @@ pub struct MetricsSnapshot {
     pub pipeline_stall_count: u64,
     /// Unix timestamp (secs) of most recent DB write (0 = none yet)
     pub last_db_write_ts: u64,
+    /// Most recent raw JPEG source timestamp in seconds, zero before a save.
+    pub last_raw_snapshot_ts: u64,
+    /// Wall time of the last successful raw JPEG append, including cached frames.
+    pub last_raw_snapshot_write_ts: u64,
     /// Unix timestamp (secs) of most recent capture attempt (0 = none yet)
     pub last_capture_attempt_ts: u64,
     /// Unix timestamp (secs) of the most recent capture-loop iteration. This

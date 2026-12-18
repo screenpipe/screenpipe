@@ -970,6 +970,23 @@ fn record_persisted_capture(
     monitor.record_db_write(duration);
 }
 
+fn record_raw_capture(
+    aggregate: &screenpipe_screen::PipelineMetrics,
+    monitor: &screenpipe_screen::PipelineMetrics,
+    duration_ms: u64,
+    screenshot_at: Option<chrono::DateTime<Utc>>,
+) {
+    record_persisted_capture(aggregate, monitor, Duration::from_millis(duration_ms));
+    if let Some(at) = screenshot_at {
+        aggregate.record_raw_snapshot(
+            at.timestamp().max(0) as u64,
+            aggregate
+                .last_db_write_ts
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+    }
+}
+
 /// Record the mutually exclusive live OCR cache outcomes carried by a
 /// successfully persisted capture result.
 fn record_ocr_result_metrics(
@@ -1294,12 +1311,17 @@ pub(crate) async fn event_driven_capture_loop(
                         "startup capture for monitor {}: frame_id={}, dur={}ms",
                         monitor_id, result.frame_id, result.duration_ms
                     );
-                } else if let Some(PairedCaptureOutcome::Raw { duration_ms }) = output.result {
+                } else if let Some(PairedCaptureOutcome::Raw {
+                    duration_ms,
+                    screenshot_at,
+                }) = output.result
+                {
                     last_db_write = Instant::now();
-                    record_persisted_capture(
+                    record_raw_capture(
                         &vision_metrics,
                         &monitor_liveness,
-                        Duration::from_millis(duration_ms),
+                        duration_ms,
+                        screenshot_at,
                     );
                 } else if let Some(kind) = output.corrupt {
                     // Frame rejected as corrupt (black / green band) — distinct
@@ -2366,15 +2388,18 @@ pub(crate) async fn event_driven_capture_loop(
                                 output.elements_deduped,
                                 monitor_id
                             );
-                        } else if let Some(PairedCaptureOutcome::Raw { duration_ms }) =
-                            output.result
+                        } else if let Some(PairedCaptureOutcome::Raw {
+                            duration_ms,
+                            screenshot_at,
+                        }) = output.result
                         {
                             last_db_write = Instant::now();
                             correlation_ids.clear();
-                            record_persisted_capture(
+                            record_raw_capture(
                                 &vision_metrics,
                                 &monitor_liveness,
-                                Duration::from_millis(duration_ms),
+                                duration_ms,
+                                screenshot_at,
                             );
                         } else {
                             // Capture skipped — content dedup, window filter, or
