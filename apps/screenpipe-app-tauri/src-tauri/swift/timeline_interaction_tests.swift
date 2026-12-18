@@ -347,7 +347,7 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
         return
     }
     buttons = findButtons(in: panel)
-    expect(buttons.contains { $0.label == "Clear filters" }, "filters are available inside tools")
+    expect(buttons.contains { $0.label == "Filters" }, "filters are available inside tools")
     if let dailySummary = buttons.first(where: { $0.label == "daily summary" }) {
         _ = TimelineActionBridge.shared.drainEmitted()
         press(dailySummary)
@@ -389,7 +389,12 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     activate("Jump to now")
     expect(model.currentIndex != index, "pressing the control bar must move the playhead")
     resetModel(model)
+    activate("Filters")
+    pump(0.35)
+    expect(findButtons(in: panel).contains { $0.label == "Clear filters" }, "Filters shows the facet controls")
     activate("Done")
+    pump(0.35)
+    activate("Close timeline tools")
     pump(0.35)
     let existing = Set(NSApp.windows.filter(\.isVisible).map(\.windowNumber))
     activate("Meetings")

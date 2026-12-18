@@ -196,6 +196,7 @@ pub enum TimelineAction {
     OpenChat,
     ToggleSidebar,
     OpenSettings,
+    OpenShortcuts,
     TimelineWindow,
     OpenRecordingSettings,
     CopyFrame { frame_id: String },
@@ -259,6 +260,7 @@ impl TimelineAction {
             ("open_chat", _) => Self::OpenChat,
             ("toggle_sidebar", _) => Self::ToggleSidebar,
             ("open_settings", _) => Self::OpenSettings,
+            ("open_shortcuts", _) => Self::OpenShortcuts,
             ("timeline_window", _) => Self::TimelineWindow,
             ("open_recording_settings", _) => Self::OpenRecordingSettings,
             ("copy_frame", Some(id)) => Self::CopyFrame {
@@ -540,6 +542,9 @@ mod tests {
         );
         assert_eq!(TimelineAction::parse("open_search"), TimelineAction::OpenSearch);
         assert_eq!(TimelineAction::parse("open_chat"), TimelineAction::OpenChat);
+        assert_eq!(TimelineAction::parse("open_settings"), TimelineAction::OpenSettings);
+        assert_eq!(TimelineAction::parse("open_shortcuts"), TimelineAction::OpenShortcuts);
+        assert_eq!(TimelineAction::parse("timeline_window"), TimelineAction::TimelineWindow);
         assert_eq!(
             TimelineAction::parse("toggle_sidebar"),
             TimelineAction::ToggleSidebar
