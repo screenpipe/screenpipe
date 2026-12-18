@@ -977,7 +977,7 @@ private func testPanelAppearance(shots: String) {
     for dark in [false, true] {
         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let panel = TimelineMeetingBrowser(model: model, presented: .constant(true))
-        guard let rep = render(panel, size: CGSize(width: 380, height: 360)),
+        guard let rep = render(panel, size: CGSize(width: 470, height: 720)),
               let pixel = rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB) else {
             failures.append("could not inspect meeting panel appearance")
             return
@@ -1022,7 +1022,7 @@ private func testDiscoveryPanels(shots: String) {
     expect(!model.meetings.isEmpty, "fixture calls reach the meeting browser")
     if let meeting = model.meetings.first { model.setIndex(meeting.frameIndexRange.upperBound) }
     guard let calls = render(TimelineMeetingBrowser(model: model, presented: .constant(true)),
-                             size: CGSize(width: 380, height: 360)),
+                             size: CGSize(width: 470, height: 720)),
           let filters = render(TimelineFilterPicker(model: model, presented: .constant(true)),
                                size: CGSize(width: 380, height: 300)) else {
         failures.append("timeline discovery panels did not render")

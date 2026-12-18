@@ -151,6 +151,11 @@ struct TimelineKeyHandler {
 
     /// Returns true when the event was consumed.
     func handle(_ event: TimelineKeyEvent) -> Bool {
+        if model.showMeetings {
+            guard event.keyCode == TimelineKeyEvent.escape else { return false }
+            model.showMeetings = false
+            return true
+        }
         let command = event.command
         let shift = event.shift
         let option = event.option
@@ -1051,6 +1056,11 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             let key = TimelineKeyEvent(event)
+            if model.showMeetings, key.keyCode == TimelineKeyEvent.escape,
+               self.keyFocusOwner(for: event) != .other, !self.attachedUnderlay {
+                model.showMeetings = false
+                return nil
+            }
             let editingText = event.window?.firstResponder is NSTextView
                 || self.window?.firstResponder is NSTextView
             guard TimelineKeyFocusPolicy.shouldHandle(
@@ -1092,6 +1102,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) {
             [weak self] event in
             guard let self, let window = self.window, event.window === window else { return event }
+            guard !model.showMeetings else { return event }
             let scroll = TimelineScrollEvent(event)
             MainActor.assumeIsolated {
                 if scroll.isMagnify {

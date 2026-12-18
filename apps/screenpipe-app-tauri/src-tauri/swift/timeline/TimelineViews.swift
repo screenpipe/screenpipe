@@ -126,7 +126,22 @@ struct TimelineRootView: View {
                     .padding(.bottom, 120)
             }
 
-            if model.showAudioTranscript {
+            if model.showMeetings {
+                Color.black.opacity(0.10)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.showMeetings = false }
+                GeometryReader { proxy in
+                    // Leave the centered toolbar intact. Narrow windows put the drawer below it.
+                    let room = (proxy.size.width - (embedded ? 300 : 390)) / 2 - 24
+                    let compact = room < 360
+                    TimelineMeetingBrowser(model: model, presented: $model.showMeetings)
+                        .frame(maxWidth: compact ? 470 : min(470, room))
+                        .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                        .padding(.top, topSafeInset + (compact ? (embedded ? 48 : 64) : 0))
+                        .padding(12)
+                }
+            } else if model.showAudioTranscript {
                 TimelineTranscriptPanel(model: model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(.top, topSafeInset + 72)
@@ -491,7 +506,6 @@ struct TimelineControlBar: View {
     var embedded: Bool
     @State private var showCalendar = false
 
-    @State private var meetingsOpen = false
     @State private var filtersOpen = false
     @State private var showFacets = false
     @State private var showingNavigation = false
@@ -518,16 +532,15 @@ struct TimelineControlBar: View {
             divider
             searchAction
             divider
-            Button { meetingsOpen.toggle() } label: {
-                Image(systemName: model.filters.meetingId == nil ? "video" : "video.fill")
+            Button {
+                model.pause()
+                model.showMeetings = true
+            } label: {
+                Image(systemName: model.filters.meetingId == nil ? "person.2" : "person.2.fill")
             }
             .buttonStyle(TimelineControlStyle(grouped: true))
             .accessibilityLabel(uiText("Meetings"))
             .help(uiText("Meetings"))
-            .popover(isPresented: $meetingsOpen) {
-                TimelineMeetingBrowser(model: model, presented: $meetingsOpen)
-                    .endEditingBeforePopoverCloses()
-            }
             divider
             Button { showingNavigation = false; showFacets = false; filtersOpen.toggle() } label: {
                 Image(systemName: "ellipsis")
@@ -595,7 +608,7 @@ struct TimelineControlBar: View {
             ForEach(model.navigationSections, id: \.self) { id in
                 switch id {
                 case "home": tool(uiText("Chat"), "bubble.left") { route("open_section:home") }
-                case "meetings": tool(uiText("Meetings"), "video") { route("open_section:meetings") }
+                case "meetings": tool(uiText("Meetings"), "person.2") { route("open_section:meetings") }
                 case "activity": tool(uiText("Activity"), "list.bullet") { route("open_section:activity") }
                 case "pipes": tool(uiText("Automations"), "timer") { route("open_section:pipes") }
                 case "connections": tool(uiText("Connections"), "link") { route("open_section:connections") }

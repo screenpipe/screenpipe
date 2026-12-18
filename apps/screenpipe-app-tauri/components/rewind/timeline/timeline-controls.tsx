@@ -335,7 +335,9 @@ export function TimelineControls({
 					</button>
 				)}
 
-				{meetingPicker && <MeetingPicker {...meetingPicker} day={currentTime ?? currentDate} />}
+				{meetingPicker && <MeetingPicker {...meetingPicker} day={currentTime ?? currentDate}
+					onDayChange={jumpDay} atStart={isAtEarliestDate || isNavigating}
+					atEnd={isAtToday || isNavigating} />}
 
         <TimelineDailySummary currentDate={currentDate} embedded={embedded} hideTrigger openRequest={summaryRequest} />
         <Popover open={toolsOpen} onOpenChange={setToolsOpen}>

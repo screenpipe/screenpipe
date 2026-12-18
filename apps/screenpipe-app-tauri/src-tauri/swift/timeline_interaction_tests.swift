@@ -435,15 +435,16 @@ private func testControlBarButtonsRespond(window: NSWindow, model: TimelineViewM
     pump(0.35)
     activate("Close timeline tools")
     pump(0.35)
-    let existing = Set(NSApp.windows.filter(\.isVisible).map(\.windowNumber))
     activate("Meetings")
     pump(0.35)
-    let close = NSApp.windows.filter { $0.isVisible && !existing.contains($0.windowNumber) }
-        .flatMap { findButtons(in: $0) }.first { $0.label == "Close" }
-    expect(close != nil, "the Meetings button opens a dismissible meeting picker")
+    let close = findButtons(in: window).first { $0.label == "Close" }
+    expect(model.showMeetings && close != nil, "Meetings presents a drawer inside the timeline window")
     if let close { press(close) }
-
-
+    expect(!model.showMeetings, "dismiss the drawer")
+    activate("Meetings")
+    let keys = TimelineKeyHandler(model: model, embedded: true)
+    _ = keys.handle(TimelineKeyEvent(keyCode: 53, characters: ""))
+    expect(!model.showMeetings, "Escape closes Meetings first")
     resetModel(model)
 }
 
@@ -562,8 +563,7 @@ private func testMeetingTranscript(window: NSWindow, model: TimelineViewModel, s
     capture(1.5)
     press(button)
     capture(2)
-    let controls = NSApp.windows.filter { $0.isVisible && !previous.contains($0.windowNumber) }
-        .flatMap { findButtons(in: $0) }
+    let controls = findButtons(in: window)
     guard let transcript = controls.first(where: { $0.label == "Transcript" }) else {
         failures.append("missing transcript action: \(controls.map(\.label))")
         return
