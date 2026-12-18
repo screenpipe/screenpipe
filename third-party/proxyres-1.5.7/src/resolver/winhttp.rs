@@ -18,8 +18,9 @@ use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_CALLBACK_STATUS_GETPROXYFORURL_COMPLETE, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
     WINHTTP_CALLBACK_STATUS_REQUEST_ERROR, WINHTTP_FLAG_ASYNC, WINHTTP_INTERNET_SCHEME_FTP,
     WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_INTERNET_SCHEME_SOCKS, WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_PROXY_RESULT,
-    WINHTTP_STATUS_CALLBACK, WinHttpCloseHandle, WinHttpCreateProxyResolver, WinHttpFreeProxyResult,
-    WinHttpGetProxyForUrlEx, WinHttpGetProxyResult, WinHttpOpen, WinHttpSetOption, WinHttpSetStatusCallback,
+    WINHTTP_RESET_OUT_OF_PROC, WINHTTP_RESET_SCRIPT_CACHE, WINHTTP_RESET_STATE, WINHTTP_STATUS_CALLBACK,
+    WinHttpCloseHandle, WinHttpCreateProxyResolver, WinHttpFreeProxyResult, WinHttpGetProxyForUrlEx,
+    WinHttpGetProxyResult, WinHttpOpen, WinHttpResetAutoProxy, WinHttpSetOption, WinHttpSetStatusCallback,
 };
 
 use super::{Cancel, ResolverBackend};
@@ -31,15 +32,23 @@ const WINHTTP_CALLBACK_FLAG_HANDLES: u32 = 0x0000_0c00;
 
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const AUTO_PROXY_RESET_INTERVAL: Duration = Duration::from_secs(30);
-const WINHTTP_RESET_STATE: u32 = 0x0000_0001;
-const WINHTTP_RESET_SCRIPT_CACHE: u32 = 0x0000_0008;
-const WINHTTP_RESET_OUT_OF_PROC: u32 = 0x0002_0000;
 
 static LAST_AUTO_PROXY_RESET: Mutex<Option<Instant>> = Mutex::new(None);
 
-#[link(name = "winhttp")]
-unsafe extern "system" {
-    fn WinHttpResetAutoProxy(session: *mut c_void, flags: u32) -> u32;
+fn attempt_auto_proxy_reset(
+    last_reset: &mut Option<Instant>,
+    now: Instant,
+    reset: impl FnOnce() -> u32,
+) -> Result<(), u32> {
+    if last_reset.is_some_and(|last| now.duration_since(last) < AUTO_PROXY_RESET_INTERVAL) {
+        return Ok(());
+    }
+    let error = reset();
+    *last_reset = Some(now);
+    match error {
+        0 => Ok(()),
+        error => Err(error),
+    }
 }
 
 // Reset volatile proxy information for the current network and the shared
@@ -47,22 +56,15 @@ unsafe extern "system" {
 // reset calls, so concurrent recoveries coalesce here.
 fn reset_auto_proxy(session: &Handle) -> Result<(), u32> {
     let mut last_reset = LAST_AUTO_PROXY_RESET.lock().unwrap_or_else(PoisonError::into_inner);
-    if last_reset.is_some_and(|last| last.elapsed() < AUTO_PROXY_RESET_INTERVAL) {
-        return Ok(());
-    }
-    // SAFETY: The session is a valid handle returned by WinHttpOpen.
-    let error = unsafe {
-        WinHttpResetAutoProxy(
-            session.0,
-            WINHTTP_RESET_STATE | WINHTTP_RESET_SCRIPT_CACHE | WINHTTP_RESET_OUT_OF_PROC,
-        )
-    };
-    if error == 0 {
-        *last_reset = Some(Instant::now());
-        Ok(())
-    } else {
-        Err(error)
-    }
+    attempt_auto_proxy_reset(&mut last_reset, Instant::now(), || {
+        // SAFETY: The session is a valid handle returned by WinHttpOpen.
+        unsafe {
+            WinHttpResetAutoProxy(
+                session.0,
+                WINHTTP_RESET_STATE | WINHTTP_RESET_SCRIPT_CACHE | WINHTTP_RESET_OUT_OF_PROC,
+            )
+        }
+    })
 }
 
 // Owned WinHTTP handle
@@ -433,5 +435,43 @@ mod tests {
             convert_proxy_result(&result),
             format!("http://{name}:8080,http://short:80")
         );
+    }
+
+    #[test]
+    fn failed_auto_proxy_reset_is_throttled_until_interval_boundary() {
+        let start = Instant::now();
+        let mut last_reset = None;
+        let mut attempts = 0;
+
+        assert_eq!(
+            attempt_auto_proxy_reset(&mut last_reset, start, || {
+                attempts += 1;
+                123
+            }),
+            Err(123)
+        );
+        assert_eq!(last_reset, Some(start));
+
+        assert_eq!(
+            attempt_auto_proxy_reset(
+                &mut last_reset,
+                start + AUTO_PROXY_RESET_INTERVAL - Duration::from_nanos(1),
+                || {
+                    attempts += 1;
+                    0
+                }
+            ),
+            Ok(())
+        );
+        assert_eq!(attempts, 1);
+
+        assert_eq!(
+            attempt_auto_proxy_reset(&mut last_reset, start + AUTO_PROXY_RESET_INTERVAL, || {
+                attempts += 1;
+                0
+            }),
+            Ok(())
+        );
+        assert_eq!(attempts, 2);
     }
 }
