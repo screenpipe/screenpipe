@@ -8,7 +8,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const scenarios = ["mixed", "scoped", "unexpected-tool", "quota", "abort"] as const;
+const scenarios = ["mixed", "messages", "conversation", "scoped", "unexpected-tool", "quota", "abort"] as const;
 type Scenario = typeof scenarios[number];
 type ToolCall = { name: string; args: Record<string, string> };
 type ToolHit = { ref: string; kind: string; text: string };
@@ -81,6 +81,16 @@ async function evaluate(scenario: Scenario) {
       if (url.pathname === "/search") {
         assert.equal(request.headers.get("authorization"), "Bearer recorder-fixture-key");
         searches.push(url.searchParams);
+        if (scenario === "conversation") {
+          const content = { frame_id: 51, app_name: "Messages", window_name: "Chat: Shruti Shah", timestamp: stamp, text: hidden };
+          return Response.json({ data: [content, { ...content, frame_id: 52 }].map(content => ({ type: "OCR", content })) });
+        }
+        if (scenario === "messages") {
+          if (searches.length === 1) return new Response(null, { status: 503 });
+          const content = { frame_id: 91, app_name: "Slack", window_name: "#design", timestamp: "2020-06-02T12:00:00Z",
+            items: [{ kind: "message", actor: "Alex", body: hidden }, { kind: "message", actor: "Shruti", body: "Monday works." }] };
+          return Response.json({ data: [{ type: "Parsed", content }] });
+        }
         if (scenario === "abort") {
           cancel?.();
           await Bun.sleep(150);
@@ -106,6 +116,12 @@ async function evaluate(scenario: Scenario) {
       assert.deepEqual(body.tools?.map(tool => tool.function.name), ["search_captures"]);
       assert(!JSON.stringify(body).includes(filePath), "audio paths stayed local");
       assert(!JSON.stringify(body).includes(hidden), "out-of-scope content stayed local");
+      if (scenario === "conversation" && requests.length === 1) {
+        return toolReply([{ name: "search_captures", args: { kind: "screen", query: "shruti" } }]);
+      }
+      if (scenario === "messages" && requests.length === 1) {
+        return toolReply([{ name: "search_captures", args: { kind: "messages", query: "messages" } }]);
+      }
       if (scenario === "quota") {
         return Response.json({ error: { message: "credits_exhausted" } }, { status: 429 });
       }
@@ -158,7 +174,7 @@ async function evaluate(scenario: Scenario) {
   const events: PiEvent[] = [];
   const scoped = scenario === "scoped";
   child.stdin.write(`${JSON.stringify({ type: "prompt", message: JSON.stringify({
-    query: "Where did we decide to put the export button?",
+    query: scenario === "messages" || scenario === "conversation" ? "messages of shruti" : "Where did we decide to put the export button?",
     scope: { screenOnly: false, app: scoped ? "Linear" : null, domain: scoped ? "linear.app" : null,
       start: scoped ? lowerBound : null, end: scoped ? upperBound : null },
   }) })}\n`);
@@ -191,6 +207,20 @@ async function evaluate(scenario: Scenario) {
         assert.deepEqual(new Set(hits.map(hit => hit.row.type)), new Set(["OCR", "Audio"]));
         assert.equal(hits.find(hit => hit.row.type === "Audio")?.row.content.file_path, filePath);
         assert.deepEqual(JSON.parse(text ?? "{}").refs, hits.map(hit => hit.ref));
+        break;
+      case "conversation":
+        assert.equal(searches.length, 1);
+        assert.equal(searches[0].get("window_name"), "shruti");
+        assert.deepEqual(hits.map(hit => hit.row.content.text), ["Chat: Shruti Shah"]);
+        assert.deepEqual(JSON.parse(text ?? "{}").refs, ["1"]);
+        break;
+      case "messages":
+        assert.equal(searches.length, 2);
+        assert.equal(searches[1].get("content_type"), "parsed");
+        assert.equal(searches[1].get("q"), "shruti");
+        assert.equal(searches[1].get("start_time"), new Date(0).toISOString());
+        assert.deepEqual(hits.map(hit => hit.row.content.text), ["Shruti: Monday works."]);
+        assert.deepEqual(JSON.parse(text ?? "{}").refs, ["1"]);
         break;
       case "scoped":
         assert.equal(searches.length, 1);
