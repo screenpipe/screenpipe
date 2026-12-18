@@ -1324,7 +1324,7 @@ export const TimelineSlider = ({
 					{/* Memory tooltip portal */}
 					{hoveredMemoryId !== null && hoveredMemoryRect && createPortal(
 						<div
-							className="fixed z-[9999] max-w-[240px] bg-popover border border-border rounded-lg px-3 py-2 text-xs shadow-2xl pointer-events-none"
+							className="fixed z-[9999] max-w-[240px] bg-popover border border-border rounded-panel px-3 py-2 text-xs shadow-2xl pointer-events-none"
 							style={{
 								left: `${hoveredMemoryRect.x}px`,
 								top: `${hoveredMemoryRect.y}px`,
@@ -1675,7 +1675,7 @@ export const TimelineSlider = ({
 											{/* Tooltip on hover — rendered via portal to escape overflow clipping */}
 											{shouldShowTooltip && hoveredRect && createPortal(
 												<div
-													className="fixed z-[9999] w-max max-w-[280px] bg-popover border border-border rounded-lg px-3 py-2 text-xs shadow-2xl pointer-events-none"
+													className="fixed z-[9999] w-max max-w-[280px] bg-popover border border-border rounded-panel px-3 py-2 text-xs shadow-2xl pointer-events-none"
 													style={{
 														left: `clamp(80px, ${hoveredRect.x}px, calc(100vw - 80px))`,
 														top: `${hoveredRect.y}px`,
@@ -1684,7 +1684,7 @@ export const TimelineSlider = ({
 												>
 													{/* Frame thumbnail preview — fetched lazily from the local API on hover */}
 													{frameId && (
-														<div className="mb-2 w-64 aspect-video rounded-md overflow-hidden bg-muted border border-border/40">
+														<div className="mb-2 w-64 aspect-video rounded-lg overflow-hidden bg-muted border border-border/40">
 															{/* eslint-disable-next-line @next/next/no-img-element */}
 															<img
 																src={getFrameThumbnailSources(frameId).src}
@@ -1792,7 +1792,7 @@ export const TimelineSlider = ({
 			{/* Chat conversation tooltip */}
 			{hoveredChatConv && createPortal(
 				<div
-					className="fixed z-[9999] w-max max-w-[200px] bg-popover border border-border rounded-lg px-2.5 py-1.5 text-xs shadow-2xl pointer-events-none"
+					className="fixed z-[9999] w-max max-w-[200px] bg-popover border border-border rounded-panel px-2.5 py-1.5 text-xs shadow-2xl pointer-events-none"
 					style={{
 						left: `clamp(80px, ${hoveredChatConv.x}px, calc(100vw - 120px))`,
 						top: `${hoveredChatConv.y}px`,

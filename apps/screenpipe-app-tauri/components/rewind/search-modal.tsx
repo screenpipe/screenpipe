@@ -3721,7 +3721,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
           // stretched card would just paint white space under short lists.
           // Deliberately not max-h-full: the card must be free to exceed the
           // current (80px) window height, or measuring it could never grow it.
-          standalone ? "h-fit rounded-lg border border-border/50 shadow-2xl overflow-hidden" : "h-full",
+          standalone ? "h-fit rounded-panel border border-border/50 shadow-2xl overflow-hidden" : "h-full",
         )}>
         {/* Search Input — Raycast-style large input */}
         <div className={cn(
@@ -3866,7 +3866,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
       />
 
       {/* Modal */}
-      <div className="relative w-full max-w-4xl mx-4 bg-card border border-border shadow-2xl overflow-hidden rounded-lg isolate">
+      <div className="relative w-full max-w-4xl mx-4 bg-card border border-border shadow-2xl overflow-hidden rounded-panel isolate">
         {/* Search Input */}
         <div className="flex items-center gap-3 px-4 py-3 border-b border-border">
           <Search className="w-4 h-4 text-muted-foreground flex-shrink-0" />

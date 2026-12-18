@@ -1094,6 +1094,14 @@ private func testTranscriptPanel(shots: String) {
 
 @MainActor
 private func testHoverPreviewAndPopover(shots: String) {
+    let host = NSRect(x: 100, y: 50, width: 900, height: 600)
+    let corners = TimelineWindowController.outerCorners
+    expectEqual(corners(host, host, true).rawValue.nonzeroBitCount, 4, "full canvas")
+    expect(corners(host.insetBy(dx: 10, dy: 10), host, true).isEmpty, "interior canvas stays flush")
+    let lowerLeft = NSRect(origin: host.origin, size: CGSize(width: 300, height: 200))
+    expectEqual(corners(lowerLeft, host, true), .layerMinXMaxYCorner, "flipped bottom left")
+    expectEqual(corners(lowerLeft, host, false), .layerMinXMinYCorner, "bottom left")
+
     let model = populatedModel()
 
     // The preview renders before a thumbnail arrives; it must not be blank

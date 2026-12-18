@@ -299,8 +299,8 @@ struct TimelineStatusCard: View {
                 .frame(maxWidth: 320)
         }
         .padding(24)
-        .background(Rectangle().fill(Color.black.opacity(0.6)))
-        .overlay(Rectangle().stroke(TimelineTheme.border, lineWidth: 1))
+        .background(TimelineTheme.panelShape.fill(Color.black.opacity(0.6)))
+        .overlay(TimelineTheme.panelShape.strokeBorder(TimelineTheme.border))
     }
 }
 
@@ -1261,7 +1261,7 @@ struct TimelineTagToolbar: View {
                         .font(TimelineTheme.captionFont)
                         .padding(.horizontal, 6)
                         .frame(height: 24)
-                        .overlay(Rectangle().stroke(TimelineTheme.border, lineWidth: 1))
+                        .overlay(TimelineTheme.controlShape.strokeBorder(TimelineTheme.border))
                     Button(uiText("add")) {
                         let trimmed = customTag.trimmingCharacters(in: .whitespaces)
                         guard !trimmed.isEmpty else { return }
@@ -1301,8 +1301,8 @@ struct TimelineTagToolbar: View {
         }
         .padding(12)
         .frame(minWidth: 280, maxWidth: 380)
-        .background(Rectangle().fill(Color.black.opacity(0.85)))
-        .overlay(Rectangle().stroke(TimelineTheme.border, lineWidth: 1))
+        .background(TimelineTheme.panelShape.fill(Color.black.opacity(0.85)))
+        .overlay(TimelineTheme.panelShape.strokeBorder(TimelineTheme.border))
     }
 
     private var rangeLabel: String {

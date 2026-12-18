@@ -907,7 +907,11 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         window.title = uiText("timeline")
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.backgroundColor = .black
+        // The attached child covers the host's system-rounded corners. Its
+        // backing must be transparent outside the clipped SwiftUI canvas.
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        hosting.wantsLayer = true
         // The canvas is always black, so pin the appearance: under the light
         // system theme SwiftUI's default foreground is near-black and the
         // chrome disappears into the background.
@@ -1046,8 +1050,41 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
     }
 
     private func applyAttachedFrame(host: NSWindow, rect: NSRect) {
-        window?.setFrame(attachedFrame(host: host, rect: rect), display: true)
+        guard let window else { return }
+        let frame = attachedFrame(host: host, rect: rect)
+        window.setFrame(frame, display: false)
+        if let view = window.contentView, let layer = view.layer {
+            let corners = Self.outerCorners(frame: frame, host: host.frame, flipped: view.isFlipped)
+            let fullScreen = host.styleMask.contains(.fullScreen) || host.screen?.frame == host.frame
+            let radius = fullScreen || corners.isEmpty ? 0 : TimelineTheme.windowRadius
+            if layer.cornerRadius != radius || layer.maskedCorners != corners {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer.cornerCurve = .continuous
+                layer.maskedCorners = corners
+                layer.cornerRadius = radius
+                layer.masksToBounds = radius > 0
+                CATransaction.commit()
+            }
+        }
+        window.displayIfNeeded()
         updateTopSafeInset()
+    }
+
+    /// Leave interior edges flush when only part of Home hosts the timeline.
+    static func outerCorners(frame: NSRect, host: NSRect, flipped: Bool) -> CACornerMask {
+        var corners: CACornerMask = []
+        let left = abs(frame.minX - host.minX) <= 1
+        let right = abs(frame.maxX - host.maxX) <= 1
+        if abs(frame.maxY - host.maxY) <= 1 {
+            if left { corners.insert(flipped ? .layerMinXMinYCorner : .layerMinXMaxYCorner) }
+            if right { corners.insert(flipped ? .layerMaxXMinYCorner : .layerMaxXMaxYCorner) }
+        }
+        if abs(frame.minY - host.minY) <= 1 {
+            if left { corners.insert(flipped ? .layerMinXMaxYCorner : .layerMinXMinYCorner) }
+            if right { corners.insert(flipped ? .layerMaxXMaxYCorner : .layerMaxXMinYCorner) }
+        }
+        return corners
     }
 
     private func updateTopSafeInset() {
@@ -1064,7 +1101,8 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
     private func observeParent(_ host: NSWindow) {
         removeParentObservers()
         let center = NotificationCenter.default
-        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification] {
+        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification,
+                     NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
             let token = center.addObserver(forName: name, object: host, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, let rect = self.attachedRect else { return }

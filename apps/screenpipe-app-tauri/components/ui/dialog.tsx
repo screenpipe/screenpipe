@@ -49,7 +49,7 @@ const DialogContent = React.forwardRef<
       ref={ref}
       className={cn(
         // Floating work surfaces use the larger radius and retain the 1px frame.
-        "fixed left-[50%] top-[50%] z-50 grid w-[calc(100%-2rem)] max-h-[calc(100vh-2rem)] max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto rounded-lg border border-border bg-popover text-popover-foreground shadow-xl p-6 data-[state=open]:animate-dialog-fade-in data-[state=closed]:animate-dialog-fade-out",
+        "fixed left-[50%] top-[50%] z-50 grid w-[calc(100%-2rem)] max-h-[calc(100vh-2rem)] max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto rounded-panel border border-border bg-popover text-popover-foreground shadow-xl p-6 data-[state=open]:animate-dialog-fade-in data-[state=closed]:animate-dialog-fade-out",
         className
       )}
       {...props}

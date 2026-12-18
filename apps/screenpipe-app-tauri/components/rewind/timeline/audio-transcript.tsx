@@ -667,7 +667,7 @@ export function AudioTranscript({
 				cursor: isDragging ? "grabbing" : "default",
 				pointerEvents: "auto",
 			}}
-			className="audio-transcript-panel flex flex-col bg-popover border border-border rounded-lg shadow-2xl z-[100] overflow-hidden"
+			className="audio-transcript-panel flex flex-col bg-popover border border-border rounded-panel shadow-2xl z-[100] overflow-hidden"
 		>
 			{/* Header */}
 			<div
