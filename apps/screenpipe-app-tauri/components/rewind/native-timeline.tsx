@@ -212,14 +212,9 @@ export function NativeTimelineBridge({
       listen("timeline-open-chat", () => {
         void commands.showWindow("Chat");
       }),
-      listen<string>("timeline-open-settings", async ({ payload }) => {
+      listen<string>("timeline-open-settings", ({ payload }) => {
         const section = payload === "shortcuts" ? "shortcuts" : "general";
-        if (onToggleSidebar) {
-          window.dispatchEvent(new CustomEvent("open-settings", { detail: { section } }));
-        } else {
-          await commands.showWindow({ Home: { page: section } });
-          await commands.closeWindow("Main");
-        }
+        window.dispatchEvent(new CustomEvent("open-settings", { detail: { section } }));
       }),
       listen("timeline-switch-window", async () => {
         await commands.showWindow({ Home: { page: "timeline" } });
@@ -659,6 +654,7 @@ export function NativeTimeline({
   return (
     <div
       ref={hostRef}
+      data-native-underlay-host={transparentHost || undefined}
       className={`h-full w-full ${transparentHost ? "bg-transparent" : "bg-black"}`}
     >
       {attached === null && <TimelineLoading />}

@@ -264,6 +264,8 @@
   }
 
   /* When translucent sidebar is enabled on macOS, the OS handles the background */
+  /* Keep the native timeline visible beneath dialogs even with sidebar vibrancy off. */
+  :is(html, body, [data-main-shell]):has([data-native-underlay-host="true"]),
   html.macos-vibrancy,
   body.macos-vibrancy {
     background-color: transparent !important;

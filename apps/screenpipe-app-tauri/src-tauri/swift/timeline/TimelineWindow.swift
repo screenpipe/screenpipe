@@ -178,12 +178,12 @@ enum TimelineKeyFocusPolicy {
         attachedUnderlay: Bool,
         editingText: Bool
     ) -> Bool {
-        guard !editingText else { return false }
+        guard !editingText, !attachedUnderlay else { return false }
         switch focusOwner {
         case .timeline:
             return true
         case .attachedHost:
-            guard !attachedUnderlay, !event.command, !event.control else { return false }
+            guard !event.command, !event.control else { return false }
             return event.keyCode == TimelineKeyEvent.leftArrow
                 || event.keyCode == TimelineKeyEvent.rightArrow
         case .other:
@@ -992,6 +992,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         self.hostWindowNumber = host.windowNumber
         attachedRect = rect
 
+        if underlay && window.isKeyWindow { host.makeKey() }
         if window.parent !== host || attachedUnderlay != underlay {
             window.parent?.removeChildWindow(window)
             host.addChildWindow(window, ordered: underlay ? .below : .above)
@@ -1225,7 +1226,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         scrollHandler = handler
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) {
             [weak self] event in
-            guard let self, let window = self.window, event.window === window else { return event }
+            guard let self, !self.attachedUnderlay, let window = self.window, event.window === window else { return event }
             MainActor.assumeIsolated {
                 handler.route(TimelineScrollEvent(event), at: event.locationInWindow,
                               phase: event.phase, momentum: event.type == .scrollWheel ? event.momentumPhase : [])

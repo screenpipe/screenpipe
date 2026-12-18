@@ -133,8 +133,7 @@ export function TimelineControls({
 	const [summaryRequest, setSummaryRequest] = useState<number>();
   const showSetting = (section: string) => {
     setToolsOpen(false);
-    if (embedded) window.dispatchEvent(new CustomEvent("open-settings", { detail: { section } }));
-    else void commands.showWindow({ Home: { page: section } }).then(() => commands.closeWindow("Main"));
+    window.dispatchEvent(new CustomEvent("open-settings", { detail: { section } }));
   };
   const [toolsOpen, setToolsOpen] = useState(false);
   useEffect(() => {
