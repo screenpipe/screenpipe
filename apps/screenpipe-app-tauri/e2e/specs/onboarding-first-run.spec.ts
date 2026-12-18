@@ -27,6 +27,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { E2E_DATA_DIR, E2E_SEED_FLAGS } from "../helpers/app-launcher.js";
+import { captureWindow } from "../helpers/window-recording.js";
 import { saveScreenshot } from "../helpers/screenshot-utils.js";
 import {
   closeWindow,
@@ -388,6 +389,37 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
     expect(await bodyText()).toContain("screenpipe");
   });
 
+  it("checks the sample answer against both sources and returns to setup", async () => {
+    const capture = captureWindow("sample");
+    const fits = () => browser.execute(() => {
+      const region = document.querySelector('[data-testid="onboarding-scroll-region"]');
+      return !!region && region.scrollHeight <= region.clientHeight + 1 &&
+        region.scrollWidth <= region.clientWidth + 1;
+    });
+    const press = async (id: string) => {
+      const control = await waitForTestId(id);
+      await control.click();
+    };
+    await capture(2200);
+    expect(await fits()).toBe(true);
+    await press("try-sample");
+    await capture(1800);
+    await waitForBodyText("promise sam");
+    await press("sample-answer");
+    await capture(2500);
+    await waitForBodyText("approval");
+    expect(await fits()).toBe(true);
+    await press("sample-mail");
+    await capture(2200);
+    await waitForBodyText("sam wrote");
+    await press("sample-call");
+    await capture(1800);
+    await waitForBodyText("you said");
+    await press("sample-back");
+    await capture(1300);
+    await waitForTestId("login-cta");
+  });
+
   it("returns a signed-out restored post-login step to login", async () => {
     await gotoSlide("engine");
     await waitForTestId("login-cta", 30_000);
@@ -466,7 +498,10 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
     const option = await waitForTestId("acquisition-option-reddit");
     await option.scrollIntoView({ block: "center" });
     await option.waitForClickable({ timeout: t(10_000) });
+    const capture = captureWindow("source");
+    await capture(1500);
     await option.click();
+    await capture(1600);
     await waitForAcquisitionExit();
 
     // Read back from store.bin, so this proves the value survived to disk
