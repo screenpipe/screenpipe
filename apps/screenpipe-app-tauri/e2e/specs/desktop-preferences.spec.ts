@@ -6,11 +6,23 @@ import { getLocalApiConfig, waitForLocalApi } from "../helpers/api-utils.js";
 import { openHomeWindow, waitForAppReady, t } from "../helpers/test-utils.js";
 import { captureWindow, recording } from "../helpers/window-recording.js";
 
+if (recording) {
+  after(async () => {
+    await browser.execute(() => localStorage.removeItem("screenpipe_e2e_account_fixture_active"));
+  });
+}
+
 (recording ? describe : describe.skip)("Desktop preferences", function () {
   this.timeout(120_000);
   it("opens the platform setting from General and filters connected apps", async () => {
     await waitForAppReady();
     await openHomeWindow();
+    // The test runner seeded a synthetic account. Use the same E2E-only
+    // refresh marker as onboarding so the app does not verify it as a real
+    // cloud login. A prior in-flight request may already have expired.
+    await browser.execute(() => {
+      localStorage.setItem("screenpipe_e2e_account_fixture_active", "1");
+    });
     const click = async (id: string) => {
       const button = await $('[data-testid="' + id + '"]');
       await button.waitForExist({ timeout: t(20_000) });
@@ -22,6 +34,10 @@ import { captureWindow, recording } from "../helpers/window-recording.js";
     const platform = await $('[data-testid="settings-platform-link"]');
     await platform.waitForExist({ timeout: t(15_000) });
     await platform.scrollIntoView({ block: "nearest" });
+    await browser.waitUntil(
+      () => browser.execute(() => !document.body.innerText.includes("Session expired")),
+      { timeout: t(35_000), timeoutMsg: "synthetic account could not settle before opening preferences" },
+    );
     const capture = captureWindow("preferences");
     await capture(2100);
     await platform.click();
@@ -45,6 +61,7 @@ import { captureWindow, recording } from "../helpers/window-recording.js";
     await filter.click();
     await capture(1300);
     expect(await filter.getAttribute("aria-pressed")).toBe("false");
+    expect(await browser.execute(() => document.body.innerText.includes("Session expired"))).toBe(false);
   });
 });
 

@@ -261,21 +261,29 @@ struct TimelineTranscriptPanel: View {
                     Text(entry.speaker)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(TimelineTheme.foreground)
-                    Text(TimelineTheme.playheadFormatter.string(from: entry.date))
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(TimelineTheme.trace)
+                    let time = TimelineTheme.playheadFormatter.string(from: entry.date)
+                    Button { model.setIndex(entry.frameIndex) } label: {
+                        Text(time)
+                            .font(.system(size: 10, design: .monospaced))
+                            .underline()
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(TimelinePlainButtonStyle())
+                    .accessibilityLabel(uiText("Jump to {time}", ["time": time]))
+                    .help(uiText("Show in timeline"))
                 }
                 Text(entry.text)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundStyle(TimelineTheme.foreground)
                     .multilineTextAlignment(entry.isInput ? .trailing : .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(8)
             .background(
-                Rectangle().fill(entry.isInput
-                                 ? TimelineTheme.foreground.opacity(0.10)
-                                 : TimelineTheme.foreground.opacity(0.04))
+                RoundedRectangle(cornerRadius: 8).fill(entry.isInput
+                    ? TimelineTheme.foreground.opacity(0.10)
+                    : TimelineTheme.foreground.opacity(0.04))
             )
             .onTapGesture { model.setIndex(entry.frameIndex) }
             .timelinePointerCursor()
@@ -285,7 +293,7 @@ struct TimelineTranscriptPanel: View {
 
     private var headerTitle: String {
         if let meeting = activeMeeting {
-            return uiText("meeting · {value1} seg", ["value1": String(describing: meeting.entryCount)])
+            return uiText("Transcript") + " · \(meeting.durationMinutes) " + uiText("min")
         }
         return uiText("audio")
     }

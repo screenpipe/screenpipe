@@ -865,7 +865,7 @@ jobs:
         working-directory: apps/screenpipe-app-tauri
         env:
           SCREENPIPE_TIMELINE_BUNDLED_TEST: "1"
-          SCREENPIPE_RECORD_MEETING: ${{ inputs.suite == 'timeline' && '1' || '0' }}
+          SCREENPIPE_RECORD_MEETING: ${{ (inputs.suite == 'timeline' || inputs.suite == 'onboarding') && '1' || '0' }}
         run: |
           bun run test:timeline --stream
           bun run test:timeline
@@ -874,7 +874,7 @@ jobs:
             cp -R "${TMPDIR:-/tmp}/screenpipe-timeline-tests/shots/meeting-run" ./meeting-run
           fi
       - uses: actions/upload-artifact@v4
-        if: inputs.suite == 'timeline'
+        if: inputs.suite == 'timeline' || inputs.suite == 'onboarding'
         with:
           name: macos-timeline-window
           path: apps/screenpipe-app-tauri/meeting-run

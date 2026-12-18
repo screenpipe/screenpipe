@@ -54,14 +54,6 @@ private func fixtureFrames(count: Int = 200, base: Date = Date()) -> [StreamTime
         ("Slack", nil, true),
         ("Zoom", nil, true),
     ]
-    let lines = [
-        "Could you send me the revised invoice?",
-        "I’ll check invoice 4821 before Friday.",
-        "The extra freight charge is still pending.",
-        "Let’s hold the shipment until we have approval.",
-        "Can we confirm the delivery date today?",
-        "I’ll send the updated schedule after lunch.",
-    ]
     return (0..<count).map { i in
         let step = script[i % script.count]
         var metadata = DeviceMetadata()
@@ -75,7 +67,7 @@ private func fixtureFrames(count: Int = 200, base: Date = Date()) -> [StreamTime
             audio.append(AudioData(
                 deviceName: i % 2 == 0 ? "Mic" : "System Audio",
                 isInput: i % 2 == 0,
-                transcription: lines[(i / 6 * 2 + i % 2) % lines.count],
+                transcription: "line \(i)",
                 audioFilePath: "/tmp/Mic (input)_2026-08-15_19-10-22.mp4",
                 durationSecs: 12, startOffset: 0, audioChunkId: Int64(i),
                 speakerId: Int64(i % 2), speakerName: i % 2 == 0 ? "You" : "Ada"
@@ -430,6 +422,21 @@ private func loadMeetingDocuments(_ model: TimelineViewModel, shots: String) thr
             records[i].devices[0].metadata.browserUrl = nil
         }
     }
+    let turns = [
+        "Can you check invoice 4821?",
+        "I’ll check it before Friday, Sam.",
+        "It includes an extra freight charge.",
+        "I see the eighty dollars. Is it approved?",
+        "Not yet. Please hold the shipment.",
+        "I’ll ask for approval today.",
+        "Can you confirm the delivery date too?",
+        "Yes, I’ll send the schedule after lunch.",
+    ]
+    let speaking = records.indices.reversed().filter { !records[$0].devices[0].audio.isEmpty }
+    for (i, line) in zip(speaking, turns) {
+        records[i].devices[0].audio[0].transcription = line
+        if !records[i].devices[0].audio[0].isInput { records[i].devices[0].audio[0].speakerName = "Sam" }
+    }
     model.injectForTesting(frames: records)
     if let index = model.frames.firstIndex(where: { $0.devices.first?.frameId == "800004" }) {
         model.setIndex(index)
@@ -506,6 +513,21 @@ private func testMeetingTranscript(window: NSWindow, model: TimelineViewModel, s
     let selected = model.meetings.first { $0.id == model.filters.meetingId }
     expect(selected != nil && selected?.frameIndexRange.upperBound == model.currentIndex,
            "the transcript must start on the selected meeting’s first frame")
+    guard let later = model.frames.first(where: { $0.devices.first?.frameId == "800011" }),
+          let date = TimelineFrames.date(of: later) else {
+        failures.append("missing later document")
+        return
+    }
+    let time = TimelineTheme.playheadFormatter.string(from: date)
+    let jumps = findButtons(in: window).filter { $0.label.hasPrefix("Jump to ") }
+    guard let jump = jumps.first(where: { $0.label == "Jump to " + time }) else {
+        failures.append("missing transcript timestamp \(time), found \(jumps.map(\.label))")
+        return
+    }
+    press(jump)
+    capture(1.9)
+    expect(model.currentImageFrameId == "800011", "a timestamp must open the corresponding document")
+    expect(model.showAudioTranscript, "the transcript stays visible after moving to another turn")
 }
 
 /// The scrubber is a `Canvas` with one gesture over the whole strip, so the
