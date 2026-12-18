@@ -240,6 +240,9 @@ fn native_timeline_action_callback_inner(action_ptr: *const std::os::raw::c_char
         TimelineAction::TimelineWindow => {
             emit_timeline_event(&app, target.as_deref(), "timeline-switch-window", ());
         }
+        TimelineAction::ShareMeeting { id } => {
+            emit_timeline_event(&app, target.as_deref(), "timeline-share-meeting", id);
+        }
         TimelineAction::OpenSection { section } => {
             emit_timeline_event(&app, target.as_deref(), "timeline-open-section", section);
         }

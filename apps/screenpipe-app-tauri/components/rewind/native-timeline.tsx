@@ -26,6 +26,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import posthog from "posthog-js";
 
+import { ConnectedShareDialog } from "@/components/connected-share-dialog";
+import { createMeetingShareArtifact, type ConnectedShareArtifact } from "@/lib/connected-share";
 import { commands } from "@/lib/utils/tauri";
 import {
   ensureApiReady,
@@ -177,6 +179,7 @@ export function NativeTimelineBridge({
 } = {}) {
 
   const ui = useGT();
+  const [share, setShare] = useState<ConnectedShareArtifact | null>(null);
   const openSectionRef = useRef(onOpenSection);
   openSectionRef.current = onOpenSection;
   const [dailySummaryRequest, setDailySummaryRequest] = useState<{
@@ -186,7 +189,23 @@ export function NativeTimelineBridge({
 
   useEffect(() => {
     const currentWindowLabel = getCurrentWindow().label;
+    let shareRequest = 0;
     const subscriptions = [
+      listen<number>("timeline-share-meeting", async ({ payload: id }) => {
+        if (!Number.isSafeInteger(id) || id <= 0) return;
+        const request = ++shareRequest;
+        try {
+          const response = await localFetch(`/meetings/${id}`);
+          if (!response.ok) throw new Error();
+          const meeting = await response.json();
+          if (meeting.id !== id) throw new Error();
+          const artifact = createMeetingShareArtifact(meeting);
+          if (!artifact.sections.length) throw new Error();
+          if (request === shareRequest) setShare(artifact);
+        } catch {
+          if (request === shareRequest) toast({ title: ui("Couldn’t load meeting notes."), variant: "destructive" });
+        }
+      }),
       listen("timeline-open-search", () => {
         void commands.openSearchWindow(null, getCurrentWindow().label);
       }),
@@ -334,12 +353,16 @@ export function NativeTimelineBridge({
       ),
     ];
     return () => {
+      shareRequest++;
       for (const subscription of subscriptions) {
         void subscription.then((unlisten) => unlisten());
       }
     };
   }, [onReturnToActivity, onToggleSidebar]);
 
+  if (share) return (
+    <ConnectedShareDialog open artifact={share} onOpenChange={open => { if (!open) setShare(null); }} />
+  );
   if (!dailySummaryRequest) return null;
 
   return (

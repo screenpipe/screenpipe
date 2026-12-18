@@ -1050,6 +1050,23 @@ private func testSubtitles() {
     )
     expectEqual(far.count, 0, "audio outside the window is ignored")
 
+    var remote = makeAudio(chunkId: 99, text: "Ada will follow up", isInput: false)
+    remote.deviceName = "Meeting Tap"
+    let captions = TimelineSubtitles.lines(candidates: [.init(audio: remote, frameDate: base)],
+                                          currentTime: base, now: base)
+    expectEqual(captions.first?.speaker, "Speaker", "device is not a speaker")
+    expectEqual(captions.first?.speaker, remote.displaySpeaker, "caption and transcript agree")
+    expect(!MeetingText.matches("@Ada", speaker: "Sam", text: remote.transcription),
+           "speaker-only search ignores speech containing the name")
+    expect(MeetingText.matches(" @ad ", speaker: "Ada", text: "hello"), "speaker-only partial name")
+    expect(MeetingText.matches("follow", speaker: "Sam", text: remote.transcription), "phrase search")
+    let note = "## Summary\n\n**Summary**\nReview\n- [ ] Call"
+    expectEqual(MeetingText.blocks(note).map(\.offset), [0, 3, 4], "dedup preserves source indices")
+    expectEqual(MeetingText.replacing(3, in: note, with: "New\nline"),
+                "## Summary\n\n**Summary**\nNew\nline\n- [ ] Call", "edit only one block")
+    expectEqual(MeetingText.replacing(1, in: "", with: "First"), "First", "initial note")
+    expectEqual(MeetingText.replacing(1, in: "First", with: "More"), "First\nMore", "append block")
+
     // Speaker labelling.
     let inputLine = TimelineSubtitles.lines(
         candidates: [TimelineSubtitles.Candidate(audio: makeAudio(chunkId: 13, text: "mine", isInput: true),

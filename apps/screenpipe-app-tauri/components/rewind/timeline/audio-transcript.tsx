@@ -650,10 +650,11 @@ export function AudioTranscript({
 		if (!term) return meetingConversationData.items;
 		return meetingConversationData.items.filter(({ audio }) => {
 			const text = transcriptionOverrides.get(audio.audio_chunk_id) ?? audio.transcription;
-			const speaker = getSpeakerInfo(audio).speakerName ?? "";
+			const speaker = getSpeakerInfo(audio).speakerName?.trim() || (audio.is_input ? ui("You") : ui("Speaker"));
+			if (term.startsWith("@")) return speaker.toLocaleLowerCase().includes(term.slice(1).trim());
 			return [speaker, text].some(value => value?.toLocaleLowerCase().includes(term));
 		});
-	}, [meetingConversationData.items, phrase, transcriptionOverrides, getSpeakerInfo]);
+	}, [meetingConversationData.items, phrase, transcriptionOverrides, getSpeakerInfo, ui]);
 
 	return isVisible ? (
 		<div
@@ -778,8 +779,8 @@ export function AudioTranscript({
 			})()}
 
 			{activeMeeting && (
-				<input type="search" value={phrase} aria-label={ui("Find a phrase or speaker")}
-					placeholder={ui("Find a phrase or speaker")}
+				<input type="search" value={phrase} aria-label={ui("Find a phrase or @speaker")}
+					placeholder={ui("Find a phrase or @speaker")}
 					onChange={event => {
 						setPhrase(event.target.value);
 						setMeetingPageSize(MEETING_PAGE_SIZE);
