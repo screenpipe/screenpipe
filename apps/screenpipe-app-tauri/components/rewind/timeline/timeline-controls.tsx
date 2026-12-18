@@ -7,7 +7,7 @@
 import { activateTimelineTool, toolShortcut } from "./tool-shortcuts";
 import { commands } from "@/lib/utils/tauri";
 import { Button } from "@/components/ui/button";
-import { ChevronLeft, ChevronRight, Copy, ImageIcon, BookOpen, Captions, Keyboard, Ellipsis, X, Minimize2, Settings, MessageCircle, Clock, CalendarIcon, Search, Play, Pause, Loader2, Mic, Volume2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, ImageIcon, BookOpen, Captions, Keyboard, Star, Ellipsis, X, Minimize2, Settings, MessageCircle, Clock, CalendarIcon, Search, Play, Pause, Loader2, Mic, Volume2 } from "lucide-react";
 import {
 	format,
 	isAfter,
@@ -88,6 +88,7 @@ interface TimelineControlsProps {
 	onSearchClick?: () => void;
 	onChatClick?: () => void;
 	embedded?: boolean;
+	onOpenStarred?: () => void;
 	className?: string;
 	isPlaying?: boolean;
 	playbackSpeed?: number;
@@ -113,6 +114,7 @@ export function TimelineControls({
 	onSearchClick,
 	onChatClick,
 	embedded,
+	onOpenStarred,
 	className,
 	isPlaying,
 	playbackSpeed,
@@ -357,6 +359,11 @@ export function TimelineControls({
             className="z-[200] flex max-h-[var(--radix-popover-content-available-height)] w-[min(312px,calc(100vw-20px))] flex-col gap-1 overflow-auto rounded-lg p-2.5 text-[13px] shadow-xl [&:has(details[open])>:not([data-filter-host])]:hidden [&>button]:flex [&>button]:h-8 [&>button]:items-center [&>button]:gap-2.5 [&>button]:rounded-md [&>button]:px-2 [&>button:hover]:bg-accent [&_button[title]]:grid [&_button[title]]:size-8 [&_button[title]]:place-items-center [&_button[title]]:rounded-md [&_button[title]:enabled:hover]:bg-foreground/10">
             <div className="flex items-center gap-0.5">
               <strong className="mr-auto px-2 text-sm font-semibold">{ui("Timeline")}</strong>
+              {onOpenStarred && <button data-testid="timeline-starred" {...toolShortcut(ui("Starred moments"), "Mod+B", isMac)}
+                aria-label={ui("Starred moments")} onClick={() => {
+                  setToolsOpen(false);
+                  onOpenStarred();
+                }}><Star className="size-4"/></button>}
               <button {...toolShortcut(ui("Keyboard shortcuts"), "Mod+/", isMac)} aria-label={ui("Keyboard shortcuts")} onClick={() => showSetting("shortcuts")}><Keyboard className="size-4"/></button>
               <button data-testid="timeline-settings" {...toolShortcut(ui("Settings"), "Mod+,", isMac)} aria-label={ui("Settings")} onClick={() => showSetting("general")}><Settings className="size-4"/></button>
               <button title={ui("Close timeline tools") + " (Esc)"} aria-label={ui("Close timeline tools")} onClick={() => setToolsOpen(false)}><X className="size-4"/></button>
@@ -417,10 +424,6 @@ export function TimelineControls({
             </div>
             <div data-filter-host="" ref={toolsRef} />
             <button data-tool-key="D" onClick={() => { setToolsOpen(false); setSummaryRequest(Date.now()); }}><BookOpen className="size-4"/>{ui("Daily summary")}<kbd aria-hidden className="ml-auto text-xs text-muted-foreground">D</kbd></button>
-            {embedded && <button data-testid="timeline-navigation" onClick={() => {
-                setToolsOpen(false);
-                requestAnimationFrame(() => window.dispatchEvent(new Event("desktop-menu")));
-              }}><Ellipsis className="size-4"/>{ui("Navigation")}</button>}
               {onChatClick && <button className="flex items-center gap-2" onClick={onChatClick}><MessageCircle className="size-4"/>{ui("Chat")}</button>}
           </PopoverContent>
         </Popover>

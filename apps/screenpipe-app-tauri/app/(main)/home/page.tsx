@@ -557,17 +557,18 @@ function HomeContent() {
     return () => window.removeEventListener("desktop-menu", show);
   }, []);
 
-  // Keep the existing navigation shortcut for the compact menu.
+  // The timeline uses the former navigation shortcut for Starred moments.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (workflowsActive) return;
       if (!matchesInAppShortcut(e, "toggle_sidebar", isMac)) return;
       e.preventDefault();
-      toggleSidebar();
+      if (activeSection === "timeline") openNavigationSection("starred");
+      else toggleSidebar();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [isMac, toggleSidebar, workflowsActive]);
+  }, [activeSection, isMac, toggleSidebar, trialActivationLocked, workflowsActive]);
 
   // Cmd+N / Ctrl+N to start a new chat (matches the "New chat" sidebar button)
   useEffect(() => {
@@ -1069,7 +1070,7 @@ function HomeContent() {
               <NativeTimeline
                 waitingForRecorder={waitingForRecorder}
                 fallback={
-                  <Timeline embedded onDismiss={() => { void setActiveSection("home"); }} />
+                  <Timeline embedded onOpenStarred={trialActivationLocked ? undefined : () => openNavigationSection("starred")} onDismiss={() => { void setActiveSection("home"); }} />
                 }
                 showActivityReturn={activityReturnVisible}
                 navigationSections={navigationSections}

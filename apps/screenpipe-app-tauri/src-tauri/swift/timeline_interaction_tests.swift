@@ -227,7 +227,7 @@ private func press(_ control: FoundControl) {
 
 /// Exercise the embedded picker separately from the standalone toolbar.
 @MainActor
-private func testEmbeddedNavigation() {
+private func testEmbeddedStarredMoments() {
     let model = TimelineViewModel(config: TimelineAPIConfig(port: 0))
     model.navigationSections = ["home", "activity", "meetings", "pipes", "connections", "commands", "starred", "settings"]
     let host = NSPanel(contentRect: NSRect(x: -5000, y: -5000, width: 900, height: 600),
@@ -242,8 +242,8 @@ private func testEmbeddedNavigation() {
     }
     press(tools)
     pump(0.6)
-    guard let panel = NSApp.windows.first(where: { $0.isVisible && findButtons(in: $0).contains { $0.label == "Navigation" } }) else {
-        failures.append("missing Navigation in embedded tools")
+    guard let panel = NSApp.windows.first(where: { $0.isVisible && findButtons(in: $0).contains { $0.label == "Starred moments" } }) else {
+        failures.append("missing Starred moments in embedded tools")
         return
     }
     func select(_ title: String) {
@@ -255,13 +255,10 @@ private func testEmbeddedNavigation() {
         pump(0.4)
     }
     _ = TimelineActionBridge.shared.drainEmitted()
-    select("Navigation")
     let names = Set(findButtons(in: panel).map(\.label))
     expect(names.contains("Settings"), "keep settings accessible")
-    expect(names.isDisjoint(with: ["Chat", "Meetings", "Activity", "Automations", "Connections", "All commands"]),
+    expect(names.isDisjoint(with: ["Navigation", "Chat", "Meetings", "Activity", "Automations", "Connections", "All commands"]),
            "ignore legacy navigation destinations")
-    select("Back")
-    select("Navigation")
     select("Starred moments")
     expect(TimelineActionBridge.shared.drainEmitted() == ["open_section:starred"], "select the destination exactly once")
     expect(!panel.isVisible, "dismiss after selecting a destination")
@@ -1257,13 +1254,16 @@ private func testKeyboardThroughWindow(window: NSWindow, model: TimelineViewMode
 
     _ = TimelineActionBridge.shared.drainEmitted()
     let embeddedHandler = TimelineKeyHandler(model: model, embedded: true)
+    let originalSections = model.navigationSections
+    defer { model.navigationSections = originalSections }
+    model.navigationSections = ["starred", "settings"]
     let consumed = embeddedHandler.handle(
         TimelineKeyEvent(keyCode: 11, characters: "b", command: true)
     )
     expect(consumed, "Command-B is consumed by an embedded timeline")
     expect(
-        TimelineActionBridge.shared.drainEmitted().contains("toggle_sidebar"),
-        "Command-B asks the owning Home shell to toggle its sidebar"
+        TimelineActionBridge.shared.drainEmitted() == ["open_section:starred"],
+        "Command-B opens Starred moments directly"
     )
 
     // A key monitor must be installed while the window is up, or nothing the
@@ -1511,7 +1511,7 @@ private func runTests() {
         ("first mouse reaches content", { testFirstMouseReachesContent(window: window) }),
         ("control bar buttons respond",
          { testControlBarButtonsRespond(window: window, model: model) }),
-        ("embedded navigation", testEmbeddedNavigation),
+        ("embedded navigation", testEmbeddedStarredMoments),
         ("dismiss meeting search while editing", {
             testMeetingSearchDismissal(window: window, model: model, cycles: 2)
         }),

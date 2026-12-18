@@ -518,7 +518,6 @@ struct TimelineControlBar: View {
 
     @State private var filtersOpen = false
     @State private var showFacets = false
-    @State private var showingNavigation = false
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -530,13 +529,7 @@ struct TimelineControlBar: View {
         .overlay(TimelineTheme.panelShape.strokeBorder(TimelineTheme.border))
         .shadow(color: .black.opacity(0.25), radius: 8, y: 4)
         .padding(.horizontal, 12)
-        .onChange(of: model.navigationRequest) { _ in
-            showFacets = false
-            showingNavigation = true
-            filtersOpen = true
-        }
         .onChange(of: model.filterRequest) { _ in
-            showingNavigation = false
             showFacets = true
             filtersOpen = true
         }
@@ -558,7 +551,7 @@ struct TimelineControlBar: View {
             .accessibilityLabel(uiText("Meetings"))
             .help(uiText("Meetings"))
             divider
-            Button { showingNavigation = false; showFacets = false; filtersOpen.toggle() } label: {
+            Button { showFacets = false; filtersOpen.toggle() } label: {
                 Image(systemName: "ellipsis")
                     .foregroundStyle(model.filters.isActive ? TimelineTheme.phosphor : TimelineTheme.foreground)
             }
@@ -569,8 +562,6 @@ struct TimelineControlBar: View {
                 Group {
                     if showFacets {
                         TimelineFilterPicker(model: model, presented: $showFacets)
-                    } else if showingNavigation {
-                        navigation
                     } else {
                         tools
                     }
@@ -607,31 +598,6 @@ struct TimelineControlBar: View {
         .accessibilityLabel(title)
     }
 
-    // Keep the destination picker in this popover. A second menu in the
-    // webview can be covered by the native timeline child window.
-    private var navigation: some View {
-        VStack(spacing: 2) {
-            HStack {
-                Button { showingNavigation = false } label: {
-                    Image(systemName: "chevron.left").frame(width: 24, height: 24)
-                }.buttonStyle(.plain).accessibilityLabel(uiText("Back"))
-                Spacer()
-                Text(uiText("Navigation")).font(.headline)
-                Spacer()
-                Button { filtersOpen = false } label: { Image(systemName: "xmark") }
-                    .buttonStyle(.plain).accessibilityLabel(uiText("Close timeline tools"))
-            }.padding(8)
-            Divider()
-            if model.navigationSections.contains("starred") {
-                tool(uiText("Starred moments"), "star") { route("open_section:starred") }
-            }
-            tool(uiText("Settings"), "gearshape") { route("open_settings") }
-        }
-        .font(.system(size: 13, weight: .medium))
-        .padding(10).frame(width: 296)
-        .timelinePanelSurface()
-    }
-
     private func quickAction(_ label: String, _ symbol: String, _ key: TimelineToolKey, active: Bool = false,
                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -651,6 +617,9 @@ struct TimelineControlBar: View {
             HStack(spacing: 2) {
                 Text(uiText("Timeline")).font(.headline).padding(.leading, 8)
                 Spacer()
+                if embedded && model.navigationSections.contains("starred") {
+                    quickAction(uiText("Starred moments"), "star", .starred) { route("open_section:starred") }
+                }
                 quickAction(uiText("Keyboard shortcuts"), "keyboard", .shortcuts) { route("open_shortcuts") }
                 quickAction(uiText("Settings"), "gearshape", .settings) { route("open_settings") }
                 quickAction(uiText("Close timeline tools"), "xmark", .close) { filtersOpen = false }
@@ -693,12 +662,6 @@ struct TimelineControlBar: View {
             tool(uiText("Daily summary"), "book", hint: TimelineToolKey.summary.hint) { model.openDailySummary() }
                 .accessibilityLabel(uiText("daily summary"))
                 .toolShortcut(.summary, uiText("Daily summary"))
-            if embedded && !model.navigationSections.isEmpty {
-                tool(uiText("Navigation"), "arrow.triangle.branch", hint: TimelineToolKey.navigation.hint) { showingNavigation = true }
-                    .toolShortcut(.navigation, uiText("Navigation"))
-            } else {
-                tool(uiText("Chat"), "bubble.left") { route("open_chat") }
-            }
         }
         .font(.system(size: 13, weight: .medium))
         .padding(10).frame(width: 312)

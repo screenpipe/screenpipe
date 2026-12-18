@@ -107,8 +107,9 @@ const easeOutCubic = (x: number): number => {
 	return 1 - Math.pow(1 - x, 3);
 };
 
-export default function Timeline({ embedded = false, onDismiss }: {
+export default function Timeline({ embedded = false, onDismiss, onOpenStarred }: {
 	embedded?: boolean;
+	onOpenStarred?: () => void;
 	onDismiss?: () => void;
 }) {
   const uiLocale = useUiLocale();
@@ -1412,6 +1413,7 @@ export default function Timeline({ embedded = false, onDismiss }: {
 				{/* Top Controls */}
 				<div ref={navBarRef} className={`absolute top-0 left-0 right-0 z-40 px-4 pb-4 ${embedded ? "pt-2" : "pt-[calc(env(safe-area-inset-top)+16px)]"}`}>
 					<TimelineControls
+						onOpenStarred={onOpenStarred}
             toolsRef={setToolsHost}
             zoomRef={setZoomHost}
             frameRef={setFrameHost}
