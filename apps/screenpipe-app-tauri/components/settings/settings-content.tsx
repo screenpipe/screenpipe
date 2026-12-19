@@ -7,7 +7,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useGT } from "gt-react";
 import {
-  Power, Dock, Plug, Languages, Monitor, X, Maximize2, Minimize2,
+  Power, Dock, Plug, Languages, Monitor, X,
   Brain,
   Video,
   Keyboard,
@@ -245,7 +245,6 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
   type NavItem = { id: string; label: string; icon: React.ReactNode };
   const allItems: NavItem[] = navGroups.flatMap((g) => g.items as NavItem[]);
   const preferenceValues: Partial<Record<SettingsSection, string>> = {
-    display: settings.disableTimeline ? gt("Off") : settings.overlayMode === "window" ? gt("Window") : gt("Overlay"),
     shortcuts: settings.disabledShortcuts?.includes("showScreenpipeShortcut") ? gt("Off") : formatShortcutDisplay(settings.showScreenpipeShortcut, isMac),
     recording: settings.disableVision ? gt("Off") : settings.disableScreenshots ? gt("Text only") : gt("On"),
     audio: settings.disableAudio ? gt("Off") : gt("On"),
@@ -402,7 +401,6 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
   const rules = (settings.ignoredWindows?.length ?? 0) + (settings.ignoredUrls?.length ?? 0) + Number(!!settings.ignoreIncognitoWindows);
   const launch = isMac ? gt("Launch at login") : gt("Launch at startup");
   const icon = isWindows ? gt("Show on taskbar") : gt("Show in Dock");
-  const mode = settings.overlayMode === "window" ? "window" : "fullscreen";
   const heading = (label: string) => <h3 className="mt-4 mb-1 [@media(max-height:740px)]:mt-2 text-xs font-medium text-muted-foreground">{label}</h3>;
   function row(Icon: React.ElementType, label: string, value?: string, action?: () => void, control?: React.ReactNode, test?: string) {
     const content = <>
@@ -425,20 +423,6 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
           await commands.setAutostart(checked);
           await updateSettings({ autoStartEnabled: checked });
         })} />)}
-    {!isSettingsSectionHidden("display") && !settings.disableTimeline && row(Layout, gt("Timeline mode"), undefined, undefined,
-      <div role="group" aria-label={gt("Timeline mode")} className="flex rounded-lg border border-border bg-muted p-0.5">
-        {(["fullscreen", "window"] as const).map(value => <button key={value} aria-pressed={mode === value}
-          disabled={disabled || getManagedValue("overlayMode") !== undefined}
-          className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground aria-pressed:bg-popover aria-pressed:text-foreground aria-pressed:shadow-sm aria-pressed:ring-1 aria-pressed:ring-border"
-          onClick={() => save(async () => {
-            if (value === mode) return;
-            await updateSettings({ overlayMode: value });
-            await commands.resetMainWindow();
-          })}>
-          {value === "window" ? <Minimize2 className="size-3"/> : <Maximize2 className="size-3"/>}
-          {value === "window" ? gt("Window") : gt("Overlay")}
-        </button>)}
-      </div>)}
     {!isSettingsSectionHidden("shortcuts") && row(Keyboard, gt("Keyboard shortcuts"), preferenceValues.shortcuts, () => visit("shortcuts"), null, "settings-nav-shortcuts")}
     {(isMac || isWindows) && !isSettingsSectionHidden("display") && row(Dock, icon, undefined, undefined,
       <Switch data-testid="settings-platform-link" aria-label={icon}

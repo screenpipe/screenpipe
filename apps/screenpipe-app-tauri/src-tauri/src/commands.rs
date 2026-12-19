@@ -2536,10 +2536,7 @@ pub async fn show_window(
 ///
 /// Without this, clicking "Open" in the notification panel on macOS often
 /// appears to do nothing: the non-activating panel style prevents the app
-/// from becoming active, and overlay/fullscreen main modes rely on an
-/// activate-aware `show_panel_visible(activate_app=true)` path that only
-/// fires for `overlay_mode == "window"`. The window technically shows but
-/// stays behind whatever app the user was in.
+/// from becoming active, leaving the window behind the current app.
 ///
 /// Callers that represent explicit user intent (clicking Open on a
 /// notification) should use this variant. Passive show-surface callers

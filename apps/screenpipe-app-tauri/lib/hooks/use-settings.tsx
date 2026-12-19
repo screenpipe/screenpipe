@@ -820,7 +820,6 @@ let DEFAULT_SETTINGS: Settings = {
 				activeConversationId: null,
 				historyEnabled: true,
 			},
-			overlayMode: "fullscreen",
 			showOverlayInScreenRecording: false,
 			hideOverlayInScreenRecording: false,
 			hideAppInScreenShare: true,
@@ -880,14 +879,6 @@ export function createDefaultSettingsObject(isEnterprise = false): Settings {
 		DEFAULT_SETTINGS.stopAudioShortcut = p === "windows" ? "Alt+Shift+Z" : "Control+Super+Z";
 		DEFAULT_SETTINGS.starSessionShortcut = p === "windows" ? "Alt+Shift+B" : "Control+Super+B";
 		DEFAULT_SETTINGS.lockVaultShortcut = p === "windows" ? "Ctrl+Shift+L" : "Super+Shift+L";
-
-		if (p === "windows") {
-			DEFAULT_SETTINGS.overlayMode = "window";
-		}
-
-		if (p === "linux") {
-			DEFAULT_SETTINGS.overlayMode = "window";
-		}
 	} catch (e) {
 		// Keep platform-independent defaults if platform detection fails.
 	}
