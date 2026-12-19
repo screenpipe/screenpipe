@@ -17,6 +17,13 @@ pub(super) async fn run(
     let result = startup.await;
     let capture_intended = wants_recording.load(Ordering::SeqCst);
     match &result {
+        // A policy refresh can finish without starting capture, or a pause
+        // can race startup. Report intent at completion in either case.
+        Ok(()) if !capture_intended => super::recovery_log::append(
+            data_dir,
+            "retry_inactive",
+            "recovery ended without recording intent; capture_intended=false",
+        ),
         Ok(()) => super::recovery_log::append(
             data_dir,
             "retry_completed",
@@ -144,9 +151,10 @@ mod tests {
         assert!(report.contains("retry_failed: startup failed; capture_intended=true"));
         assert!(report.contains(&failure));
         assert!(report.contains("operation=database_manager_init; sqlite_code="));
-        assert!(
-            report.contains("retry_completed: startup command completed; capture_intended=false")
-        );
+        assert!(report.contains(
+            "retry_inactive: recovery ended without recording intent; capture_intended=false"
+        ));
+        assert!(!report.contains("retry_completed:"));
         assert!(!report.contains("private-person@example.com"));
         assert!(!intent.load(Ordering::SeqCst));
     }
