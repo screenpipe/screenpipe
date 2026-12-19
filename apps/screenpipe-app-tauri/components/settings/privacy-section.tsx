@@ -1517,8 +1517,8 @@ export function PrivacySection() {
                 </div>
                 <p className="text-[11px] text-muted-foreground">
                   Local keeps content on this device. Cloud sends enabled content
-                  over an encrypted connection after verifying the AWS Nitro
-                  enclave signer and TLS key.
+                  over an encrypted connection after verifying the Google
+                  Confidential Space workload and its TLS key.
                 </p>
 
                 {/* Axis 1 — WHAT to hide (PII categories). The primary knob:

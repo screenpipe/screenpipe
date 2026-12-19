@@ -70,33 +70,54 @@
 
 #![warn(clippy::all)]
 
+#[cfg(feature = "desktop")]
 mod a11y_context;
 pub mod adapters;
+#[cfg(feature = "desktop")]
 pub mod crop_verifier;
+#[cfg(feature = "desktop")]
 pub mod image;
+#[cfg(any(feature = "raw-onnx", feature = "desktop"))]
+mod input_fields;
+#[cfg(feature = "desktop")]
 pub mod ocr_json;
+#[cfg(feature = "desktop")]
 pub mod pipeline;
+#[cfg(feature = "desktop")]
 pub mod pseudonym;
+#[cfg(feature = "raw-onnx")]
+pub mod raw;
 pub mod redaction_map;
+#[cfg(feature = "desktop")]
 pub mod role_fusion;
+#[cfg(feature = "desktop")]
 pub mod sessions;
+#[cfg(feature = "desktop")]
 pub mod text_pii_metrics;
+#[cfg(feature = "desktop")]
 pub mod tree_json;
+#[cfg(feature = "desktop")]
 pub mod worker;
 
+#[cfg(feature = "desktop")]
 mod cache;
 mod error;
 mod span;
 
+#[cfg(feature = "desktop")]
 pub use a11y_context::{
     extract_text_free_ax_nodes, A11yContext, AugmentedText, AxNode, NormalizedBounds,
 };
 pub use error::RedactError;
+#[cfg(feature = "desktop")]
 pub use image::{ImageRedactionPolicy, ImageRedactor, ImageRegion};
+#[cfg(feature = "desktop")]
 pub use pipeline::{Pipeline, PipelineConfig};
+#[cfg(feature = "desktop")]
 pub use pseudonym::Pseudonymizer;
 pub use redaction_map::RedactionMap;
 pub use span::{RedactedSpan, SpanLabel, TextRedactionPolicy};
+#[cfg(feature = "desktop")]
 pub use tree_json::{redact_tree_json, redact_tree_json_with_redactor, TreeRedactError};
 
 use async_trait::async_trait;
@@ -106,8 +127,10 @@ use std::sync::Arc;
 /// from background redaction workers. The worker only invokes this for a
 /// typed `sqlx::Error` in the anyhow source chain, never for model, network,
 /// image-file, or generic I/O failures.
+#[cfg(feature = "desktop")]
 pub type DatabaseErrorHook = Arc<dyn Fn(&sqlx::Error) + Send + Sync>;
 
+#[cfg(feature = "desktop")]
 pub(crate) fn notify_database_error(hook: Option<&DatabaseErrorHook>, error: &anyhow::Error) {
     let Some(hook) = hook else {
         return;
@@ -120,7 +143,7 @@ pub(crate) fn notify_database_error(hook: Option<&DatabaseErrorHook>, error: &an
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod database_error_hook_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -317,6 +340,7 @@ pub trait Redactor: Send + Sync {
 
 /// Desired detector contract, available before model initialization succeeds.
 /// Adapter model upgrades must bump their existing version constants.
+#[cfg(feature = "desktop")]
 pub fn release_model_identity() -> String {
     // These are persisted detector keys. Transport changed, model weights did
     // not. Renaming them would invalidate existing local and cloud receipts.

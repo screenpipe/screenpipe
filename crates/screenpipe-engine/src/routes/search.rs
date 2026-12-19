@@ -201,7 +201,7 @@ pub(crate) struct SearchQuery {
     /// Redact PII from text-bearing fields (ocr `text`, audio `transcription`,
     /// ui `text`, input `text_content`, memory `content`, parsed text/items/actors)
     /// before returning.
-    /// Routed through the attested Nitro enclave; adds latency so leave it
+    /// Routed through Google Confidential Space; adds latency so leave it
     /// off unless the caller will forward these results to an LLM.
     #[serde(default, deserialize_with = "deserialize_flexible_bool")]
     filter_pii: bool,
@@ -1506,7 +1506,7 @@ pub(crate) async fn search(
     deduplicate_ocr_and_ui(&mut content_items);
 
     // Redact PII on the final item set (post-dedup, pre-frame-extract) so we
-    // don't pay for Nitro calls on entries we're about to discard or on
+    // don't pay for cloud calls on entries we're about to discard or on
     // binary frame data. Fail closed — return 503 rather than leak raw text.
     if query.filter_pii {
         let filter = crate::privacy_filter::global();
