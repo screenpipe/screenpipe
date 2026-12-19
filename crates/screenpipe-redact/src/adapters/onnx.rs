@@ -51,22 +51,25 @@ pub struct OnnxConfig {
     /// if present, else `model.onnx`).
     pub model_file: Option<String>,
     /// Model context length. Longer inputs use overlapping windows.
-    /// Default 256 — matches the v45 training config.
+    /// Default 256 — matches the training context.
     pub max_seq_len: usize,
 }
 
+#[cfg(feature = "desktop")]
 impl Default for OnnxConfig {
     fn default() -> Self {
         Self {
             model_dir: Self::default_model_dir(),
             model_file: None,
-            max_seq_len: 256,
+            max_seq_len: Self::CONTEXT,
         }
     }
 }
 
 impl OnnxConfig {
+    pub(crate) const CONTEXT: usize = 256;
     /// `~/.screenpipe/models/v61_multilingual_sensitive_int8/` by convention.
+    #[cfg(feature = "desktop")]
     pub fn default_model_dir() -> PathBuf {
         dirs::home_dir()
             .map(|h| {
@@ -137,6 +140,7 @@ impl OnnxConfig {
     /// While the SHAs are placeholders, verification is skipped — the
     /// caller MUST ship the model in the installer or accept that any
     /// HTTP-200 response replaces the expected file.
+    #[cfg(feature = "desktop")]
     pub async fn ensure_model_present(&self) -> Result<(), RedactError> {
         tokio::fs::create_dir_all(&self.model_dir)
             .await
@@ -262,51 +266,6 @@ fn render_redacted(text: &str, spans: &[RedactedSpan]) -> String {
     out
 }
 
-// =========================================================================
-// Stub fallback when ONNX features are off — pipeline gets Unavailable
-// and falls through to the next adapter (regex / nitro).
-// =========================================================================
-
-#[cfg(not(feature = "onnx-cpu"))]
-pub struct OnnxRedactor {
-    cfg: OnnxConfig,
-}
-
-#[cfg(not(feature = "onnx-cpu"))]
-impl OnnxRedactor {
-    pub fn load(cfg: OnnxConfig) -> Result<Self, RedactError> {
-        Err(RedactError::Unavailable(
-            "ONNX text redactor compiled out (enable feature `onnx-cpu`)".into(),
-        ))
-    }
-}
-
-#[cfg(not(feature = "onnx-cpu"))]
-#[async_trait]
-impl Redactor for OnnxRedactor {
-    fn provides_model_detection(&self) -> bool {
-        true
-    }
-    fn name(&self) -> &str {
-        ONNX_REDACTOR_NAME
-    }
-    fn version(&self) -> u32 {
-        ONNX_REDACTOR_VERSION
-    }
-    async fn redact_batch(&self, _texts: &[String]) -> Result<Vec<RedactionOutput>, RedactError> {
-        Err(RedactError::Unavailable(
-            "ONNX text redactor compiled out".into(),
-        ))
-    }
-}
-
-// =========================================================================
-// Real implementation behind `onnx-cpu`. CoreML and DirectML EPs are
-// additional feature flags that swap in faster inference paths; the
-// rest of the code stays the same.
-// =========================================================================
-
-#[cfg(feature = "onnx-cpu")]
 mod runtime {
     use super::*;
     use crate::RequiredRedaction;
@@ -316,6 +275,8 @@ mod runtime {
     use std::collections::{BTreeMap, HashMap};
     use std::sync::{Arc, Mutex};
     use tokenizers::Tokenizer;
+    #[cfg(all(feature = "raw-onnx", not(feature = "onnx-cpu")))]
+    use tokenizers_raw as tokenizers;
 
     const ONNX_INFERENCE_BATCH_SIZE: usize = 16;
 
@@ -346,12 +307,20 @@ mod runtime {
         /// Async convenience: download the model + tokenizer + config
         /// from HuggingFace if missing, then load. Use this from the
         /// engine startup path.
+        #[cfg(feature = "desktop")]
         pub async fn load_or_download(cfg: OnnxConfig) -> Result<Self, RedactError> {
             cfg.ensure_model_present().await?;
             Self::load(cfg)
         }
 
         pub fn load(cfg: OnnxConfig) -> Result<Self, RedactError> {
+            Self::load_with(cfg, build_session)
+        }
+
+        fn load_with(
+            cfg: OnnxConfig,
+            open: impl FnOnce(&std::path::Path) -> Result<Session, RedactError>,
+        ) -> Result<Self, RedactError> {
             let model_path = cfg.resolve_model_file();
             if !model_path.exists() {
                 return Err(RedactError::Unavailable(format!(
@@ -388,7 +357,7 @@ mod runtime {
                 .with_truncation(None)
                 .map_err(|e| RedactError::Runtime(format!("disable tokenizer truncation: {e}")))?;
 
-            let session = build_session(&model_path)?;
+            let session = open(&model_path)?;
 
             // Optional vocab-prune remap. Present iff the model ships a
             // `remap.json` (pruned models); absent for full-vocab models.
@@ -773,9 +742,8 @@ mod runtime {
         }
     }
 
-    #[async_trait]
-    impl<M: std::borrow::Borrow<OnnxRedactor> + Send> RequiredRedaction for RequiredOnnx<M> {
-        async fn step(&mut self) -> Result<Option<RedactionOutput>, RedactError> {
+    impl<M: std::borrow::Borrow<OnnxRedactor>> RequiredOnnx<M> {
+        fn advance(&mut self) -> Result<bool, RedactError> {
             let model = self.model.borrow();
             let predict = |ids: &[u32], mask: &[u32]| {
                 self.predictions
@@ -794,6 +762,14 @@ mod runtime {
             let enc = self.encoding.as_ref().unwrap();
             let ids = enc.get_ids();
             let offsets = enc.get_offsets();
+            if self.start == 0
+                && (ids.len() != offsets.len()
+                    || offsets
+                        .iter()
+                        .any(|&(start, end)| self.text.get(start..end).is_none()))
+            {
+                return Err(RedactError::Unexpected("invalid ONNX text offsets".into()));
+            }
             let max_len = model.cfg.max_seq_len.max(3);
             if ids.len() <= max_len {
                 let labels = predict(ids, enc.get_attention_mask())?;
@@ -809,8 +785,18 @@ mod runtime {
                 ));
                 if let Some(start) = next {
                     self.start = start;
-                    return Ok(None);
+                    return Ok(false);
                 }
+            }
+            Ok(true)
+        }
+    }
+
+    #[async_trait]
+    impl<M: std::borrow::Borrow<OnnxRedactor> + Send> RequiredRedaction for RequiredOnnx<M> {
+        async fn step(&mut self) -> Result<Option<RedactionOutput>, RedactError> {
+            if !self.advance()? {
+                return Ok(None);
             }
             merge_spans(&mut self.spans, &self.text);
             Ok(Some(RedactionOutput {
@@ -818,6 +804,59 @@ mod runtime {
                 input: std::mem::take(&mut self.text),
                 spans: std::mem::take(&mut self.spans),
             }))
+        }
+    }
+
+    #[cfg(feature = "raw-onnx")]
+    pub(crate) struct RawPredictions(Arc<Mutex<Predictions>>);
+
+    #[cfg(feature = "raw-onnx")]
+    impl RawPredictions {
+        pub(crate) fn new(bytes: usize) -> Self {
+            Self(Predictions::shared(bytes))
+        }
+
+        // Return each window's spans before desktop overlap arbitration. The
+        // signed policy must filter labels before merging, even at a seam.
+        pub(crate) fn detect(
+            &self,
+            model: &OnnxRedactor,
+            text: &str,
+        ) -> Result<Vec<RedactedSpan>, RedactError> {
+            let mut session = RequiredOnnx::new(model, self.0.clone(), text.to_owned());
+            let enc = model
+                .tokenizer
+                .encode(text, true)
+                .map_err(|_| RedactError::Runtime("raw tokenization failed".into()))?;
+            if enc.get_ids().first() != Some(&0) || enc.get_ids().last() != Some(&2) {
+                return Err(RedactError::Unexpected(
+                    "invalid raw tokenizer framing".into(),
+                ));
+            }
+            session.encoding = Some(enc);
+            while !session.advance()? {}
+            Ok(session.spans)
+        }
+    }
+
+    #[cfg(feature = "raw-onnx")]
+    impl OnnxRedactor {
+        pub(crate) fn load_offline(cfg: OnnxConfig) -> Result<Self, RedactError> {
+            static INIT: std::sync::Once = std::sync::Once::new();
+            INIT.call_once(|| {
+                ort::init().with_telemetry(false).commit();
+            });
+            // Preserve the server CPU session defaults. Desktop thread and
+            // memory constraints belong to build_session.
+            let mut model = Self::load_with(cfg, |path| {
+                Session::builder()
+                    .and_then(|mut builder| builder.commit_from_file(path))
+                    .map_err(|_| {
+                        RedactError::Runtime("offline ONNX session initialization failed".into())
+                    })
+            })?;
+            model.tokenizer.with_padding(None);
+            Ok(model)
         }
     }
 
@@ -943,9 +982,10 @@ mod runtime {
                     // emit B-X B-X B-X for a multi-token entity
                     // (e.g. CJK names), which is decoded as one
                     // entity, not three.
-                    if let Some((existing, _, end)) = cur.as_mut() {
+                    if let Some((existing, start, end)) = cur.as_mut() {
                         if *existing == label {
-                            *end = off.1;
+                            *start = (*start).min(off.0);
+                            *end = (*end).max(off.1);
                             continue;
                         }
                     }
@@ -953,9 +993,10 @@ mod runtime {
                     cur = Some((label, off.0, off.1));
                 }
                 "I" => {
-                    if let Some((existing, _, end)) = cur.as_mut() {
+                    if let Some((existing, start, end)) = cur.as_mut() {
                         if *existing == label {
-                            *end = off.1;
+                            *start = (*start).min(off.0);
+                            *end = (*end).max(off.1);
                             continue;
                         }
                     }
@@ -1198,6 +1239,7 @@ mod runtime {
             Ok(())
         }
 
+        #[cfg(feature = "desktop")]
         fn test_model() -> Arc<OnnxRedactor> {
             let mut cfg = OnnxConfig::default();
             if let Some(dir) = std::env::var_os("PII_TEST_MODEL_DIR") {
@@ -1207,6 +1249,7 @@ mod runtime {
         }
 
         #[tokio::test]
+        #[cfg(feature = "desktop")]
         #[ignore = "requires local ONNX text weights"]
         async fn batch_reuses_windows_and_preserves_every_offset() {
             use std::sync::atomic::Ordering;
@@ -1270,6 +1313,7 @@ mod runtime {
         }
 
         #[tokio::test]
+        #[cfg(feature = "desktop")]
         #[ignore = "requires local ONNX text weights"]
         async fn batch_reuses_predictions_across_worker_fields_only_within_a_record() {
             use crate::{worker::Worker, Pipeline, PipelineConfig, TextRedactionPolicy};
@@ -1418,8 +1462,9 @@ mod runtime {
     }
 }
 
-#[cfg(feature = "onnx-cpu")]
 pub use runtime::OnnxRedactor;
+#[cfg(feature = "raw-onnx")]
+pub(crate) use runtime::RawPredictions;
 
 #[cfg(test)]
 mod cross_feature_tests {
