@@ -264,10 +264,21 @@ fn data_output_to_json(data_output: &DataOutput, img_w: u32, img_h: u32) -> Stri
 }
 
 fn calculate_overall_confidence(data_output: &DataOutput) -> f64 {
-    let total_conf: f32 = data_output.data.iter().map(|record| record.conf).sum();
-    let count = data_output.data.len();
+    // TSV layout rows use -1; only recognized words carry confidence.
+    let (total_conf, count) = data_output
+        .data
+        .iter()
+        .filter(|record| {
+            record.level == 5
+                && !record.text.trim().is_empty()
+                && record.conf.is_finite()
+                && (0.0..=100.0).contains(&record.conf)
+        })
+        .fold((0.0_f64, 0_usize), |(sum, count), record| {
+            (sum + f64::from(record.conf), count + 1)
+        });
     if count > 0 {
-        (total_conf / count as f32) as f64
+        total_conf / count as f64
     } else {
         0.0
     }
@@ -277,6 +288,74 @@ fn calculate_overall_confidence(data_output: &DataOutput) -> f64 {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn confidence_excludes_layout_rows() {
+        let row = |level, conf, text: &str| rusty_tesseract::Data {
+            level,
+            page_num: 1,
+            block_num: 1,
+            par_num: 1,
+            line_num: 1,
+            word_num: if level == 5 { 1 } else { 0 },
+            left: 0,
+            top: 0,
+            width: 10,
+            height: 10,
+            conf,
+            text: text.into(),
+        };
+        let output = DataOutput {
+            output: String::new(),
+            data: vec![
+                row(1, -1.0, ""),
+                row(4, -1.0, ""),
+                row(5, 80.0, "hello"),
+                row(5, 100.0, "world"),
+            ],
+        };
+        assert_eq!(calculate_overall_confidence(&output), 90.0);
+    }
+
+    #[test]
+    fn confidence_ignores_invalid_and_empty_word_rows() {
+        let row = |conf, text: &str| rusty_tesseract::Data {
+            level: 5,
+            page_num: 1,
+            block_num: 1,
+            par_num: 1,
+            line_num: 1,
+            word_num: 1,
+            left: 0,
+            top: 0,
+            width: 10,
+            height: 10,
+            conf,
+            text: text.into(),
+        };
+        let output = DataOutput {
+            output: String::new(),
+            data: vec![
+                row(-1.0, "invalid"),
+                row(f32::NAN, "invalid"),
+                row(f32::INFINITY, "invalid"),
+                row(101.0, "invalid"),
+                row(100.0, "  "),
+                row(0.0, "uncertain"),
+                row(80.0, "hello"),
+            ],
+        };
+        assert_eq!(calculate_overall_confidence(&output), 40.0);
+    }
+
+    #[test]
+    fn confidence_is_zero_without_words() {
+        let output = DataOutput {
+            output: String::new(),
+            data: Vec::new(),
+        };
+        assert_eq!(calculate_overall_confidence(&output), 0.0);
+    }
 
     fn touch(path: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
