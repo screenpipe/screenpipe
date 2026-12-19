@@ -1,0 +1,60 @@
+# screenpipe — AI that knows everything you've seen, said, or heard
+# https://screenpipe.com
+
+name: Windows console checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    # Published pipes change independently of desktop commits.
+    - cron: '23 6 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  test-hidden-bun-launches:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Windows Bun launchers
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ast-grep"
+          "$RUNNER_TEMP/ast-grep/bin/pip" install ast-grep-cli==0.40.0
+          "$RUNNER_TEMP/ast-grep/bin/ast-grep" test --skip-snapshot-tests \
+            --config .github/scripts/ast-grep/sgconfig.yml
+          "$RUNNER_TEMP/ast-grep/bin/ast-grep" scan --format github \
+            --config .github/scripts/ast-grep/sgconfig.yml \
+            crates apps packages
+
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile --ignore-scripts
+        working-directory: .github/scripts/windows-console
+      - run: bun test ./.github/scripts/windows-console/check.test.ts
+      - run: bun .github/scripts/windows-console/check.ts
+      - name: Check other Windows console tools
+        run: |
+          CARGO_MANIFEST_DIR="$PWD/crates/screenpipe-core" rustc --edition=2021 --test crates/screenpipe-core/tests/no_console_flash.rs -o "$RUNNER_TEMP/console"
+          "$RUNNER_TEMP/console"
+
+  windows-console-runtime:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.10'
+      - run: cargo run --locked
+        working-directory: .github/scripts/windows-console
+
+  published-pipe-launches:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile --ignore-scripts
+        working-directory: .github/scripts/windows-console
+      - run: bun .github/scripts/windows-console/check.ts --store

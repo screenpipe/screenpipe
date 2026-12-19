@@ -3,6 +3,9 @@
 
 id: hidden-bun-launch
 invalid:
+  - 'Cmd::new("bunx.cmd").spawn()'
+  - 'Command::new(&config.bunPath).spawn()'
+  - 'tokio::process::Command::new(bunExecutable).spawn()'
   - 'Command::new("bun").output()'
   - 'std::process::Command::new(r"C:\Screenpipe\BUN.EXE").spawn()'
   - 'tokio::process::Command::new(&config.bun_path).spawn()'
