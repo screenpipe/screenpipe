@@ -11,6 +11,7 @@
 //! detected payload spans back to the original surfaces. The image worker
 //! keeps running RF-DETR and adds high-confidence accessibility regions.
 
+use crate::input_fields::{field_value, looks_credential_label, metadata_hint, role_is_secure};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -411,29 +412,6 @@ fn collect_nodes(value: &Value, fields: &mut Vec<InputField>) {
     }
 }
 
-fn field_value(obj: &serde_json::Map<String, Value>) -> Option<String> {
-    ["value", "text"]
-        .into_iter()
-        .filter_map(|key| obj.get(key).and_then(Value::as_str))
-        .find(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-fn metadata_hint(obj: &serde_json::Map<String, Value>) -> String {
-    [
-        "placeholder",
-        "help_text",
-        "role_description",
-        "automation_id",
-        "class_name",
-    ]
-    .into_iter()
-    .filter_map(|key| obj.get(key).and_then(Value::as_str))
-    .filter(|value| !value.is_empty())
-    .collect::<Vec<_>>()
-    .join(" ")
-}
-
 fn is_editable_node(role: &str, obj: &serde_json::Map<String, Value>) -> bool {
     let role = role.to_ascii_lowercase();
     if matches!(
@@ -457,33 +435,6 @@ fn is_editable_node(role: &str, obj: &serde_json::Map<String, Value>) -> bool {
     matches!(role.as_str(), "document" | "text")
         && (obj.get("is_focused").and_then(Value::as_bool) == Some(true)
             || obj.get("is_keyboard_focusable").and_then(Value::as_bool) == Some(true))
-}
-
-fn role_is_secure(role: &str) -> bool {
-    let role = role.to_ascii_lowercase();
-    role.contains("password") || role.contains("securetext")
-}
-
-fn looks_credential_label(label: &str) -> bool {
-    let label = label.to_ascii_lowercase();
-    [
-        "password",
-        "passwd",
-        "passphrase",
-        "api key",
-        "api_key",
-        "api token",
-        "access token",
-        "auth token",
-        "bearer token",
-        "refresh token",
-        "client secret",
-        "secret key",
-        "private key",
-        "credential",
-    ]
-    .iter()
-    .any(|needle| label.contains(needle))
 }
 
 /// High-confidence token shapes used by the image-only path. This deliberately

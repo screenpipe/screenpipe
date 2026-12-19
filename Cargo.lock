@@ -3190,6 +3190,17 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fancy-regex"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e24cb5a94bcae1e5408b0effca5cd7172ea3c5755049c5f3af4cd283a165298"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "fancy-regex"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72cf461f865c862bb7dc573f643dd6a2b6842f7c30b07882b56bd148cc2761b8"
@@ -8973,6 +8984,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "image",
+ "indexmap 2.14.0",
  "libc",
  "moka",
  "ndarray 0.17.2",
@@ -8996,6 +9008,7 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "tokenizers 0.21.4",
+ "tokenizers 0.22.2",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -10758,7 +10771,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "bstr",
- "fancy-regex",
+ "fancy-regex 0.17.0",
  "lazy_static",
  "regex",
  "rustc-hash 1.1.0",
@@ -10905,6 +10918,7 @@ dependencies = [
  "dary_heap",
  "derive_builder",
  "esaxx-rs",
+ "fancy-regex 0.14.0",
  "getrandom 0.3.4",
  "itertools 0.14.0",
  "log",
