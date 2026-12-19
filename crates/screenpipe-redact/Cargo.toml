@@ -40,7 +40,11 @@ sha3 = { version = "0.10", optional = true }
 sqlx = { workspace = true, features = ["chrono"], optional = true }
 thiserror = { workspace = true }
 zeroize = { workspace = true, optional = true }
-nitro-pii-client = { git = "https://github.com/screenpipe/privacy-filter.git", branch = "main", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["client", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+jsonwebtoken = { version = "9", default-features = false, optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"], optional = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
@@ -49,6 +53,8 @@ tokenizers-raw = { package = "tokenizers", version = "=0.22.2", default-features
 indexmap = { version = "2", optional = true }
 
 [dev-dependencies]
+rcgen = "0.13"
+rsa = "0.9"
 libc = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 tempfile = { workspace = true }
@@ -92,7 +98,8 @@ desktop = [
     "dep:hex", "dep:hmac", "dep:image", "dep:moka",
     "dep:once_cell", "dep:rand", "dep:regex", "dep:reqwest",
     "dep:screenpipe-resource", "dep:screenpipe-db", "dep:screenpipe-sqlite-coordinator", "dep:sha3",
-    "dep:sqlx", "dep:zeroize", "dep:nitro-pii-client",
+    "dep:sqlx", "dep:zeroize", "dep:http-body-util", "dep:hyper",
+    "dep:hyper-util", "dep:jsonwebtoken", "dep:tokio-rustls",
 ]
 # Offline policy-driven inference. The worker supplies its verified runtime and weights.
 raw-onnx = ["dep:tokenizers-raw", "dep:indexmap", "dep:ort", "dep:ndarray", "ort/load-dynamic", "ort/tls-native", "ort/std"]

@@ -2244,7 +2244,7 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
             // raw labels so the enclave filters server-side.
             let policy = TextRedactionPolicy::from_labels(&labels);
             let pipeline = if use_nitro {
-                info!("text-PII AI step: nitro CPU enclave (pii_backend=nitro)");
+                info!("text-PII AI step: Google Confidential Space (pii_backend=gcp)");
                 let ai: Arc<dyn Redactor> = Arc::new(NitroRedactor::new(NitroConfig {
                     labels: labels.clone(),
                     ..Default::default()
@@ -2263,10 +2263,7 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
                 );
                 match OnnxRedactor::load_or_download(OnnxConfig::default()).await {
                     Ok(adapter) => {
-                        info!(
-                            "text-PII AI step: local v45_phase3 ONNX — same checkpoint as the \
-                         desktop app + Nitro container, sub-10 ms p50 on CPU"
-                        );
+                        info!("text-PII AI step: local v45_phase3 ONNX");
                         let ai: Arc<dyn Redactor> = Arc::new(adapter);
                         Pipeline::regex_then_ai(
                             ai,
@@ -2368,7 +2365,7 @@ async fn run(cli: Cli, record_arg_sources: RecordArgSources) -> anyhow::Result<(
 
         #[allow(unused_mut)]
         let mut detector_arc: Option<Arc<dyn ImageRedactor>> = if use_nitro {
-            info!("image-PII detector: nitro CPU enclave (pii_backend=nitro)");
+            info!("image-PII detector: Google Confidential Space (pii_backend=gcp)");
             Some(Arc::new(NitroImageRedactor::new(NitroImageConfig {
                 labels: config.pii_redaction_labels.clone(),
                 ..Default::default()

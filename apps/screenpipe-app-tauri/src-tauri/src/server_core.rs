@@ -1207,7 +1207,7 @@ impl ServerCore {
         // The single `pii_backend` config flag selects the inner
         // adapter for BOTH modalities:
         //   - "local"   → on-device ONNX models for both text and image
-        //   - "nitro" → attested AWS Nitro enclave for both
+        //   - "nitro" → attested Google Confidential Space workload for both
         let backend = config.pii_backend.as_str();
         let use_nitro = screenpipe_redact::adapters::nitro::is_cloud_backend(backend);
 
@@ -1299,7 +1299,7 @@ impl ServerCore {
             //                 huggingface.co/screenpipe/pii-text-redactor
             //                 in the background; until the download
             //                 finishes the worker runs regex-only.
-            //   - "nitro" → Nitro confidential-compute enclave.
+            //   - "nitro" → Google Confidential Space.
             //
             // The worker is destructive-only: it overwrites the source
             // columns (`text` / `transcription` / `text_content` /
@@ -1315,7 +1315,7 @@ impl ServerCore {
                 info!(
                     model = ai.name(),
                     version = ai.version(),
-                    "starting async text-PII reconciliation worker (backend=nitro)"
+                    "starting async text-PII reconciliation worker (backend=gcp)"
                 );
                 let pipeline = Pipeline::regex_then_ai(
                     ai,
@@ -1464,7 +1464,7 @@ impl ServerCore {
                 info!(
                     model = detector.name(),
                     version = detector.version(),
-                    "starting async image-PII worker (backend=nitro)"
+                    "starting async image-PII worker (backend=gcp)"
                 );
                 let _ = ImageWorker::new_with_writer(
                     pool,

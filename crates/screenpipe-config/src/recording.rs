@@ -750,7 +750,7 @@ pub struct RecordingSettings {
     ///   construction — pixels and text never leave the box. Slower,
     ///   especially on weak hardware (~1-3 s per text row, ~60-180 ms
     ///   per frame).
-    /// - `"tinfoil"`: legacy cloud setting. Uses an attested AWS Nitro connection.
+    /// - `"tinfoil"`: legacy cloud setting. Uses an attested Google Confidential Space connection.
     #[serde(rename = "piiBackend", default = "default_pii_backend")]
     pub pii_backend: String,
 

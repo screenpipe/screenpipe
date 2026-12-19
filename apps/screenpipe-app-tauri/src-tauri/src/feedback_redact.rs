@@ -8,7 +8,7 @@
 //!
 //! Two distinct concerns:
 //!   1. **Free-text PII** (logs + chat) → the crate's `Pipeline` (regex pre-pass
-//!      for structural PII + known-secret shapes, then the Nitro enclave model
+//!      for structural PII + known-secret shapes, then the GCP workload model
 //!      for contextual PII like names). This is the single source of truth for
 //!      text redaction.
 //!   2. **Config secrets by key name** (the settings JSON) → a deterministic
@@ -36,7 +36,7 @@ use tokio::time::{timeout_at, Instant};
 use tracing::{info, warn};
 
 /// Per-chunk target size. ~1.8KB keeps each enclave request in the
-/// single-digit-seconds range (per the Nitro adapter's latency notes).
+/// single-digit-seconds range (per the cloud adapter's latency notes).
 const CHUNK_BYTES: usize = 1800;
 /// Contextual enclave redaction is best-effort enrichment after the complete
 /// local pass below. Keep it short enough that clicking "send" stays responsive.
@@ -241,7 +241,7 @@ async fn enrich_chunks_with_deadline(
 /// Deterministic, on-device redaction for unattended diagnostic uploads.
 ///
 /// Unlike the manual feedback flow below, this boundary never sends raw text
-/// to the Nitro enclave. The complete bounded bundle is processed in one
+/// to the GCP workload. The complete bounded bundle is processed in one
 /// local pass so a secret cannot straddle independently-redacted chunks.
 pub(crate) async fn redact_diagnostics_locally(text: String) -> Result<String, String> {
     let bytes = text.len();
@@ -302,7 +302,7 @@ pub async fn redact_pii_for_feedback(
         enrich_chunks_with_deadline(cloud, chunks, ENCLAVE_BUDGET, ENCLAVE_CONCURRENCY).await;
 
     info!(
-        "feedback redaction: {cloud_chunks}/{total} chunks enriched via Nitro, rest kept from local regex ({}ms; {} workers)",
+        "feedback redaction: {cloud_chunks}/{total} chunks enriched via GCP, rest kept from local regex ({}ms; {} workers)",
         start.elapsed().as_millis(),
         ENCLAVE_CONCURRENCY,
     );
@@ -479,7 +479,7 @@ mod tests {
 
 #[cfg(test)]
 #[tokio::test]
-#[ignore = "uses production Nitro with synthetic feedback"]
+#[ignore = "uses production GCP with synthetic feedback"]
 async fn nitro_production_feedback() {
     let text = "Contact Alice Smith at alice.smith@example.com or 415-555-0123.";
     let output = redact_pii_for_feedback(text.into(), "{}".into())
