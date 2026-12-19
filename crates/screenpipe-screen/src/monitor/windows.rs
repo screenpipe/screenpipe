@@ -4,7 +4,8 @@
 
 use super::{update_monitor_cache, MonitorData, MonitorListError, SafeMonitor, XcapMonitor};
 use crate::wgc_capture::{
-    gpu_d3d11::StagingReadbackDeadline, NativeFrame, PersistentCapture, RECORDER_FRAME_TIMEOUT,
+    gpu_d3d11::StagingReadbackDeadline, NativeFrame, NoNewObservation, PersistentCapture,
+    RECORDER_FRAME_TIMEOUT,
 };
 use anyhow::{Error, Result};
 use image::DynamicImage;
@@ -279,7 +280,7 @@ impl SafeMonitor {
                 max_width,
             );
             if let Err(error) = &result {
-                if recorder.capture.is_closed() || !error.is::<StagingReadbackDeadline>() {
+                if recorder_error_requires_rebuild(recorder.capture.is_closed(), error) {
                     guard.take();
                 }
             }
@@ -577,6 +578,10 @@ impl SafeMonitor {
     }
 }
 
+fn recorder_error_requires_rebuild(closed: bool, error: &anyhow::Error) -> bool {
+    closed || (!error.is::<StagingReadbackDeadline>() && !error.is::<NoNewObservation>())
+}
+
 #[cfg(test)]
 mod recorder_cache_tests {
     use super::*;
@@ -613,6 +618,20 @@ mod recorder_cache_tests {
 
         cache = DecodedFrameCache::default();
         assert!(cache.resolve(None).is_err());
+    }
+
+    #[test]
+    fn quiet_fresh_timeout_retains_healthy_gpu_recorder() {
+        let quiet: anyhow::Error = NoNewObservation {
+            timeout: std::time::Duration::from_millis(1),
+        }
+        .into();
+        assert!(!recorder_error_requires_rebuild(false, &quiet));
+        assert!(recorder_error_requires_rebuild(true, &quiet));
+        assert!(recorder_error_requires_rebuild(
+            false,
+            &anyhow::anyhow!("real WGC failure")
+        ));
     }
 }
 
@@ -803,6 +822,74 @@ mod tests {
             .stop();
         let restarted = capture_gpu(false).await.expect("closed session recreated");
         assert_ne!(restarted.session_id, before.session_id);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a quiet visible Windows console desktop"]
+    async fn quiet_fresh_gpu_timeout_keeps_session_and_recovers_on_visible_change() {
+        use std::io::Write as _;
+
+        let monitor = get_default_monitor().await.expect("no monitor found");
+        let geometry = monitor.streaming_geometry();
+        let gate = Arc::new(tokio::sync::Semaphore::new(1));
+        let capture = |fresh| {
+            let geometry = geometry.clone();
+            let gate = gate.clone();
+            let monitor = &monitor;
+            async move {
+                monitor
+                    .capture_gpu_frame_streaming(
+                        geometry,
+                        fresh,
+                        |_, _, _| Ok((None, false)),
+                        0,
+                        gate.acquire_owned().await?,
+                    )
+                    .await
+            }
+        };
+
+        let (first_session, first_time) = match capture(false).await {
+            Ok(frame) => (frame.session_id, frame.system_relative_time),
+            Err(error) if error.is::<StagingReadbackDeadline>() => monitor
+                .capture_native_frame_at_geometry(Some(geometry.clone()))
+                .await
+                .map(|frame| (frame.session_id, frame.system_relative_time))
+                .expect("CPU readback of shader-source observation"),
+            Err(error) => panic!("initial GPU observation: {error:#}"),
+        };
+        // The console can still be presenting the command that launched this test.
+        // Consume that observation if present, then the next quiet request must be
+        // withheld without rebuilding the recorder.
+        let quiet = match capture(true).await {
+            Err(error) if error.is::<NoNewObservation>() => error,
+            Ok(_) => match capture(true).await {
+                Ok(_) => panic!("static display should withhold a fresh screenshot"),
+                Err(error) => error,
+            },
+            Err(error) if error.is::<StagingReadbackDeadline>() => match capture(true).await {
+                Ok(_) => panic!("static display should withhold a fresh screenshot"),
+                Err(error) => error,
+            },
+            Err(error) => panic!("fresh GPU settle failed: {error:#}"),
+        };
+        assert!(
+            quiet.is::<NoNewObservation>(),
+            "unexpected error: {quiet:#}"
+        );
+        println!("WGC quiet recovery change: {}", "#".repeat(96));
+        std::io::stdout().flush().expect("flush visible change");
+        let (recovered_session, recovered_time) = match capture(true).await {
+            Ok(frame) => (frame.session_id, frame.system_relative_time),
+            Err(error) if error.is::<StagingReadbackDeadline>() => monitor
+                .capture_native_frame_at_geometry(Some(geometry.clone()))
+                .await
+                .map(|frame| (frame.session_id, frame.system_relative_time))
+                .expect("CPU readback after GPU staging deadline"),
+            Err(error) => panic!("late observation not recovered: {error:#}"),
+        };
+        assert_eq!(recovered_session, first_session);
+        assert!(recovered_time > first_time);
     }
 
     #[tokio::test]

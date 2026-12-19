@@ -445,6 +445,14 @@ pub(super) async fn capture_filtered(
                         monitor, &geometry, pixels,
                     ));
                 }
+                Err(error) if error.is::<crate::wgc_capture::NoNewObservation>() => {
+                    tracing::debug!(
+                        monitor_id = monitor.id(),
+                        screenshot_outcome = "withheld",
+                        "quiet WGC display has no new observation"
+                    );
+                    return Err(error);
+                }
                 Err(error) => tracing::warn!(
                     monitor_id = monitor.id(),
                     %error,

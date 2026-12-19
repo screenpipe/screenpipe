@@ -271,10 +271,19 @@ pub fn configure_benchmark_native_rate(requested_fps: u32, exact: bool) -> u32 {
 struct CopyDemand {
     requested: u64,
     completed: u64,
+    fresh_requested: u64,
+    fresh_ready: u64,
+    fresh_consumed: u64,
 }
 
 impl CopyDemand {
-    fn request(&mut self) -> u64 {
+    fn request(&mut self, fresh: bool) -> u64 {
+        if fresh && self.fresh_ready > self.fresh_consumed {
+            return self.fresh_ready;
+        }
+        if fresh && self.requested != self.completed && self.fresh_requested > self.completed {
+            return self.requested;
+        }
         if self.requested == u64::MAX {
             // While the final generation is pending, additional callers can safely
             // join it. Once complete, no waiter remains and both counters can reset.
@@ -283,8 +292,14 @@ impl CopyDemand {
             }
             self.requested = 0;
             self.completed = 0;
+            self.fresh_requested = 0;
+            self.fresh_ready = 0;
+            self.fresh_consumed = 0;
         }
         self.requested += 1;
+        if fresh {
+            self.fresh_requested = self.requested;
+        }
         self.requested
     }
 
@@ -295,12 +310,42 @@ impl CopyDemand {
     fn complete(&mut self, generation: u64) {
         debug_assert_eq!(generation, self.requested);
         self.completed = generation;
+        if self.fresh_requested != 0 && self.fresh_requested <= generation {
+            self.fresh_ready = generation;
+            self.fresh_requested = 0;
+        }
     }
 
     fn is_complete(&self, generation: u64) -> bool {
         self.completed >= generation
     }
+
+    fn consume_fresh(&mut self, generation: u64) -> bool {
+        if self.fresh_ready == generation && self.fresh_consumed < generation {
+            self.fresh_consumed = generation;
+            true
+        } else {
+            false
+        }
+    }
 }
+
+#[derive(Debug)]
+pub(crate) struct NoNewObservation {
+    pub(crate) timeout: Duration,
+}
+
+impl std::fmt::Display for NoNewObservation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "no new WGC observation within {:?}",
+            self.timeout
+        )
+    }
+}
+
+impl std::error::Error for NoNewObservation {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FrameReadPolicy {
@@ -1283,7 +1328,8 @@ impl PersistentCapture {
                 "WGC session closed (capture item closed or stopped)"
             ));
         }
-        let request_generation = slot.demand.request();
+        let fresh = policy == FrameReadPolicy::Fresh;
+        let mut request_generation = slot.demand.request(fresh);
         self.stats.image_requests.fetch_add(1, Ordering::Relaxed);
 
         loop {
@@ -1298,6 +1344,10 @@ impl PersistentCapture {
                 slot.texture.is_some(),
                 slot.demand.is_complete(request_generation),
             ) {
+                if fresh && !slot.demand.consume_fresh(request_generation) {
+                    request_generation = slot.demand.request(true);
+                    continue;
+                }
                 if previous_sequence == Some(slot.sequence) {
                     return Ok(None);
                 }
@@ -1305,6 +1355,9 @@ impl PersistentCapture {
             }
             let now = Instant::now();
             if now >= deadline {
+                if fresh {
+                    return Err(NoNewObservation { timeout }.into());
+                }
                 return Err(anyhow!("no frame received within {:?}", timeout));
             }
             let remaining = deadline.saturating_duration_since(now);
@@ -1572,7 +1625,7 @@ mod tests {
     #[test]
     fn one_request_produces_exactly_one_copy() {
         let mut demand = CopyDemand::default();
-        let generation = demand.request();
+        let generation = demand.request(false);
 
         assert!(deliver_frame(&mut demand));
         assert!(demand.is_complete(generation));
@@ -1582,11 +1635,11 @@ mod tests {
     #[test]
     fn later_request_produces_one_additional_copy() {
         let mut demand = CopyDemand::default();
-        let first = demand.request();
+        let first = demand.request(false);
         assert!(deliver_frame(&mut demand));
         assert!(demand.is_complete(first));
 
-        let second = demand.request();
+        let second = demand.request(false);
         assert!(!demand.is_complete(second));
         assert!(deliver_frame(&mut demand));
         assert!(demand.is_complete(second));
@@ -1596,8 +1649,8 @@ mod tests {
     #[test]
     fn one_copy_satisfies_concurrent_requests() {
         let mut demand = CopyDemand::default();
-        let first = demand.request();
-        let second = demand.request();
+        let first = demand.request(false);
+        let second = demand.request(false);
 
         assert!(deliver_frame(&mut demand));
         assert!(demand.is_complete(first));
@@ -1608,11 +1661,11 @@ mod tests {
     #[test]
     fn streaming_reuses_cached_texture_while_refresh_remains_pending() {
         let mut demand = CopyDemand::default();
-        let first = demand.request();
+        let first = demand.request(false);
         assert!(deliver_frame(&mut demand));
         assert!(demand.is_complete(first));
 
-        let refresh = demand.request();
+        let refresh = demand.request(false);
         assert!(!demand.is_complete(refresh));
         assert!(FrameReadPolicy::CachedWhileRefreshing.can_read(true, false));
         assert!(!FrameReadPolicy::Fresh.can_read(true, false));
@@ -1622,11 +1675,12 @@ mod tests {
     #[test]
     fn snapshot_ticks_require_distinct_native_deliveries_even_for_identical_pixels() {
         let mut demand = CopyDemand::default();
-        let first_tick = demand.request();
+        let first_tick = demand.request(true);
         assert!(deliver_frame(&mut demand));
         assert!(FrameReadPolicy::Fresh.can_read(true, demand.is_complete(first_tick)));
 
-        let repeated_tick = demand.request();
+        assert!(demand.consume_fresh(first_tick));
+        let repeated_tick = demand.request(true);
         assert!(!FrameReadPolicy::Fresh.can_read(true, demand.is_complete(repeated_tick)));
         // Pixel equality is deliberately irrelevant: a second native callback is
         // a genuine observation even when its content is byte-for-byte identical.
@@ -1646,25 +1700,54 @@ mod tests {
     fn timed_out_snapshot_demand_recovers_on_delivery_and_is_per_session() {
         let mut left = CopyDemand::default();
         let mut right = CopyDemand::default();
-        let left_timeout = left.request();
-        let right_request = right.request();
+        let left_timeout = left.request(true);
+        let right_request = right.request(true);
 
         assert!(!FrameReadPolicy::Fresh.can_read(true, left.is_complete(left_timeout)));
         assert!(deliver_frame(&mut right));
         assert!(FrameReadPolicy::Fresh.can_read(true, right.is_complete(right_request)));
+        assert!(right.consume_fresh(right_request));
         assert!(!left.is_complete(left_timeout));
 
         // A later callback satisfies the still-live request without recreating the
         // session, while the other monitor's demand remains independent.
         assert!(deliver_frame(&mut left));
         assert!(left.is_complete(left_timeout));
+        assert_eq!(left.request(true), left_timeout);
+        assert!(left.consume_fresh(left_timeout));
+        let next = left.request(true);
+        assert_ne!(next, left_timeout);
+        assert!(!left.is_complete(next));
         assert!(!deliver_frame(&mut right));
+    }
+
+    #[test]
+    fn streaming_delivery_cannot_satisfy_a_later_fresh_request() {
+        let mut demand = CopyDemand::default();
+        let streaming = demand.request(false);
+        assert!(deliver_frame(&mut demand));
+        assert!(demand.is_complete(streaming));
+
+        let fresh = demand.request(true);
+        assert_ne!(fresh, streaming);
+        assert!(!demand.is_complete(fresh));
+        assert!(!demand.consume_fresh(streaming));
+    }
+
+    #[test]
+    fn quiet_fresh_timeout_is_typed_for_session_retention() {
+        let error: anyhow::Error = NoNewObservation {
+            timeout: Duration::from_millis(1219),
+        }
+        .into();
+        assert!(error.is::<NoNewObservation>());
+        assert!(error.to_string().contains("1.219s"));
     }
 
     #[test]
     fn abandoned_request_leaves_at_most_one_copy() {
         let mut demand = CopyDemand::default();
-        let _abandoned_generation = demand.request();
+        let _abandoned_generation = demand.request(false);
 
         assert!(deliver_frame(&mut demand));
         assert!(!deliver_frame(&mut demand));
@@ -1675,9 +1758,10 @@ mod tests {
         let mut demand = CopyDemand {
             requested: u64::MAX,
             completed: u64::MAX,
+            ..Default::default()
         };
 
-        let generation = demand.request();
+        let generation = demand.request(false);
         assert_eq!(generation, 1);
         assert!(deliver_frame(&mut demand));
         assert!(demand.is_complete(generation));
@@ -1688,9 +1772,10 @@ mod tests {
         let mut demand = CopyDemand {
             requested: u64::MAX,
             completed: u64::MAX - 1,
+            ..Default::default()
         };
 
-        assert_eq!(demand.request(), u64::MAX);
+        assert_eq!(demand.request(false), u64::MAX);
         assert!(deliver_frame(&mut demand));
         assert!(demand.is_complete(u64::MAX));
     }
@@ -1815,7 +1900,7 @@ mod tests {
         ));
 
         let mut demand = CopyDemand::default();
-        let request = demand.request();
+        let request = demand.request(true);
         assert!(!FrameReadPolicy::Fresh.can_read(true, demand.is_complete(request)));
         assert!(deliver_frame(&mut demand));
         assert!(FrameReadPolicy::Fresh.can_read(true, demand.is_complete(request)));
