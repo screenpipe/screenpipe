@@ -22,7 +22,6 @@ use super::focus::{
     appkit_focus_is_descendant_of, begin_search_focus_session, finish_search_focus_session,
     restore_frontmost_app, restore_frontmost_app_if_external_with_app,
 };
-use super::panel::{main_label_for_mode, MAIN_CREATED_MODE};
 #[cfg(target_os = "macos")]
 use super::panel::{show_panel_visible, MAIN_PANEL_SHOWN};
 #[cfg(target_os = "macos")]
@@ -283,14 +282,12 @@ impl ShowRewindWindow {
         }
     }
 
-    /// Show an existing Main window (already created for the current mode).
-    #[allow(unused_variables)] // label, capturable used only on macOS
+    /// Show the existing timeline window.
+    #[allow(unused_variables)] // capturable is unused on Linux
     fn show_existing_main(
         &self,
         app: &AppHandle,
         window: &WebviewWindow,
-        overlay_mode: &str,
-        label: &str,
     ) -> tauri::Result<WebviewWindow> {
         #[cfg(target_os = "macos")]
         // Ensure delegate-level recovery is installed for already-created main windows.
@@ -302,158 +299,50 @@ impl ShowRewindWindow {
             .unwrap_or_default();
         let capturable = crate::window::overlay_is_capturable(&settings);
 
-        if overlay_mode == "window" {
-            info!("showing existing main window (window mode)");
-            #[cfg(target_os = "macos")]
-            {
-                let app_clone = app.clone();
-                let lbl = label.to_string();
-                run_on_main_thread_safe(app, move || {
-                    if let Ok(panel) = app_clone.get_webview_panel(&lbl) {
-                        use objc::{msg_send, sel, sel_impl};
-                        use tauri_nspanel::cocoa::appkit::NSWindowCollectionBehavior;
-                        panel.set_level_gated(1001);
-                        panel.set_collection_behaviour_gated(
-                            NSWindowCollectionBehavior::NSWindowCollectionBehaviorMoveToActiveSpace |
-                            NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
-                        );
-                        let sharing: u64 = if capturable { 1 } else { 0 };
-                        let _: () = unsafe { msg_send![&*panel, setSharingType: sharing] };
-
-                        // Shared visibility sequence (activate_app=true for window mode)
-                        unsafe {
-                            show_panel_visible(&panel, &app_clone, true);
-                        }
-
-                        // Remove MoveToActiveSpace so panel stays pinned to this Space
-                        panel.set_collection_behaviour_gated(
-                            NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
-                        );
-                    }
-                });
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                #[cfg(target_os = "windows")]
-                if let Err(e) = crate::windows_overlay::set_display_affinity(window, capturable) {
-                    error!("Failed to set display affinity: {}", e);
-                }
-                window.unminimize().ok();
-                window.show().ok();
-                #[cfg(target_os = "windows")]
-                if let Err(e) =
-                    crate::windows_overlay::center_window_mode_on_cursor_monitor(window, app)
-                {
-                    tracing::warn!("Failed to center window-mode overlay: {}", e);
-                }
-                crate::window::focus_window(&window);
-                let _ = app.emit("window-focused", true);
-            }
-        } else {
-            info!("showing existing panel (overlay mode)");
-            #[cfg(target_os = "macos")]
-            {
-                let app_clone = app.clone();
-                let lbl = label.to_string();
-                run_on_main_thread_safe(app, move || {
+        info!("showing existing main window (window mode)");
+        #[cfg(target_os = "macos")]
+        {
+            let app_clone = app.clone();
+            run_on_main_thread_safe(app, move || {
+                if let Ok(panel) = app_clone.get_webview_panel("main-window") {
+                    use objc::{msg_send, sel, sel_impl};
                     use tauri_nspanel::cocoa::appkit::NSWindowCollectionBehavior;
-                    use tauri_nspanel::cocoa::appkit::{NSEvent, NSScreen};
-                    use tauri_nspanel::cocoa::base::{id, nil};
-                    use tauri_nspanel::cocoa::foundation::{NSArray, NSPoint, NSRect};
+                    panel.set_level_gated(1001);
+                    panel.set_collection_behaviour_gated(
+                        NSWindowCollectionBehavior::NSWindowCollectionBehaviorMoveToActiveSpace |
+                        NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
+                    );
+                    let sharing: u64 = if capturable { 1 } else { 0 };
+                    let _: () = unsafe { msg_send![&*panel, setSharingType: sharing] };
 
-                    if let Ok(panel) = app_clone.get_webview_panel(&lbl) {
-                        use objc::{msg_send, sel, sel_impl};
-                        unsafe {
-                            let mouse_location: NSPoint = NSEvent::mouseLocation(nil);
-                            let screens: id = NSScreen::screens(nil);
-                            let screen_count: u64 = NSArray::count(screens);
-                            let mut target_screen: id = nil;
-                            for i in 0..screen_count {
-                                let screen: id = NSArray::objectAtIndex(screens, i);
-                                let frame: NSRect = NSScreen::frame(screen);
-                                if mouse_location.x >= frame.origin.x
-                                    && mouse_location.x < frame.origin.x + frame.size.width
-                                    && mouse_location.y >= frame.origin.y
-                                    && mouse_location.y < frame.origin.y + frame.size.height
-                                {
-                                    target_screen = screen;
-                                    break;
-                                }
-                            }
-                            if target_screen != nil {
-                                let frame: NSRect = NSScreen::frame(target_screen);
-                                info!(
-                                    "Moving panel to screen at ({}, {}), size {}x{}",
-                                    frame.origin.x,
-                                    frame.origin.y,
-                                    frame.size.width,
-                                    frame.size.height
-                                );
-                                let _: () = msg_send![&*panel, setFrame:frame display:true];
-                            }
-                        }
-                        panel.set_level_gated(1001);
-                        let _: () = unsafe {
-                            objc::msg_send![&*panel, setMovableByWindowBackground: false]
-                        };
-                        // Update screen capture sharing type
-                        let sharing: u64 = if capturable { 1 } else { 0 };
-                        let _: () = unsafe { objc::msg_send![&*panel, setSharingType: sharing] };
-                        // MoveToActiveSpace so the panel appears on the current Space,
-                        // then we remove it after showing so the panel doesn't
-                        // follow the user to other Spaces (which caused a blink).
-                        panel.set_collection_behaviour_gated(
-                            NSWindowCollectionBehavior::NSWindowCollectionBehaviorMoveToActiveSpace |
-                            NSWindowCollectionBehavior::NSWindowCollectionBehaviorIgnoresCycle |
-                            NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
-                        );
-                        // Shared visibility sequence (activate_app=false for overlay mode)
-                        unsafe {
-                            show_panel_visible(&panel, &app_clone, false);
-                        }
-
-                        // Remove MoveToActiveSpace now that the panel is shown.
-                        // This keeps it pinned to THIS Space so it won't follow
-                        // three-finger swipes (no blink on the destination Space).
-                        panel.set_collection_behaviour_gated(
-                            NSWindowCollectionBehavior::NSWindowCollectionBehaviorIgnoresCycle |
-                            NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
-                        );
+                    // Shared visibility sequence (activate_app=true for window mode)
+                    unsafe {
+                        show_panel_visible(&panel, &app_clone, true);
                     }
-                });
-            }
+
+                    // Remove MoveToActiveSpace so panel stays pinned to this Space
+                    panel.set_collection_behaviour_gated(
+                        NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
+                    );
+                }
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
             #[cfg(target_os = "windows")]
-            {
-                if let Err(e) = crate::windows_overlay::set_display_affinity(window, capturable) {
-                    error!("Failed to set display affinity: {}", e);
-                }
-                window.show().ok();
-                // Reposition overlay to the monitor where the cursor is,
-                // matching macOS behavior where the panel moves to the active screen.
-                if let Ok(cursor) = app.cursor_position() {
-                    if let Err(e) = crate::windows_overlay::reposition_to_cursor_monitor(
-                        window,
-                        cursor.x as i32,
-                        cursor.y as i32,
-                    ) {
-                        error!("Failed to reposition overlay to cursor monitor: {}", e);
-                    }
-                }
-                // Always activate after repositioning so the overlay receives keyboard focus.
-                // Without this, re-showing an already-created overlay when another screenpipe
-                // window (e.g. Home) holds focus leaves the overlay visible but not interactive —
-                // Escape and all shortcuts are swallowed by the unfocused background window.
-                if let Err(e) = crate::windows_overlay::bring_to_front_and_activate(window) {
-                    error!("Failed to activate overlay: {}", e);
-                }
-                let _ = app.emit("window-focused", true);
+            if let Err(e) = crate::windows_overlay::set_display_affinity(window, capturable) {
+                error!("Failed to set display affinity: {}", e);
             }
-            #[cfg(target_os = "linux")]
+            window.unminimize().ok();
+            window.show().ok();
+            #[cfg(target_os = "windows")]
+            if let Err(e) =
+                crate::windows_overlay::center_window_mode_on_cursor_monitor(window, app)
             {
-                window.show().ok();
-                crate::window::focus_window(&window);
-                let _ = app.emit("window-focused", true);
+                tracing::warn!("Failed to center window-mode overlay: {}", e);
             }
+            crate::window::focus_window(&window);
+            let _ = app.emit("window-focused", true);
         }
         Ok(window.clone())
     }
@@ -532,41 +421,10 @@ impl ShowRewindWindow {
             )));
         }
 
-        // === Main window: use mode-specific labels to avoid NSPanel reconfiguration ===
-        if id.label() == RewindWindowId::Main.label() {
-            let overlay_mode = SettingsStore::get(app)
-                .unwrap_or_default()
-                .unwrap_or_default()
-                .overlay_mode;
-            let active_label = main_label_for_mode(&overlay_mode);
-
-            // Hide the OTHER mode's panel if it exists
-            #[cfg(target_os = "macos")]
-            {
-                let other_label = if overlay_mode == "window" {
-                    "main"
-                } else {
-                    "main-window"
-                };
-                if app.get_webview_window(other_label).is_some() {
-                    let app_clone = app.clone();
-                    run_on_main_thread_safe(app, move || {
-                        if let Ok(panel) = app_clone.get_webview_panel(other_label) {
-                            panel.order_out(None);
-                        }
-                    });
-                }
+        if id == RewindWindowId::Main {
+            if let Some(window) = app.get_webview_window("main-window") {
+                return self.show_existing_main(app, &window);
             }
-
-            // If we already have a window for the current mode, show it
-            if let Some(window) = app.get_webview_window(active_label) {
-                return self.show_existing_main(app, &window, &overlay_mode, active_label);
-            }
-
-            // No existing window for this mode — fall through to creation below
-            // (record the mode so we know what was created)
-            *MAIN_CREATED_MODE.lock().unwrap_or_else(|e| e.into_inner()) = overlay_mode.clone();
-        // === Other windows: standard show path ===
         } else if let Some(window) = id.get(app) {
             #[cfg(target_os = "macos")]
             setup_content_process_handler(&window);
@@ -806,527 +664,70 @@ impl ShowRewindWindow {
                     return ShowRewindWindow::Onboarding.show(app);
                 }
 
-                // Read overlay mode from settings: "fullscreen" (panel) or "window" (normal)
                 let settings = SettingsStore::get(app)
                     .unwrap_or_default()
                     .unwrap_or_default();
                 #[allow(unused_variables)]
-                // show_in_recording consumed only on Windows (display affinity)
                 let show_in_recording = crate::window::overlay_is_capturable(&settings);
-                let overlay_mode = settings.overlay_mode;
-                // Record what mode we're creating so we can detect changes later
-                *MAIN_CREATED_MODE.lock().unwrap_or_else(|e| e.into_inner()) = overlay_mode.clone();
-                let use_window_mode = overlay_mode == "window";
+                let (win_w, win_h) = screen_aware_size(app, 1200.0, 800.0);
 
-                if use_window_mode {
-                    // ============================================================
-                    // Window mode: NSPanel at normal size (not fullscreen).
-                    // Still uses NSPanel so it can appear above fullscreen apps.
-                    // Created hidden — shown after webview + panel setup.
-                    // ============================================================
-
-                    let (win_w, win_h) = screen_aware_size(app, 1200.0, 800.0);
-
-                    #[cfg(target_os = "macos")]
-                    let window = {
-                        // NOTE: Do NOT switch to Accessory mode here — it hides dock icon
-                        // and tray on notched MacBooks. NSPanel with proper collection
-                        // behaviors handles fullscreen Space visibility instead.
-                        let builder = self
-                            .window_builder_with_label(
-                                app,
-                                "/overlay",
-                                main_label_for_mode("window"),
-                            )
-                            .title("screenpipe")
-                            .inner_size(win_w, win_h)
-                            .min_inner_size(800.0, 600.0)
-                            .decorations(true)
-                            .visible(false)
-                            .focused_gated(false)
-                            .transparent(false);
-                        super::finalize_webview_window(builder.build()?)
-                    };
-
-                    // Windows/Linux: normal window
-                    #[cfg(not(target_os = "macos"))]
-                    let window = {
-                        let app_clone = app.clone();
-                        #[cfg(target_os = "windows")]
-                        let capturable = show_in_recording;
-                        let builder = self
-                            .window_builder_with_label(
-                                app,
-                                "/overlay",
-                                main_label_for_mode("window"),
-                            )
-                            .title("screenpipe")
-                            .inner_size(win_w, win_h)
-                            .min_inner_size(800.0, 600.0)
-                            .decorations(true)
-                            .skip_taskbar(true)
-                            .visible(false)
-                            .focused_gated(false)
-                            .transparent(false)
-                            .on_page_load(move |win, payload| {
-                                if matches!(
-                                    payload.event(),
-                                    tauri::webview::PageLoadEvent::Finished
-                                ) {
-                                    #[cfg(target_os = "windows")]
-                                    if let Err(e) = crate::windows_overlay::set_display_affinity(
-                                        &win, capturable,
-                                    ) {
-                                        tracing::error!("Failed to set display affinity: {}", e);
-                                    }
-                                    win.show().ok();
-                                    #[cfg(target_os = "windows")]
-                                    if let Err(e) =
-                                        crate::windows_overlay::center_window_mode_on_cursor_monitor(
-                                            &win,
-                                            &app_clone,
-                                        )
-                                    {
-                                        tracing::warn!(
-                                            "Failed to center new window-mode overlay: {}",
-                                            e
-                                        );
-                                    }
-                                    crate::window::focus_window(&win);
-                                    let _ = app_clone.emit("window-focused", true);
-                                }
-                            });
-                        super::finalize_webview_window(builder.build()?)
-                    };
-
-                    // Convert to NSPanel on macOS (same as overlay) so it
-                    // can appear above fullscreen apps
-                    #[cfg(target_os = "macos")]
-                    {
-                        if let Ok(_panel) = window.to_panel() {
-                            info!("Converted window-mode main to panel");
-                            let window_clone = window.clone();
-                            let capturable = show_in_recording;
-                            let app_for_emit = window_clone.app_handle().clone();
-                            run_on_main_thread_safe(app, move || {
-                                use objc::{msg_send, sel, sel_impl};
-                                use tauri_nspanel::cocoa::appkit::NSWindowCollectionBehavior;
-
-                                if let Ok(panel) = window_clone.to_panel() {
-                                    // Same level as overlay — above fullscreen
-                                    panel.set_level_gated(1001);
-                                    panel.released_when_closed(true);
-                                    // Do NOT set NSNonactivatingPanelMask (128) for window mode.
-                                    // That mask prevents the app from activating, which breaks
-                                    // keyboard input in WKWebView entirely.
-                                    // Don't hide when app deactivates
-                                    panel.set_hides_on_deactivate(false);
-                                    // Enable dragging by title bar (normal window behavior)
-                                    let _: () = unsafe {
-                                        msg_send![&*panel, setMovableByWindowBackground: false]
-                                    };
-                                    // NSWindowSharingNone=0 hides from screen recorders, NSWindowSharingReadOnly=1 allows capture
-                                    let sharing: u64 = if capturable { 1 } else { 0 };
-                                    let _: () =
-                                        unsafe { msg_send![&*panel, setSharingType: sharing] };
-                                    panel.set_collection_behaviour_gated(
-                                        NSWindowCollectionBehavior::NSWindowCollectionBehaviorMoveToActiveSpace |
-                                        NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
-                                    );
-
-                                    // Shared visibility sequence (activate_app=true for window mode)
-                                    unsafe {
-                                        show_panel_visible(&panel, &app_for_emit, true);
-                                    }
-
-                                    // Remove MoveToActiveSpace so panel stays pinned to this Space
-                                    panel.set_collection_behaviour_gated(
-                                        NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
-                                    );
-                                }
-                            });
-                        }
-                    }
-
-                    // Auto-hide on focus loss (debounced to survive workspace swipe animations)
-                    let app_clone = app.clone();
-                    let window_clone = window.clone();
-                    let focus_cancel =
-                        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    window.on_window_event(move |event| {
-                        match event {
-                            tauri::WindowEvent::Focused(is_focused) => {
-                                if !is_focused {
-                                    #[cfg(target_os = "macos")]
-                                    if appkit_focus_is_descendant_of(&window_clone) {
-                                        info!(
-                                            "Window-mode focus moved to an attached child; keeping overlay visible"
-                                        );
-                                        focus_cancel
-                                            .store(true, std::sync::atomic::Ordering::SeqCst);
-                                        MAIN_PANEL_SHOWN.store(
-                                            true,
-                                            std::sync::atomic::Ordering::SeqCst,
-                                        );
-                                        return;
-                                    }
-                                    // Synchronous alpha=0 — no order_out (which
-                                    // causes focus-fight loops when restored).
-                                    #[cfg(target_os = "macos")]
-                                    {
-                                        use objc::{msg_send, sel, sel_impl};
-                                        if let Ok(panel) = app_clone.get_webview_panel("main-window") {
-                                            unsafe {
-                                                let _: () = msg_send![&*panel, setAlphaValue: 0.0f64];
-                                            }
-                                        }
-                                        MAIN_PANEL_SHOWN.store(false, std::sync::atomic::Ordering::SeqCst);
-                                    }
-                                    focus_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
-                                    let cancel = focus_cancel.clone();
-                                    let app = app_clone.clone();
-                                    #[cfg(target_os = "macos")]
-                                    let window = window_clone.clone();
-                                    std::thread::spawn(move || {
-                                        std::thread::sleep(std::time::Duration::from_millis(300));
-                                        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-                                            return;
-                                        }
-                                        // AppKit may deliver the parent's blur before
-                                        // keyWindow points at the attached Timeline. Re-check
-                                        // after the debounce and treat the two native windows
-                                        // as one logical overlay.
-                                        #[cfg(target_os = "macos")]
-                                        {
-                                            let (sender, receiver) =
-                                                std::sync::mpsc::sync_channel(1);
-                                            let app2 = app.clone();
-                                            let window2 = window.clone();
-                                            if app
-                                                .run_on_main_thread(move || {
-                                                    let keep_visible =
-                                                        appkit_focus_is_descendant_of(&window2);
-                                                    if keep_visible {
-                                                        if let Ok(panel) =
-                                                            app2.get_webview_panel("main-window")
-                                                        {
-                                                            unsafe {
-                                                                use objc::{msg_send, sel, sel_impl};
-                                                                let _: () = msg_send![
-                                                                    &*panel,
-                                                                    setAlphaValue: 1.0f64
-                                                                ];
-                                                            }
-                                                        }
-                                                        MAIN_PANEL_SHOWN.store(
-                                                            true,
-                                                            std::sync::atomic::Ordering::SeqCst,
-                                                        );
-                                                    }
-                                                    let _ = sender.send(keep_visible);
-                                                })
-                                                .is_ok()
-                                                && receiver
-                                                    .recv_timeout(std::time::Duration::from_secs(1))
-                                                    .unwrap_or(false)
-                                            {
-                                                info!(
-                                                    "Window-mode focus settled on an attached child; keeping overlay visible"
-                                                );
-                                                return;
-                                            }
-                                        }
-                                        // Dispatch all AppKit work to main thread — this
-                                        // closure runs on a spawned background thread.
-                                        #[cfg(target_os = "macos")]
-                                        {
-                                            let app2 = app.clone();
-                                            let _ = app.run_on_main_thread(move || {
-                                                // Conditional restore: if focus moved to another
-                                                // screenpipe window (Settings, Chat), just clear.
-                                                // Only activate previous external app if our app
-                                                // is no longer active.
-                                                restore_frontmost_app_if_external_with_app(Some(&app2));
-                                                // order_out removes the invisible panel from
-                                                // the screen so it can't receive stray clicks.
-                                                if let Ok(panel) = app2.get_webview_panel("main-window") {
-                                                    panel.order_out(None);
-                                                }
-                                            });
-                                        }
-                                        #[cfg(not(target_os = "macos"))]
-                                        {
-                                            // Keep Escape registered whenever the main overlay is visible,
-                                            // even if focus shifts temporarily (#5346).
-                                            if crate::commands::main_overlay_is_visible(&app) {
-                                                info!(
-                                                    "main-window blur: main overlay is visible, keeping Escape shortcut registered"
-                                                );
-                                                let _ = app.emit("window-focused", false);
-                                                return;
-                                            }
-                                        }
-                                        // Stale blur debounce: close_window already set MAIN_CLOSE_IN_PROGRESS
-                                        // and scheduled unregister — do not schedule a second unregister here.
-                                        if crate::commands::is_main_close_in_progress() {
-                                            let _ = app.emit("window-focused", false);
-                                            return;
-                                        }
-                                        // Unregister window shortcuts on focus loss (#2219)
-                                        info!(
-                                            "shortcut-sync: scheduling unregister (reason=main_window_blur_debounce)"
-                                        );
-                                        let expected_gen =
-                                            crate::commands::current_window_shortcuts_generation();
-                                        let app3 = app.clone();
-                                        std::thread::spawn(move || {
-                                            info!(
-                                                "shortcut-sync: unregister execute (reason=main_window_blur_debounce)"
-                                            );
-                                            let _ = crate::commands::unregister_window_shortcuts_if_generation_unchanged(
-                                                app3,
-                                                expected_gen,
-                                                "main_window_blur_debounce",
-                                            );
-                                        });
-                                        let _ = app.emit("window-focused", false);
-                                    });
-                                } else {
-                                    focus_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-                                    #[cfg(target_os = "macos")]
-                                    {
-                                        use objc::{msg_send, sel, sel_impl};
-                                        use tauri_nspanel::cocoa::base::id;
-                                        if let Ok(panel) = app_clone.get_webview_panel("main-window") {
-                                            unsafe {
-                                                let _: () = msg_send![&*panel, setAlphaValue: 1.0f64];
-                                                // Activate the app so keyboard events
-                                                // route to the WKWebView (same reason as
-                                                // show_existing_main — NonActivatingPanel
-                                                // won't activate the app on its own).
-                                                if crate::window::window_activation_allowed() {
-                                                    let ns_app: id = msg_send![objc::class!(NSApplication), sharedApplication];
-                                                    let _: () = msg_send![ns_app, activateIgnoringOtherApps: true];
-                                                }
-                                            }
-                                            // Ensure panel is key window before setting first
-                                            // responder, otherwise magnifyWithEvent: won't
-                                            // reach the WKWebView (pinch-to-zoom breaks).
-                                            crate::window::make_panel_key_if_allowed(&panel);
-                                            unsafe { make_webview_first_responder(&panel); }
-                                        }
-                                        MAIN_PANEL_SHOWN.store(true, std::sync::atomic::Ordering::SeqCst);
-                                    }
-                                    // Re-register window shortcuts on focus gain
-                                    let app_reg = app_clone.clone();
-                                    std::thread::spawn(move || {
-                                        let _ = crate::commands::register_window_shortcuts_with_generation(app_reg);
-                                    });
-                                    let _ = app_clone.emit("window-focused", true);
-                                }
-                            }
-                            _ => {}
-                        }
-                    });
-
-                    return Ok(window);
-                }
-
-                // ============================================================
-                // Fullscreen overlay mode (default): transparent panel
-                // ============================================================
-
-                // macOS uses fullscreen transparent panel overlay
                 #[cfg(target_os = "macos")]
                 let window = {
-                    // Use cursor position to find the correct monitor (not primary)
-                    let (monitor, position) = {
-                        use tauri_nspanel::cocoa::appkit::{NSEvent, NSScreen};
-                        use tauri_nspanel::cocoa::base::{id, nil};
-                        use tauri_nspanel::cocoa::foundation::{NSArray, NSPoint, NSRect};
-
-                        unsafe {
-                            let mouse_location: NSPoint = NSEvent::mouseLocation(nil);
-                            let screens: id = NSScreen::screens(nil);
-                            let screen_count: u64 = NSArray::count(screens);
-
-                            let mut target_monitor = match app.primary_monitor() {
-                                Ok(Some(m)) => m,
-                                _ => {
-                                    error!("failed to get primary monitor for overlay creation");
-                                    return Err(tauri::Error::Anyhow(anyhow::anyhow!(
-                                        "no primary monitor"
-                                    )));
-                                }
-                            };
-                            let mut target_position = (0.0_f64, 0.0_f64);
-
-                            for i in 0..screen_count {
-                                let screen: id = NSArray::objectAtIndex(screens, i);
-                                let frame: NSRect = NSScreen::frame(screen);
-
-                                if mouse_location.x >= frame.origin.x
-                                    && mouse_location.x < frame.origin.x + frame.size.width
-                                    && mouse_location.y >= frame.origin.y
-                                    && mouse_location.y < frame.origin.y + frame.size.height
-                                {
-                                    // Found the screen with cursor - use its position and size
-                                    target_position = (frame.origin.x, frame.origin.y);
-                                    // Find matching Tauri monitor
-                                    if let Ok(monitors) = app.available_monitors() {
-                                        for mon in monitors {
-                                            let pos = mon.position();
-                                            // macOS uses bottom-left origin, Tauri uses top-left
-                                            // Match by x position and approximate y
-                                            if (pos.x as f64 - frame.origin.x).abs() < 10.0 {
-                                                target_monitor = mon;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    break;
-                                }
-                            }
-
-                            (target_monitor, target_position)
-                        }
-                    };
-
-                    let logical_size: tauri::LogicalSize<f64> =
-                        monitor.size().to_logical(monitor.scale_factor());
-                    // Clamp min_inner_size to monitor dimensions to prevent panic
-                    // when monitor is smaller than the default min_size (e.g. M1 Air 1280x800 < 1200x850)
-                    let min = self.id().min_size().unwrap_or((0.0, 0.0));
-                    let clamped_min = (
-                        min.0.min(logical_size.width),
-                        min.1.min(logical_size.height),
-                    );
+                    // NOTE: Do NOT switch to Accessory mode here — it hides dock icon
+                    // and tray on notched MacBooks. NSPanel with proper collection
+                    // behaviors handles fullscreen Space visibility instead.
                     let builder = self
-                        .window_builder_with_label(
-                            app,
-                            "/overlay",
-                            main_label_for_mode("fullscreen"),
-                        )
-                        .always_on_top_gated(true)
-                        .decorations(false)
-                        .skip_taskbar(true)
-                        .focused_gated(false)
-                        .transparent(true)
-                        .visible(false)
-                        .hidden_title(true)
-                        .min_inner_size(clamped_min.0, clamped_min.1)
-                        .inner_size(logical_size.width, logical_size.height)
-                        .max_inner_size(logical_size.width, logical_size.height)
-                        .position(position.0, position.1);
-                    super::finalize_webview_window(builder.build()?)
-                };
-
-                // Windows uses a fullscreen transparent overlay with Win32 click-through
-                #[cfg(target_os = "windows")]
-                let window = {
-                    // Use cursor position to find the correct monitor
-                    let monitor = app
-                        .cursor_position()
-                        .ok()
-                        .and_then(|cursor| {
-                            app.available_monitors().ok().and_then(|monitors| {
-                                monitors.into_iter().find(|m| {
-                                    let pos = m.position();
-                                    let size = m.size();
-                                    cursor.x >= pos.x as f64
-                                        && cursor.x < (pos.x + size.width as i32) as f64
-                                        && cursor.y >= pos.y as f64
-                                        && cursor.y < (pos.y + size.height as i32) as f64
-                                })
-                            })
-                        })
-                        .or_else(|| app.primary_monitor().ok().flatten())
-                        .ok_or_else(|| {
-                            tauri::Error::Anyhow(anyhow::anyhow!("no monitor found for overlay"))
-                        })?;
-
-                    let position = monitor.position();
-                    let logical_size: tauri::LogicalSize<f64> =
-                        monitor.size().to_logical(monitor.scale_factor());
-                    // Clamp min_inner_size to monitor dimensions to prevent panic
-                    let min = self.id().min_size().unwrap_or((0.0, 0.0));
-                    let clamped_min = (
-                        min.0.min(logical_size.width),
-                        min.1.min(logical_size.height),
-                    );
-                    let app_clone = app.clone();
-                    let capturable = show_in_recording;
-                    let builder = self
-                        .window_builder_with_label(
-                            app,
-                            "/overlay",
-                            main_label_for_mode("fullscreen"),
-                        )
+                        .window_builder_with_label(app, "/overlay", "main-window")
                         .title("screenpipe")
-                        .visible_on_all_workspaces_gated(true)
-                        .always_on_top_gated(true)
-                        .decorations(false)
-                        .resizable(false)
-                        .maximizable(false)
-                        .minimizable(false)
-                        .focused_gated(false)
-                        .transparent(true)
-                        .visible(false)
-                        .skip_taskbar(true)
-                        .drag_and_drop(false)
-                        .min_inner_size(clamped_min.0, clamped_min.1)
-                        .inner_size(logical_size.width, logical_size.height)
-                        .max_inner_size(logical_size.width, logical_size.height)
-                        .position(position.x as f64, position.y as f64)
-                        .on_page_load(move |win, payload| {
-                            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
-                                // Setup Win32 overlay AFTER webview loads so the
-                                // window becomes visible only when JS is ready
-                                // to handle keyboard events.
-                                if let Err(e) = crate::windows_overlay::setup_overlay(&win, false) {
-                                    tracing::error!("Failed to setup Windows overlay: {}", e);
-                                }
-                                // Apply display affinity so OBS/screen recorders respect the setting
-                                if let Err(e) =
-                                    crate::windows_overlay::set_display_affinity(&win, capturable)
-                                {
-                                    tracing::error!("Failed to set display affinity: {}", e);
-                                }
-                                // Activate so keyboard focus goes to the webview
-                                if let Err(e) =
-                                    crate::windows_overlay::bring_to_front_and_activate(&win)
-                                {
-                                    tracing::error!("Failed to activate overlay: {}", e);
-                                }
-                                let _ = app_clone.emit("window-focused", true);
-                            }
-                        });
-                    super::finalize_webview_window(builder.build()?)
-                };
-
-                // Linux uses a normal decorated window (overlay not yet implemented).
-                // Start hidden — show after webview finishes loading to avoid
-                // blank/unresponsive window and premature focus-loss events.
-                #[cfg(target_os = "linux")]
-                let window = {
-                    let (linux_w, linux_h) = screen_aware_size(app, 1200.0, 800.0);
-                    let app_clone = app.clone();
-                    let builder = self
-                        .window_builder_with_label(
-                            app,
-                            "/overlay",
-                            main_label_for_mode("fullscreen"),
-                        )
-                        .title("screenpipe")
-                        .inner_size(linux_w, linux_h)
+                        .inner_size(win_w, win_h)
                         .min_inner_size(800.0, 600.0)
                         .decorations(true)
                         .visible(false)
                         .focused_gated(false)
+                        .transparent(false);
+                    super::finalize_webview_window(builder.build()?)
+                };
+
+                // Windows/Linux: normal window
+                #[cfg(not(target_os = "macos"))]
+                let window = {
+                    let app_clone = app.clone();
+                    #[cfg(target_os = "windows")]
+                    let capturable = show_in_recording;
+                    let builder = self
+                        .window_builder_with_label(app, "/overlay", "main-window")
+                        .title("screenpipe")
+                        .inner_size(win_w, win_h)
+                        .min_inner_size(800.0, 600.0)
+                        .decorations(true)
+                        .skip_taskbar(true)
+                        .visible(false)
+                        .focused_gated(false)
                         .transparent(false)
                         .on_page_load(move |win, payload| {
-                            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                            if matches!(
+                                payload.event(),
+                                tauri::webview::PageLoadEvent::Finished
+                            ) {
+                                #[cfg(target_os = "windows")]
+                                if let Err(e) = crate::windows_overlay::set_display_affinity(
+                                    &win, capturable,
+                                ) {
+                                    tracing::error!("Failed to set display affinity: {}", e);
+                                }
                                 win.show().ok();
+                                #[cfg(target_os = "windows")]
+                                if let Err(e) =
+                                    crate::windows_overlay::center_window_mode_on_cursor_monitor(
+                                        &win,
+                                        &app_clone,
+                                    )
+                                {
+                                    tracing::warn!(
+                                        "Failed to center new window-mode overlay: {}",
+                                        e
+                                    );
+                                }
                                 crate::window::focus_window(&win);
                                 let _ = app_clone.emit("window-focused", true);
                             }
@@ -1334,106 +735,83 @@ impl ShowRewindWindow {
                     super::finalize_webview_window(builder.build()?)
                 };
 
+                // Convert to NSPanel on macOS so it
+                // can appear above fullscreen apps
                 #[cfg(target_os = "macos")]
                 {
-                    // Convert to panel on macOS to prevent animations - do this after window creation
                     if let Ok(_panel) = window.to_panel() {
-                        info!("Successfully converted main window to panel");
-
-                        // Set panel behaviors on main thread to avoid crashes
+                        info!("Converted window-mode main to panel");
                         let window_clone = window.clone();
                         let capturable = show_in_recording;
                         let app_for_emit = window_clone.app_handle().clone();
                         run_on_main_thread_safe(app, move || {
+                            use objc::{msg_send, sel, sel_impl};
                             use tauri_nspanel::cocoa::appkit::NSWindowCollectionBehavior;
 
                             if let Ok(panel) = window_clone.to_panel() {
-                                use objc::{msg_send, sel, sel_impl};
-
-                                // Use a very high window level to appear above fullscreen apps
-                                // CGShieldingWindowLevel (1000) + 1 ensures it appears above everything including fullscreen
+                                // Same level as overlay — above fullscreen
                                 panel.set_level_gated(1001);
-
                                 panel.released_when_closed(true);
-
-                                // Keep NSNonactivatingPanelMask (128) so the panel can become
-                                // key window without activating the app — this prevents
-                                // macOS Space switching when showing/hiding over fullscreen apps.
-                                panel.set_style_mask(128);
-
-                                // Don't hide when app deactivates (we never activate the app)
+                                // Do NOT set NSNonactivatingPanelMask (128) for window mode.
+                                // That mask prevents the app from activating, which breaks
+                                // keyboard input in WKWebView entirely.
+                                // Don't hide when app deactivates
                                 panel.set_hides_on_deactivate(false);
-
-                                // Disable window dragging by clicking on background
+                                // Enable dragging by title bar (normal window behavior)
                                 let _: () = unsafe {
                                     msg_send![&*panel, setMovableByWindowBackground: false]
                                 };
-
                                 // NSWindowSharingNone=0 hides from screen recorders, NSWindowSharingReadOnly=1 allows capture
                                 let sharing: u64 = if capturable { 1 } else { 0 };
-                                let _: () = unsafe { msg_send![&*panel, setSharingType: sharing] };
-
-                                // MoveToActiveSpace for first creation so the panel
-                                // appears on the current fullscreen Space.
-                                // show_existing_main manages this for subsequent shows.
+                                let _: () =
+                                    unsafe { msg_send![&*panel, setSharingType: sharing] };
                                 panel.set_collection_behaviour_gated(
                                     NSWindowCollectionBehavior::NSWindowCollectionBehaviorMoveToActiveSpace |
-                                    NSWindowCollectionBehavior::NSWindowCollectionBehaviorIgnoresCycle |
                                     NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
                                 );
 
-                                // Shared visibility sequence (activate_app=false for overlay)
+                                // Shared visibility sequence (activate_app=true for window mode)
                                 unsafe {
-                                    show_panel_visible(&panel, &app_for_emit, false);
+                                    show_panel_visible(&panel, &app_for_emit, true);
                                 }
 
-                                // Remove MoveToActiveSpace so the panel stays pinned to
-                                // this Space (same as show_existing_main).
+                                // Remove MoveToActiveSpace so panel stays pinned to this Space
                                 panel.set_collection_behaviour_gated(
-                                    NSWindowCollectionBehavior::NSWindowCollectionBehaviorIgnoresCycle |
                                     NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary
                                 );
                             }
                         });
-                    } else {
-                        error!("Failed to convert main window to panel");
                     }
                 }
 
-                // Add event listener to hide window when it loses focus and handle display changes.
-                // Debounce focus-loss so three-finger workspace swipes don't hide mid-animation.
-                // On Linux the main window is a normal decorated window — don't auto-hide on focus loss,
-                // as that makes the window unclickable and breaks the standard desktop UX.
-                #[cfg(not(target_os = "linux"))]
+                // Auto-hide on focus loss (debounced to survive workspace swipe animations)
                 let app_clone = app.clone();
                 let window_clone = window.clone();
-                #[cfg(not(target_os = "linux"))]
-                let focus_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let focus_cancel =
+                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 window.on_window_event(move |event| {
                     match event {
-                        #[cfg(not(target_os = "linux"))]
                         tauri::WindowEvent::Focused(is_focused) => {
                             if !is_focused {
                                 #[cfg(target_os = "macos")]
                                 if appkit_focus_is_descendant_of(&window_clone) {
                                     info!(
-                                        "Main window focus moved to an attached child; keeping overlay visible"
+                                        "Window-mode focus moved to an attached child; keeping overlay visible"
                                     );
-                                    focus_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-                                    MAIN_PANEL_SHOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    focus_cancel
+                                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                                    MAIN_PANEL_SHOWN.store(
+                                        true,
+                                        std::sync::atomic::Ordering::SeqCst,
+                                    );
                                     return;
                                 }
-                                info!("Main window lost focus, scheduling hide (300ms debounce)");
-                                // Synchronous alpha=0 — panel stays in window list
-                                // but is invisible. No order_out (causes focus loops).
+                                // Synchronous alpha=0 — no order_out (which
+                                // causes focus-fight loops when restored).
                                 #[cfg(target_os = "macos")]
                                 {
                                     use objc::{msg_send, sel, sel_impl};
-                                    let lbl = {
-                                        let mode = MAIN_CREATED_MODE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                                        main_label_for_mode(&mode).to_string()
-                                    };
-                                    if let Ok(panel) = app_clone.get_webview_panel(&lbl) {
+                                    if let Ok(panel) = app_clone.get_webview_panel("main-window") {
                                         unsafe {
                                             let _: () = msg_send![&*panel, setAlphaValue: 0.0f64];
                                         }
@@ -1448,32 +826,25 @@ impl ShowRewindWindow {
                                 std::thread::spawn(move || {
                                     std::thread::sleep(std::time::Duration::from_millis(300));
                                     if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-                                        info!("Focus-loss hide cancelled (panel regained focus)");
                                         return;
                                     }
-                                    // AppKit can report the parent's focus loss before it
-                                    // updates `keyWindow`. Re-check on the main thread after
-                                    // the debounce so clicks into an attached native child do
-                                    // not dismiss the overlay.
+                                    // AppKit may deliver the parent's blur before
+                                    // keyWindow points at the attached Timeline. Re-check
+                                    // after the debounce and treat the two native windows
+                                    // as one logical overlay.
                                     #[cfg(target_os = "macos")]
                                     {
-                                        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+                                        let (sender, receiver) =
+                                            std::sync::mpsc::sync_channel(1);
                                         let app2 = app.clone();
                                         let window2 = window.clone();
-                                        let lbl = {
-                                            let mode = MAIN_CREATED_MODE
-                                                .lock()
-                                                .unwrap_or_else(|e| e.into_inner())
-                                                .clone();
-                                            main_label_for_mode(&mode).to_string()
-                                        };
                                         if app
                                             .run_on_main_thread(move || {
                                                 let keep_visible =
                                                     appkit_focus_is_descendant_of(&window2);
                                                 if keep_visible {
                                                     if let Ok(panel) =
-                                                        app2.get_webview_panel(&lbl)
+                                                        app2.get_webview_panel("main-window")
                                                     {
                                                         unsafe {
                                                             use objc::{msg_send, sel, sel_impl};
@@ -1496,83 +867,83 @@ impl ShowRewindWindow {
                                                 .unwrap_or(false)
                                         {
                                             info!(
-                                                "Main window focus settled on an attached child; keeping overlay visible"
+                                                "Window-mode focus settled on an attached child; keeping overlay visible"
                                             );
                                             return;
                                         }
                                     }
-                                    info!("Main window hiding after debounce");
                                     // Dispatch all AppKit work to main thread — this
                                     // closure runs on a spawned background thread.
                                     #[cfg(target_os = "macos")]
                                     {
                                         let app2 = app.clone();
-                                        let lbl = {
-                                            let mode = MAIN_CREATED_MODE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                                            main_label_for_mode(&mode).to_string()
-                                        };
                                         let _ = app.run_on_main_thread(move || {
                                             // Conditional restore: if focus moved to another
-                                            // screenpipe window, just clear. Only activate
-                                            // previous external app if ours is inactive.
+                                            // screenpipe window (Settings, Chat), just clear.
+                                            // Only activate previous external app if our app
+                                            // is no longer active.
                                             restore_frontmost_app_if_external_with_app(Some(&app2));
-                                            // order_out removes the invisible panel so it
-                                            // can't receive stray clicks at alpha=0.
-                                            if let Ok(panel) = app2.get_webview_panel(&lbl) {
+                                            // order_out removes the invisible panel from
+                                            // the screen so it can't receive stray clicks.
+                                            if let Ok(panel) = app2.get_webview_panel("main-window") {
                                                 panel.order_out(None);
                                             }
                                         });
                                     }
-                                    #[cfg(target_os = "windows")]
+                                    #[cfg(not(target_os = "macos"))]
                                     {
                                         // Keep Escape registered whenever the main overlay is visible,
                                         // even if focus shifts temporarily (#5346).
                                         if crate::commands::main_overlay_is_visible(&app) {
                                             info!(
-                                                "Main overlay blur: main overlay is visible, keeping Escape shortcut registered"
+                                                "main-window blur: main overlay is visible, keeping Escape shortcut registered"
                                             );
-                                            let _ = app.emit("window-focused", false).ok();
+                                            let _ = app.emit("window-focused", false);
                                             return;
                                         }
                                     }
-                                    // Stale debounce after close_window: same as main-window path (#2219).
+                                    // Stale blur debounce: close_window already set MAIN_CLOSE_IN_PROGRESS
+                                    // and scheduled unregister — do not schedule a second unregister here.
                                     if crate::commands::is_main_close_in_progress() {
-                                        let _ = app.emit("window-focused", false).ok();
+                                        let _ = app.emit("window-focused", false);
                                         return;
                                     }
-                                    // Unregister window-specific shortcuts (arrows, Escape)
-                                    // so they don't steal keys from other apps (#2219)
+                                    // Unregister window shortcuts on focus loss (#2219)
                                     info!(
-                                        "shortcut-sync: scheduling unregister (reason=main_overlay_blur_debounce)"
+                                        "shortcut-sync: scheduling unregister (reason=main_window_blur_debounce)"
                                     );
                                     let expected_gen =
                                         crate::commands::current_window_shortcuts_generation();
                                     let app3 = app.clone();
                                     std::thread::spawn(move || {
                                         info!(
-                                            "shortcut-sync: unregister execute (reason=main_overlay_blur_debounce)"
+                                            "shortcut-sync: unregister execute (reason=main_window_blur_debounce)"
                                         );
                                         let _ = crate::commands::unregister_window_shortcuts_if_generation_unchanged(
                                             app3,
                                             expected_gen,
-                                            "main_overlay_blur_debounce",
+                                            "main_window_blur_debounce",
                                         );
                                     });
-                                    let _ = app.emit("window-focused", false).ok();
+                                    let _ = app.emit("window-focused", false);
                                 });
                             } else {
-                                // Cancel any pending hide, restore alpha
                                 focus_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
                                 #[cfg(target_os = "macos")]
                                 {
                                     use objc::{msg_send, sel, sel_impl};
-                                    let lbl = {
-                                        let mode = MAIN_CREATED_MODE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                                        main_label_for_mode(&mode).to_string()
-                                    };
-                                    if let Ok(panel) = app_clone.get_webview_panel(&lbl) {
+                                    use tauri_nspanel::cocoa::base::id;
+                                    if let Ok(panel) = app_clone.get_webview_panel("main-window") {
                                         unsafe {
                                             let _: () = msg_send![&*panel, setAlphaValue: 1.0f64];
+                                            // Activate the app so keyboard events
+                                            // route to the WKWebView (same reason as
+                                            // show_existing_main — NonActivatingPanel
+                                            // won't activate the app on its own).
+                                            if crate::window::window_activation_allowed() {
+                                                let ns_app: id = msg_send![objc::class!(NSApplication), sharedApplication];
+                                                let _: () = msg_send![ns_app, activateIgnoringOtherApps: true];
+                                            }
                                         }
                                         // Ensure panel is key window before setting first
                                         // responder, otherwise magnifyWithEvent: won't
@@ -1582,35 +953,19 @@ impl ShowRewindWindow {
                                     }
                                     MAIN_PANEL_SHOWN.store(true, std::sync::atomic::Ordering::SeqCst);
                                 }
-                                // Re-register window-specific shortcuts on focus gain
+                                // Re-register window shortcuts on focus gain
                                 let app_reg = app_clone.clone();
                                 std::thread::spawn(move || {
                                     let _ = crate::commands::register_window_shortcuts_with_generation(app_reg);
                                 });
-                                let _ = app_clone.emit("window-focused", true).ok();
+                                let _ = app_clone.emit("window-focused", true);
                             }
-                        }
-                        tauri::WindowEvent::ScaleFactorChanged { scale_factor: _, new_inner_size: _,.. } => {
-                            // Handle display resolution/scale changes — use the window's current monitor
-                            let Some(monitor) = window_clone.current_monitor().ok().flatten()
-                                .or_else(|| window_clone.app_handle().primary_monitor().ok().flatten()) else {
-                                error!("failed to get monitor for scale factor change");
-                                return;
-                            };
-                            let scale_factor = monitor.scale_factor();
-                            let size = monitor.size().to_logical::<f64>(scale_factor);
-                            let position = monitor.position();
-                            info!("Display scale factor changed, updating window size {:?} position {:?}", size, position);
-                            let _ = window_clone.set_size(tauri::Size::Logical(size));
-                            let _ = window_clone.set_position(tauri::Position::Physical(
-                                tauri::PhysicalPosition::new(position.x, position.y),
-                            ));
                         }
                         _ => {}
                     }
                 });
 
-                window
+                return Ok(window);
             }
             ShowRewindWindow::Home { page } => {
                 let url = home_navigation_url(page.as_deref());

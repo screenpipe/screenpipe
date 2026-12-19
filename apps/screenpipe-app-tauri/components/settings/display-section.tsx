@@ -4,14 +4,13 @@
 "use client";
 
 import { useGT, useMessages } from "gt-react";
-import React, { useRef } from "react";
-import posthog from "posthog-js";
+import React from "react";
 import { useSettings } from "@/lib/hooks/use-settings";
 import { commands } from "@/lib/utils/tauri";
 import { useTheme } from "@/components/theme-provider";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent } from "@/components/ui/card";
-import { Moon, Sun, Monitor, Layers, MessageSquare, PanelLeft, Maximize2, EyeOff, MinusSquare, Type } from "lucide-react";
+import { Moon, Sun, Monitor, MessageSquare, PanelLeft, Maximize2, EyeOff, MinusSquare, Type } from "lucide-react";
 import { usePlatform } from "@/lib/hooks/use-platform";
 import { HelpTooltip } from "@/components/ui/help-tooltip";
 import { useToast } from "@/components/ui/use-toast";
@@ -28,7 +27,7 @@ export const searchIndex: SettingsField[] = [
   { label: msg("Font Size", {}) },
   { label: msg("Chat Always on Top", {}), keywords: ["pin", "window"] },
   { label: msg("Shortcut Reminder", {}), keywords: ["overlay", "pill", "pin", "drag", "position"] },
-  { label: msg("Overlay Size", {}) },
+  { label: msg("Shortcut Reminder Size", {}) },
   { label: msg("Hide from screen recordings", {}), keywords: ["capture", "obs", "screen share", "overlay"] },
   { label: msg("Sidebar translucency", {}), keywords: ["vibrancy", "translucent"] },
 ];
@@ -41,40 +40,9 @@ export function DisplaySection() {
   const { theme, setTheme } = useTheme();
   const { toast } = useToast();
   const { isMac, isWindows } = usePlatform();
-  const timelineModeChangeInFlight = useRef(false);
-  const timelineMode = settings?.overlayMode === "window" ? "window" : "fullscreen";
   const handleSettingsChange = (newSettings: Partial<Settings>) => {
     if (settings) {
       updateSettings(newSettings);
-    }
-  };
-
-  const changeTimelineMode = async (mode: "fullscreen" | "window", label: string) => {
-    if (!isSettingsLoaded || timelineModeChangeInFlight.current || mode === timelineMode) return;
-
-    timelineModeChangeInFlight.current = true;
-    try {
-      try {
-        await updateSettings({ overlayMode: mode });
-      } catch {
-        toast({ title: gt("Couldn't save Timeline Mode"), variant: "destructive" });
-        return;
-      }
-
-      if (settings.analyticsEnabled !== false) {
-        posthog.capture("timeline_mode_changed", {
-          previous_mode: timelineMode === "window" ? "window" : "overlay",
-          mode: mode === "window" ? "window" : "overlay",
-          source: "settings",
-        });
-      }
-      await commands.resetMainWindow().catch(() => {});
-      toast({
-        title: gt("Overlay mode updated"),
-        description: gt("Press the shortcut to open timeline in {mode} mode.", { mode: label }),
-      });
-    } finally {
-      timelineModeChangeInFlight.current = false;
     }
   };
 
@@ -88,7 +56,7 @@ export function DisplaySection() {
   return (
     <div className="space-y-5">
       <p className="text-muted-foreground text-sm mb-4">
-        Theme, windows, and overlay appearance
+        Theme and window appearance
       </p>
 
       <div className="space-y-2">
@@ -161,46 +129,6 @@ export function DisplaySection() {
                     >
                       <div className="font-medium text-xs text-foreground">{m(option.label)}</div>
                       <div className="text-muted-foreground mt-0.5" style={{ fontSize: option.value }}>Aa</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border bg-card">
-          <CardContent className="px-3 py-2.5">
-            <div className="space-y-2.5">
-              <div className="flex items-center space-x-2.5">
-                <Layers className="h-4 w-4 text-muted-foreground shrink-0" />
-                <div>
-                  <h3 className="text-sm font-medium text-foreground flex items-center gap-1.5">
-                    Timeline Mode
-                    <HelpTooltip text={gt("Controls how the timeline overlay appears. 'Native' uses a system overlay, 'Tauri' uses the app window.")} />
-                  </h3>
-                  <p className="text-xs text-muted-foreground">Reopen timeline to apply</p>
-                </div>
-              </div>
-              <div className="flex gap-2 ml-[26px]">
-                {([
-                  { value: "fullscreen", label: gt("Overlay"), desc: gt("Floating panel") },
-                  { value: "window", label: gt("Window"), desc: gt("Resizable window") },
-                ] as const).map((option) => {
-                  const isActive = timelineMode === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      onClick={() => changeTimelineMode(option.value, option.label)}
-                      type="button"
-                      className={`flex-1 px-2.5 py-1.5 rounded-md border-2 transition-all text-left cursor-pointer ${
-                        isActive
-                          ? "border-primary bg-primary/5"
-                          : "border-border hover:border-muted-foreground/30"
-                      }`}
-                    >
-                      <div className="font-medium text-xs text-foreground">{option.label}</div>
-                      <div className="text-xs text-muted-foreground">{option.desc}</div>
                     </button>
                   );
                 })}
@@ -469,7 +397,7 @@ export function DisplaySection() {
               <div className="flex items-center space-x-2.5">
                 <Maximize2 className="h-4 w-4 text-muted-foreground shrink-0" />
                 <div>
-                  <h3 className="text-sm font-medium text-foreground">Overlay Size</h3>
+                  <h3 className="text-sm font-medium text-foreground">Shortcut Reminder Size</h3>
                   <p className="text-xs text-muted-foreground">Size of the shortcut reminder overlay</p>
                 </div>
               </div>

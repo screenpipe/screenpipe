@@ -1611,10 +1611,6 @@ pub struct SettingsStore {
     /// An explicit account binding must match the current user; None uses the device default.
     #[serde(rename = "remoteLogCollectionUserId", default)]
     pub remote_log_collection_user_id: Option<String>,
-    /// Timeline overlay mode: "fullscreen" (floating panel above everything) or
-    /// "window" (normal resizable window with title bar).
-    #[serde(rename = "overlayMode", default = "default_overlay_mode")]
-    pub overlay_mode: String,
     /// Legacy inverse overlay preference, retained only for settings-file compatibility.
     /// New capture behavior is controlled by `hide_overlay_in_screen_recording` below.
     #[serde(rename = "showOverlayInScreenRecording", default)]
@@ -1708,17 +1704,6 @@ fn default_overlay_anchor() -> String {
 
 fn default_ui_theme() -> String {
     "system".to_string()
-}
-
-fn default_overlay_mode() -> String {
-    #[cfg(target_os = "macos")]
-    {
-        "fullscreen".to_string()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        "window".to_string()
-    }
 }
 
 #[derive(Serialize, Deserialize, Type, Clone, Default)]
@@ -2241,10 +2226,6 @@ Rules:
             enhanced_ai: false,
             remote_log_collection_enabled: true,
             remote_log_collection_user_id: None,
-            #[cfg(target_os = "macos")]
-            overlay_mode: "fullscreen".to_string(),
-            #[cfg(not(target_os = "macos"))]
-            overlay_mode: "window".to_string(),
             show_overlay_in_screen_recording: false,
             hide_overlay_in_screen_recording: false,
             hide_app_in_screen_share: true,
@@ -2878,33 +2859,6 @@ fn migrate_timeline_visibility_to_sidebar(
     true
 }
 
-const WINDOWS_TIMELINE_WINDOW_MODE_MIGRATION: &str =
-    "windowsTimelineWindowModeMigrationV1";
-
-/// Move existing Windows installs off the legacy borderless fullscreen overlay.
-///
-/// The marker makes this a one-time migration: after the first upgraded launch,
-/// users can explicitly switch back to fullscreen without being overridden again.
-fn migrate_windows_timeline_to_window_mode(settings: &mut SettingsStore) -> bool {
-    if settings
-        .extra
-        .get(WINDOWS_TIMELINE_WINDOW_MODE_MIGRATION)
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return false;
-    }
-
-    if settings.overlay_mode == "fullscreen" {
-        settings.overlay_mode = "window".to_string();
-    }
-    settings.extra.insert(
-        WINDOWS_TIMELINE_WINDOW_MODE_MIGRATION.to_string(),
-        Value::Bool(true),
-    );
-    true
-}
-
 /// Enable diagnostics once for existing installs. Later opt-outs stay off.
 fn migrate_remote_logs_default_enabled(settings: &mut SettingsStore) -> bool {
     const MARKER: &str = "remoteLogsDefaultEnabledV1";
@@ -3127,14 +3081,10 @@ pub fn init_store(app: &AppHandle) -> Result<SettingsStore, String> {
         should_save = true;
     }
 
-    if cfg!(target_os = "windows")
-        && can_run_settings_migrations
-        && migrate_windows_timeline_to_window_mode(&mut store)
-    {
-        tracing::info!(
-            "settings migration: selected window mode for the Windows timeline overlay"
-        );
-        should_save = true;
+    if can_run_settings_migrations {
+        // Retired fields otherwise round-trip through the flattened extras.
+        should_save |= store.extra.remove("overlayMode").is_some();
+        should_save |= store.extra.remove("windowsTimelineWindowModeMigrationV1").is_some();
     }
 
     if !managed_mode
@@ -3790,40 +3740,6 @@ mod tests {
         assert_eq!(
             settings.extra["sidebarNavLayout"]["hidden"],
             serde_json::json!(["timeline"])
-        );
-    }
-
-    #[test]
-    fn windows_timeline_migration_moves_legacy_fullscreen_to_window_once() {
-        let mut settings = SettingsStore {
-            overlay_mode: "fullscreen".to_string(),
-            ..Default::default()
-        };
-
-        assert!(migrate_windows_timeline_to_window_mode(&mut settings));
-        assert_eq!(settings.overlay_mode, "window");
-        assert_eq!(
-            settings.extra.get(WINDOWS_TIMELINE_WINDOW_MODE_MIGRATION),
-            Some(&Value::Bool(true))
-        );
-
-        settings.overlay_mode = "fullscreen".to_string();
-        assert!(!migrate_windows_timeline_to_window_mode(&mut settings));
-        assert_eq!(settings.overlay_mode, "fullscreen");
-    }
-
-    #[test]
-    fn windows_timeline_migration_marks_existing_window_mode_complete() {
-        let mut settings = SettingsStore {
-            overlay_mode: "window".to_string(),
-            ..Default::default()
-        };
-
-        assert!(migrate_windows_timeline_to_window_mode(&mut settings));
-        assert_eq!(settings.overlay_mode, "window");
-        assert_eq!(
-            settings.extra.get(WINDOWS_TIMELINE_WINDOW_MODE_MIGRATION),
-            Some(&Value::Bool(true))
         );
     }
 

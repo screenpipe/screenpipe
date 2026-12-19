@@ -392,7 +392,7 @@ export const CurrentFrameTimeline: FC<CurrentFrameTimelineProps> = ({
 	// coordinates from containerRef + renderedImageInfo.
 	const liveTextWindowLabel = embedded
 		? "home"
-		: settings?.overlayMode === "window" ? "main-window" : "main";
+		: "main-window";
 
 	const { nativeLiveTextActive } = useLiveText({
 		debouncedFrame,
