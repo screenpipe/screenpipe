@@ -386,7 +386,7 @@ pub(super) async fn capture_filtered(
     filters: &WindowFilters,
     sources: ExclusionSources,
     excluded_ids: &[u32],
-    _fresh: bool,
+    fresh: bool,
     _snapshot_max_width: u32,
 ) -> Result<super::CapturedPixels> {
     let privacy = monitor.privacy_session();
@@ -424,6 +424,7 @@ pub(super) async fn capture_filtered(
             match monitor
                 .capture_gpu_frame_streaming(
                     geometry.clone(),
+                    fresh,
                     latest_masks,
                     _snapshot_max_width,
                     permit,
@@ -443,6 +444,14 @@ pub(super) async fn capture_filtered(
                     return Ok(mark_unverified_if_geometry_changed(
                         monitor, &geometry, pixels,
                     ));
+                }
+                Err(error) if error.is::<crate::wgc_capture::NoNewObservation>() => {
+                    tracing::debug!(
+                        monitor_id = monitor.id(),
+                        screenshot_outcome = "withheld",
+                        "quiet WGC display has no new observation"
+                    );
+                    return Err(error);
                 }
                 Err(error) => tracing::warn!(
                     monitor_id = monitor.id(),
@@ -466,6 +475,7 @@ pub(super) async fn capture_filtered(
                     sources,
                     excluded_ids,
                     permit,
+                    fresh,
                 )
                 .await
             }
@@ -480,8 +490,16 @@ pub(super) async fn capture_filtered(
             );
             return fallback;
         }
-        return capture_streaming_cpu(monitor, geometry, filters, sources, excluded_ids, permit)
-            .await;
+        return capture_streaming_cpu(
+            monitor,
+            geometry,
+            filters,
+            sources,
+            excluded_ids,
+            permit,
+            fresh,
+        )
+        .await;
     }
     let geometry = monitor.streaming_geometry();
     let filters = filters.clone();
@@ -554,9 +572,10 @@ async fn capture_streaming_cpu(
     sources: ExclusionSources,
     excluded_ids: &[u32],
     permit: tokio::sync::OwnedSemaphorePermit,
+    fresh: bool,
 ) -> Result<super::CapturedPixels> {
     let candidate = monitor
-        .capture_native_frame_at_geometry(Some(geometry.clone()))
+        .capture_native_frame_at_geometry_with_freshness(Some(geometry.clone()), fresh)
         .await?;
     let privacy = monitor.privacy_session();
     let masks = if (candidate.image.width(), candidate.image.height())

@@ -3570,12 +3570,22 @@ async fn do_capture(
 
         // macOS selects a prepared stream frame with its own policy and scene.
         // Other platforms retain their existing positive-selection boundary.
+        // Windows snapshot persistence must select a new WGC delivery. Streaming
+        // video and preview readers may reuse their cache independently, but a
+        // cached native observation is never a new screenshot.
+        #[cfg(target_os = "windows")]
+        let fresh_pixels = {
+            let _ = context_changed;
+            true
+        };
+        #[cfg(not(target_os = "windows"))]
+        let fresh_pixels = capture_needs_fresh_pixels(trigger, context_changed);
         match capture_monitor_frame_for_snapshot(
             params.monitor,
             window_filters,
             exclusion_sources(params.tree_walker_config),
             &excluded_ids,
-            capture_needs_fresh_pixels(trigger, context_changed),
+            fresh_pixels,
             params.snapshot_writer.max_width(),
         )
         .await
