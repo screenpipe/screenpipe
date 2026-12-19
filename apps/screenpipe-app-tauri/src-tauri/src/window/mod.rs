@@ -473,7 +473,19 @@ pub fn enforce_enterprise_ui_visibility(app: &tauri::AppHandle) {
     static LAST_APPLIED: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
     let next = (if hidden { 1 } else { 0 }) | (if tray_hidden { 2 } else { 0 })
         | (if crate::enterprise_policy::is_simplified_ui() { 4 } else { 0 });
+    // Hotkey changes alone must rebind the OS registrations without tearing down windows.
+    static LAST_HOTKEYS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let hotkeys = crate::shortcuts::policy_mask();
+    let changed = LAST_HOTKEYS.swap(hotkeys, std::sync::atomic::Ordering::SeqCst) != hotkeys;
     if LAST_APPLIED.swap(next, std::sync::atomic::Ordering::SeqCst) == next {
+        if changed && (!crate::headless::is_dormant() || hidden) {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                crate::shortcuts::reconcile_with_enterprise_policy(&handle, hidden, tray_hidden).await;
+            });
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            crate::tray::enforce_tray_visibility(app);
+        }
         return;
     }
 
