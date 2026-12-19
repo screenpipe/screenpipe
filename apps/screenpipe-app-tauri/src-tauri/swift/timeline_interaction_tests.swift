@@ -934,6 +934,46 @@ private func testIconChipRenders(shots: String) {
 }
 
 @MainActor
+private func testWindowTrafficLights() {
+    let rect = NSRect(x: 0, y: 0, width: 900, height: 600)
+    for label in ["home", "main-window", "main"] {
+        let overlay = label == "main"
+        let host = NSWindow(contentRect: rect.offsetBy(dx: -5000, dy: -5000),
+                            styleMask: overlay ? [.borderless, .fullSizeContentView]
+                                : [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                            backing: .buffered, defer: false)
+        host.titlebarAppearsTransparent = true
+        host.titleVisibility = .hidden
+        host.orderBack(nil)
+        let controller = TimelineWindowController()
+        defer { controller.close(); host.orderOut(nil) }
+        expect(controller.attach(config: TimelineAPIConfig(port: 0), hostWindowNumber: host.windowNumber,
+                                 rect: rect, hostWindowLabel: label), "attach " + label)
+        guard let child = controller.currentWindowForTesting else { continue }
+        if overlay {
+            expectEqual(child.frame, host.frame, "overlay remains edge to edge")
+            continue
+        }
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            guard let button = host.standardWindowButton(kind) else {
+                expect(false, "missing native control in " + label)
+                continue
+            }
+            let bounds = host.convertToScreen(button.convert(button.bounds, to: nil))
+            expect(button.isEnabled && !button.isHidden && !child.frame.intersects(bounds),
+                   "native control must be accessible in " + label)
+        }
+        expectEqual(child.frame.minY, host.frame.minY, "scrubber stays at bottom")
+        host.standardWindowButton(.miniaturizeButton)?.performClick(nil)
+        pump(0.35)
+        expect(host.isMiniaturized, "yellow button minimizes " + label)
+        host.deminiaturize(nil)
+        pump(0.35)
+        expect(!host.isMiniaturized && child.parent === host, "restore timeline in " + label)
+    }
+}
+
+@MainActor
 private func testDailySummaryUnderlay() {
     let rect = NSRect(x: 0, y: 0, width: 900, height: 600)
     let host = NSPanel(contentRect: rect.offsetBy(dx: -5000, dy: -5000),
@@ -1546,6 +1586,7 @@ private func runTests() {
     }
 
     let groups: [(String, () -> Void)] = [
+        ("Window traffic lights", testWindowTrafficLights),
         ("Daily summary underlay", testDailySummaryUnderlay),
         ("idle and hidden lifecycle", { testIdleAndHiddenLifecycle(model: model) }),
         ("no overlay swallows hit tests", { testNoOverlaySwallowsHitTests(window: window) }),
