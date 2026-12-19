@@ -307,6 +307,13 @@ impl CopyDemand {
         (self.requested != self.completed).then_some(self.requested)
     }
 
+    fn invalidate_fresh_ready(&mut self) {
+        if self.fresh_ready > self.fresh_consumed {
+            self.fresh_consumed = self.fresh_ready;
+            self.request(true);
+        }
+    }
+
     fn complete(&mut self, generation: u64) {
         debug_assert_eq!(generation, self.requested);
         self.completed = generation;
@@ -929,6 +936,7 @@ impl PersistentCapture {
             slot.reusable.clear();
             slot.width = 0;
             slot.height = 0;
+            slot.demand.invalidate_fresh_ready();
             // Skip this old-size frame; the next delivery uses the recreated buffers.
             return Ok(false);
         }
@@ -1719,6 +1727,37 @@ mod tests {
         assert_ne!(next, left_timeout);
         assert!(!left.is_complete(next));
         assert!(!deliver_frame(&mut right));
+    }
+
+    #[test]
+    fn resize_invalidates_a_late_ready_snapshot_and_admits_one_new_delivery() {
+        let mut demand = CopyDemand::default();
+        let timed_out = demand.request(true);
+
+        assert!(deliver_frame(&mut demand));
+        assert_eq!(demand.request(true), timed_out);
+        assert_eq!(demand.pending_generation(), None);
+
+        demand.invalidate_fresh_ready();
+        let after_resize = demand
+            .pending_generation()
+            .expect("resize must preserve fresh snapshot demand");
+        assert_ne!(after_resize, timed_out);
+        assert!(deliver_frame(&mut demand));
+        assert!(!deliver_frame(&mut demand));
+        assert!(demand.consume_fresh(after_resize));
+    }
+
+    #[test]
+    fn resize_preserves_already_pending_snapshot_demand() {
+        let mut demand = CopyDemand::default();
+        let pending = demand.request(true);
+
+        demand.invalidate_fresh_ready();
+
+        assert_eq!(demand.pending_generation(), Some(pending));
+        assert!(deliver_frame(&mut demand));
+        assert!(demand.consume_fresh(pending));
     }
 
     #[test]
