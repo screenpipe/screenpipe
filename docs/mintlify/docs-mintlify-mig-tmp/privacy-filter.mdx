@@ -29,7 +29,7 @@ Want to see exactly what Screenpipe reads? Hover a capture setting and it highli
 | --- | --- | --- |
 | Local text redaction | Keeping text processing on-device | A local PII model redacts text before selected AI workflows use it |
 | Local image redaction | Protecting screenshots before image workflows | A local image model redacts visual secrets when image PII is enabled |
-| Confidential enclave | high-accuracy redaction without trusting a normal cloud VM | Text is sent to an attested Tinfoil enclave with no disk and no request-body logs |
+| Confidential enclave | high-accuracy redaction without trusting a normal cloud VM | Text, and images when image PII removal is on, is sent to an attested Google Confidential Space workload with no disk and no request-body logs |
 | Cloud media analysis off | Strict local-only media handling | Cloud audio, video, and image analysis calls are blocked |
 
 The shield in chat uses the configured privacy filter path for AI searches. Local modes keep processing on your machine; enclave mode processes inside confidential compute.
@@ -95,13 +95,13 @@ Our filter uses [`openai/privacy-filter`](https://huggingface.co/openai/privacy-
 
 ## Why it's confidential
 
-We run the filter inside a **confidential-compute enclave** hosted by [Tinfoil](https://tinfoil.sh). Confidential compute uses CPU features (AMD SEV-SNP / Intel TDX) to encrypt the virtual machine's memory at the hardware level. Even the cloud provider running the physical hardware can't read the memory.
+We run the filter inside a **confidential-compute enclave** on [Google Cloud Confidential Space](https://cloud.google.com/confidential-computing/confidential-space/docs). Confidential compute uses CPU features (Intel TDX) to encrypt the virtual machine's memory at the hardware level. Even the cloud provider running the physical hardware can't read the memory.
 
 What that gives you:
 
 <CardGroup cols={2}>
   <Card title="Attested code" icon="badge-check">
-    The enclave publishes a signed hash of the container image it's running. You (or your client) can fetch the hash and check it against [the open-source code](https://github.com/screenpipe/privacy-filter). If the hashes don't match, the enclave is compromised and the client refuses to talk to it.
+    Google signs an attestation token that names the container image the enclave is running and binds it to the enclave's TLS key. Screenpipe checks the image against approved digests built from [the open-source code](https://github.com/screenpipe/privacy-filter). If the check fails, Screenpipe refuses to talk to the enclave.
   </Card>
   <Card title="No disk" icon="database">
     The enclave has no persistent storage. Nothing written during a request survives past the request — by design, not policy.
@@ -142,7 +142,7 @@ In local mode, the enclave is not in the path: redaction happens on your machine
 
 - **Latency.** adds ~1-2 seconds per search on first hit. Responses are cached by content hash for 1 hour so repeated data (same email thread, same IDE file) is nearly free.
 - **Model imperfection.** >99% on common categories in our tests, but not perfect. Don't rely on it as your only line of defense for critical secrets — combine with the "ignored windows" filter and don't record password managers.
-- **Text and images.** the enclave filter operates on text already extracted from the accessibility tree or OCR fallback. Separately, a local image-redaction model can redact screenshots on-device when image PII removal is enabled. Raw image frames aren't uploaded to the enclave.
+- **Text and images.** the enclave filter operates on text already extracted from the accessibility tree or OCR fallback. When image PII removal is enabled, screenshots are redacted by the local image model in local mode, or by the enclave in cloud mode.
 - **Available on paid plans.** the shield icon is available on paid plans. Compute inside a confidential enclave isn't free. Users on the free plan see the shield with an upgrade link.
 - **Fail closed.** if the enclave is unreachable, your search call fails with a clear error rather than silently returning unredacted text. You never get redaction that didn't happen.
 
@@ -150,8 +150,8 @@ In local mode, the enclave is not in the path: redaction happens on your machine
 
 All three layers are auditable:
 
-- **Filter service, Dockerfile, Tinfoil config:** [github.com/screenpipe/privacy-filter](https://github.com/screenpipe/privacy-filter)
+- **Filter service and Dockerfile:** [github.com/screenpipe/privacy-filter](https://github.com/screenpipe/privacy-filter)
 - **Client integration in screenpipe-server:** [crates/screenpipe-engine/src/privacy_filter.rs](https://github.com/screenpipe/screenpipe/blob/main/crates/screenpipe-engine/src/privacy_filter.rs)
-- **Tinfoil attestation SDK** for independently verifying the running enclave: [docs.tinfoil.sh](https://docs.tinfoil.sh)
+- **Google Confidential Space attestation** for independently verifying the running enclave: [Confidential Space docs](https://cloud.google.com/confidential-computing/confidential-space/docs)
 
 If you find a way to make the filter leak data, [please tell us](mailto:security@screenpi.pe) — we take this one seriously.
