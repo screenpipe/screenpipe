@@ -499,6 +499,10 @@ fn texture_dimensions(texture: &ID3D11Texture2D) -> (u32, u32) {
     (desc.Width, desc.Height)
 }
 
+fn native_observation_advances(previous: Option<i64>, candidate: i64) -> bool {
+    previous.is_none_or(|previous| candidate > previous)
+}
+
 extern "system" fn monitor_enum_proc(
     h_monitor: HMONITOR,
     _hdc: HDC,
@@ -913,6 +917,20 @@ impl PersistentCapture {
             return Ok(false);
         }
 
+        let system_relative_time = frame
+            .SystemRelativeTime()
+            .map_err(|e| anyhow!("SystemRelativeTime failed: {}", e))?
+            .Duration;
+        if !native_observation_advances(
+            (slot.sequence != 0).then_some(slot.system_relative_time),
+            system_relative_time,
+        ) {
+            // WGC can callback repeatedly with one old compositor observation.
+            // Keep demand pending: neither a new callback sequence nor current wall
+            // time can turn those pixels into a new screenshot.
+            return Ok(false);
+        }
+
         // A selected texture is immutable. Reusing the previous destination lets
         // FrameArrived overwrite it after a reader chooses metadata but before it
         // submits its staging copy (an ABA privacy bug).
@@ -958,10 +976,6 @@ impl PersistentCapture {
             let _context_guard = d3d.lock_context();
             unsafe { d3d.context.CopyResource(&dst_resource, &src_resource) };
         }
-        let system_relative_time = frame
-            .SystemRelativeTime()
-            .map_err(|e| anyhow!("SystemRelativeTime failed: {}", e))?
-            .Duration;
         slot.texture = Some(dst);
         slot.width = desc.Width;
         slot.height = desc.Height;
@@ -1069,6 +1083,59 @@ impl PersistentCapture {
         )
     }
 
+    /// Wait for a compositor delivery newer than this request. Snapshot callers use
+    /// this instead of the streaming cache so an old texture can never become a new
+    /// persisted observation. The demand remains pending after a timeout and the
+    /// next native delivery satisfies it.
+    pub(crate) fn get_fresh_native_frame(&self, timeout: Duration) -> Result<NativeFrame> {
+        self.refresh_min_update_interval();
+        let _update = self
+            .native_interval_update
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let capability = self.native_interval_capability.load(Ordering::Acquire);
+        let override_applied = native_interval_may_be_set(capability)
+            && match self.session.SetMinUpdateInterval(TimeSpan { Duration: 0 }) {
+                Ok(()) => {
+                    self.native_interval_capability
+                        .store(NativeIntervalCapability::Available as u8, Ordering::Release);
+                    true
+                }
+                Err(error) => {
+                    if native_interval_is_unavailable(&error) {
+                        self.native_interval_capability.store(
+                            NativeIntervalCapability::Unavailable as u8,
+                            Ordering::Release,
+                        );
+                    }
+                    tracing::warn!(?error, outcome = "failed", "WGC fresh snapshot interval override unsupported or failed; retaining fresh-pixel guard");
+                    false
+                }
+            };
+        let result = self
+            .get_native_frame_inner(timeout, FrameReadPolicy::Fresh, None)
+            .and_then(|frame| {
+                frame.ok_or_else(|| anyhow!("WGC returned no image for a fresh read"))
+            });
+        if override_applied {
+            let requested_fps = crate::screenshot_rate::current();
+            let interval_ticks = configured_interval_ticks(requested_fps, self.streaming_headroom);
+            let outcome = self.session.SetMinUpdateInterval(TimeSpan {
+                Duration: interval_ticks,
+            });
+            record_configured_interval_outcome(
+                &self.stats,
+                &self.native_interval_status,
+                &self.native_interval_capability,
+                requested_fps,
+                interval_ticks,
+                ConfiguredIntervalCause::FreshRequestRestore,
+                &outcome,
+            );
+        }
+        result
+    }
+
     fn get_image_inner(&self, timeout: Duration, policy: FrameReadPolicy) -> Result<DynamicImage> {
         self.get_native_frame_inner(timeout, policy, None)?
             .map(|frame| frame.image)
@@ -1078,6 +1145,7 @@ impl PersistentCapture {
     pub(crate) fn get_gpu_frame_streaming(
         &self,
         timeout: Duration,
+        fresh: bool,
         renderer: &mut Option<gpu_d3d11::Renderer>,
         latest_masks: impl FnOnce(
             u32,
@@ -1090,43 +1158,87 @@ impl PersistentCapture {
         max_width: u32,
     ) -> Result<NativeFrame> {
         self.refresh_min_update_interval();
-        let mut verified = false;
-        let mut frame = self
-            .decode_native_frame(
-                timeout,
-                FrameReadPolicy::CachedWhileRefreshing,
-                None,
-                |texture, width, height, qpc, deadline| {
-                    let (masks, certain) = latest_masks(width, height, qpc)?;
-                    let has_mask_plan = masks.is_some();
-                    let masks = masks.as_deref().map_or(&[][..], Vec::as_slice);
-                    if renderer.is_none() {
-                        *renderer = Some(gpu_d3d11::Renderer::new(&self.d3d.device)?);
-                        tracing::info!("D3D11 streaming screenshot masking active");
+        let update = fresh.then(|| {
+            self.native_interval_update
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        });
+        let capability = self.native_interval_capability.load(Ordering::Acquire);
+        let override_applied = if !fresh || !native_interval_may_be_set(capability) {
+            false
+        } else {
+            match self.session.SetMinUpdateInterval(TimeSpan { Duration: 0 }) {
+                Ok(()) => {
+                    self.native_interval_capability
+                        .store(NativeIntervalCapability::Available as u8, Ordering::Release);
+                    true
+                }
+                Err(error) => {
+                    if native_interval_is_unavailable(&error) {
+                        self.native_interval_capability.store(
+                            NativeIntervalCapability::Unavailable as u8,
+                            Ordering::Release,
+                        );
                     }
-                    let renderer = renderer.as_mut().unwrap();
-                    let dims = (width, height);
-                    let output =
-                        crate::screenshot_privacy::gpu::snapshot_dimensions(dims, max_width);
-                    let image =
-                        renderer.render(&self.d3d, texture, Some(masks), dims, 0, deadline)?;
-                    let snapshot = (output != dims)
-                        .then(|| {
-                            renderer.render(&self.d3d, texture, Some(masks), output, 1, deadline)
-                        })
-                        .and_then(|result| match result {
-                            Ok(snapshot) => Some(snapshot),
-                            Err(error) => {
-                                tracing::warn!(%error, screenshot_outcome = "full_frame_retained",
+                    tracing::warn!(?error, outcome = "failed", "WGC fresh GPU snapshot interval override unsupported or failed; retaining fresh-pixel guard");
+                    false
+                }
+            }
+        };
+        let mut verified = false;
+        let decoded = self.decode_native_frame(
+            timeout,
+            if fresh {
+                FrameReadPolicy::Fresh
+            } else {
+                FrameReadPolicy::CachedWhileRefreshing
+            },
+            None,
+            |texture, width, height, qpc, deadline| {
+                let (masks, certain) = latest_masks(width, height, qpc)?;
+                let has_mask_plan = masks.is_some();
+                let masks = masks.as_deref().map_or(&[][..], Vec::as_slice);
+                if renderer.is_none() {
+                    *renderer = Some(gpu_d3d11::Renderer::new(&self.d3d.device)?);
+                    tracing::info!("D3D11 streaming screenshot masking active");
+                }
+                let renderer = renderer.as_mut().unwrap();
+                let dims = (width, height);
+                let output = crate::screenshot_privacy::gpu::snapshot_dimensions(dims, max_width);
+                let image = renderer.render(&self.d3d, texture, Some(masks), dims, 0, deadline)?;
+                let snapshot = (output != dims)
+                    .then(|| renderer.render(&self.d3d, texture, Some(masks), output, 1, deadline))
+                    .and_then(|result| match result {
+                        Ok(snapshot) => Some(snapshot),
+                        Err(error) => {
+                            tracing::warn!(%error, screenshot_outcome = "full_frame_retained",
                                     "Windows streaming GPU snapshot resize failed");
-                                None
-                            }
-                        });
-                    verified = has_mask_plan && certain;
-                    Ok((image, snapshot))
-                },
-            )?
-            .ok_or_else(|| anyhow!("WGC returned no image for unconditional GPU read"))?;
+                            None
+                        }
+                    });
+                verified = has_mask_plan && certain;
+                Ok((image, snapshot))
+            },
+        );
+        if override_applied {
+            let requested_fps = crate::screenshot_rate::current();
+            let interval_ticks = configured_interval_ticks(requested_fps, self.streaming_headroom);
+            let outcome = self.session.SetMinUpdateInterval(TimeSpan {
+                Duration: interval_ticks,
+            });
+            record_configured_interval_outcome(
+                &self.stats,
+                &self.native_interval_status,
+                &self.native_interval_capability,
+                requested_fps,
+                interval_ticks,
+                ConfiguredIntervalCause::FreshRequestRestore,
+                &outcome,
+            );
+        }
+        drop(update);
+        let mut frame =
+            decoded?.ok_or_else(|| anyhow!("WGC returned no image for unconditional GPU read"))?;
         frame.streaming_mask_verified = verified;
         Ok(frame)
     }
@@ -1508,6 +1620,48 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_ticks_require_distinct_native_deliveries_even_for_identical_pixels() {
+        let mut demand = CopyDemand::default();
+        let first_tick = demand.request();
+        assert!(deliver_frame(&mut demand));
+        assert!(FrameReadPolicy::Fresh.can_read(true, demand.is_complete(first_tick)));
+
+        let repeated_tick = demand.request();
+        assert!(!FrameReadPolicy::Fresh.can_read(true, demand.is_complete(repeated_tick)));
+        // Pixel equality is deliberately irrelevant: a second native callback is
+        // a genuine observation even when its content is byte-for-byte identical.
+        assert!(deliver_frame(&mut demand));
+        assert!(FrameReadPolicy::Fresh.can_read(true, demand.is_complete(repeated_tick)));
+    }
+
+    #[test]
+    fn repeated_or_rewound_source_clock_is_not_a_new_native_observation() {
+        assert!(native_observation_advances(None, 1219));
+        assert!(!native_observation_advances(Some(1219), 1219));
+        assert!(!native_observation_advances(Some(1219), 1218));
+        assert!(native_observation_advances(Some(1219), 1220));
+    }
+
+    #[test]
+    fn timed_out_snapshot_demand_recovers_on_delivery_and_is_per_session() {
+        let mut left = CopyDemand::default();
+        let mut right = CopyDemand::default();
+        let left_timeout = left.request();
+        let right_request = right.request();
+
+        assert!(!FrameReadPolicy::Fresh.can_read(true, left.is_complete(left_timeout)));
+        assert!(deliver_frame(&mut right));
+        assert!(FrameReadPolicy::Fresh.can_read(true, right.is_complete(right_request)));
+        assert!(!left.is_complete(left_timeout));
+
+        // A later callback satisfies the still-live request without recreating the
+        // session, while the other monitor's demand remains independent.
+        assert!(deliver_frame(&mut left));
+        assert!(left.is_complete(left_timeout));
+        assert!(!deliver_frame(&mut right));
+    }
+
+    #[test]
     fn abandoned_request_leaves_at_most_one_copy() {
         let mut demand = CopyDemand::default();
         let _abandoned_generation = demand.request();
@@ -1704,15 +1858,42 @@ mod tests {
             "captured height != monitor height"
         );
 
-        // A second call must wait for and decode a fresh compositor frame.
-        let image2 = capture
-            .get_latest_image(Duration::from_millis(500))
-            .expect("failed to get second frame");
-        assert_eq!(
-            (image2.width(), image2.height()),
-            (monitor_width, monitor_height)
-        );
+        // WGC is legitimately silent on a static desktop. A second request may
+        // therefore time out, but it must never return the first observation as a
+        // new frame. Any delivered frame still has the monitor's native geometry.
+        if let Ok(image2) = capture.get_latest_image(Duration::from_millis(500)) {
+            assert_eq!(
+                (image2.width(), image2.height()),
+                (monitor_width, monitor_height)
+            );
+        }
 
+        capture.stop();
+    }
+
+    #[test]
+    #[ignore = "requires a visible live Windows console desktop"]
+    fn fresh_observation_preserves_native_time_across_visible_change() {
+        use std::io::Write as _;
+
+        let (monitor_id, _, _) = first_monitor().expect("no monitor found");
+        let mut capture = PersistentCapture::new(monitor_id).expect("failed to start capture");
+        let first = capture
+            .get_fresh_native_frame(Duration::from_secs(2))
+            .expect("failed to get first native observation");
+
+        println!("WGC synthetic desktop change 1219: {}", "#".repeat(96));
+        std::io::stdout().flush().expect("flush visible change");
+        let second = capture
+            .get_fresh_native_frame(Duration::from_secs(2))
+            .expect("visible console change did not produce a native observation");
+
+        assert!(second.system_relative_time > first.system_relative_time);
+        assert!(second.captured_at > first.captured_at);
+        assert_ne!(
+            first.image.to_rgba8().as_raw(),
+            second.image.to_rgba8().as_raw()
+        );
         capture.stop();
     }
 

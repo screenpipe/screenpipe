@@ -166,6 +166,15 @@ impl SafeMonitor {
         &self,
         geometry: Option<Arc<MonitorData>>,
     ) -> Result<Arc<NativeFrame>> {
+        self.capture_native_frame_at_geometry_with_freshness(geometry, false)
+            .await
+    }
+
+    pub(crate) async fn capture_native_frame_at_geometry_with_freshness(
+        &self,
+        geometry: Option<Arc<MonitorData>>,
+        fresh: bool,
+    ) -> Result<Arc<NativeFrame>> {
         let monitor_id = self.monitor_id;
         let persistent = self.recorder_capture.clone();
         tokio::task::spawn_blocking(move || {
@@ -195,9 +204,16 @@ impl SafeMonitor {
             }
             let recorder = guard.as_mut().expect("capture initialized");
             let previous_sequence = recorder.decoded.sequence();
-            let changed = recorder
-                .capture
-                .get_changed_native_frame_streaming(RECORDER_FRAME_TIMEOUT, previous_sequence);
+            let changed = if fresh {
+                recorder
+                    .capture
+                    .get_fresh_native_frame(RECORDER_FRAME_TIMEOUT)
+                    .map(Some)
+            } else {
+                recorder
+                    .capture
+                    .get_changed_native_frame_streaming(RECORDER_FRAME_TIMEOUT, previous_sequence)
+            };
             match changed {
                 Ok(frame) => recorder.decoded.resolve(frame),
                 Err(error) if !recorder.capture.is_closed() => {
@@ -220,6 +236,7 @@ impl SafeMonitor {
     pub(crate) async fn capture_gpu_frame_streaming(
         &self,
         geometry: Arc<MonitorData>,
+        fresh: bool,
         latest_masks: impl FnOnce(
                 u32,
                 u32,
@@ -256,6 +273,7 @@ impl SafeMonitor {
             let recorder = guard.as_mut().unwrap();
             let result = recorder.capture.get_gpu_frame_streaming(
                 RECORDER_FRAME_TIMEOUT,
+                fresh,
                 &mut recorder.renderer,
                 latest_masks,
                 max_width,
@@ -727,6 +745,7 @@ mod tests {
                 monitor
                     .capture_gpu_frame_streaming(
                         geometry,
+                        false,
                         move |_, _, _| {
                             if fail {
                                 return Err(StagingReadbackDeadline.into());
