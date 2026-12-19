@@ -568,7 +568,7 @@ pub struct RecordArgs {
     #[arg(long, default_value_t = false)]
     pub async_image_pii_redaction: bool,
 
-    /// AI PII workers use local ONNX or the attested AWS Nitro enclave
+    /// AI PII workers use local ONNX or an attested Google Confidential Space workload
     /// (nitro, cloud, enclave, or the legacy tinfoil setting).
     #[arg(long, default_value = "local")]
     pub pii_backend: String,
