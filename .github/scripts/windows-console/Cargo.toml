@@ -1,0 +1,17 @@
+# screenpipe — AI that knows everything you've seen, said, or heard
+# https://screenpipe.com
+
+[workspace]
+
+[package]
+name = "windows-console-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "probe"
+path = "probe.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["process", "rt", "net"] }

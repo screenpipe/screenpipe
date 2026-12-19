@@ -12,12 +12,12 @@ utils:
           - any:
               - kind: identifier
               - kind: field_identifier
-          - regex: '(?i)(^|_)bun(x)?($|_)'
+          - regex: '(?i)(^|_)bun(x)?($|_|path|exe|binary|cmd|runtime)'
       - all:
           - any:
               - kind: string_literal
               - kind: raw_string_literal
-          - regex: '(?i)(^|["/\\])bun(x)?(\.exe)?["#]*$'
+          - regex: '(?i)(^|["/\\])bun(x)?(\.exe|\.cmd|\.bat)?["#]*$'
   bun-expression:
     any:
       - matches: bun-reference
@@ -29,7 +29,7 @@ rule:
   all:
     - has:
         field: function
-        regex: '(^|::)([A-Z]\w*)?Command::new$'
+        regex: '(^|::)([A-Z]\w*)?(Command|Cmd)::new$'
     - any:
         - has:
             field: arguments
