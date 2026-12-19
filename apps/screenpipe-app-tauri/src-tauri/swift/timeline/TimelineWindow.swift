@@ -926,7 +926,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
             contentRect: frame,
             styleMask: borderless
                 ? [.borderless, .fullSizeContentView]
-                : [.titled, .closable, .resizable, .fullSizeContentView],
+                : [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
@@ -1069,11 +1069,19 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         let y = min(max(rect.minY, 0), max(content.height - 1, 0))
         let width = min(max(rect.width, 1), max(content.width - x, 1))
         let height = min(max(rect.height, 1), max(content.height - y, 1))
+        // The borderless child sits above the parent's native traffic lights.
+        // Clip only the overlapping top edge, preserving the scrubber position.
+        var top = content.maxY - y
+        if (hostWindowLabel == "home" || hostWindowLabel == "main-window"),
+           host.styleMask.contains(.titled), !host.styleMask.contains(.fullScreen) {
+            top = min(top, host.convertToScreen(host.contentLayoutRect).maxY)
+        }
+        let bottom = content.maxY - y - height
         return NSRect(
             x: content.minX + x,
-            y: content.maxY - y - height,
+            y: bottom,
             width: width,
-            height: height
+            height: max(1, top - bottom)
         )
     }
 
