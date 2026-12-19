@@ -84,6 +84,7 @@ import { useQueryState } from "nuqs";
 import { listen } from "@tauri-apps/api/event";
 import { useSettings } from "@/lib/hooks/use-settings";
 import { useHealthCheck } from "@/lib/hooks/use-health-check";
+import { storeUpdatesEnabled, useStorePipeUpdates } from "@/lib/hooks/use-store-pipe-updates";
 import { useRunningPipes } from "@/lib/hooks/use-running-pipes";
 import { isLocalWorkflowTask } from "@/lib/workflows/task-names";
 import { commands } from "@/lib/utils/tauri";
@@ -267,7 +268,7 @@ function HomeContent() {
     return () => window.removeEventListener("keydown", blockShortcut, true);
   }, [activeSection, setActiveSection, trialActivationLocked]);
 
-  const { settings, updateSettings, isSettingsLoaded } = useSettings();
+  const { settings, updateSettings, isSettingsLoaded, loadingError } = useSettings();
   const { toast } = useToast();
   const updateSettingsRef = useRef(updateSettings);
   updateSettingsRef.current = updateSettings;
@@ -346,6 +347,11 @@ function HomeContent() {
   }, [updateSettings]);
 
   const { isSectionHidden, isSettingLocked, isManagedDeployment, isManagedDeploymentResolved, policy } = useManagedPolicy();
+  useStorePipeUpdates(
+    storeUpdatesEnabled(isSettingsLoaded, loadingError, settings.autoUpdatePipes) &&
+    isManagedDeploymentResolved && !isManagedDeployment && !trialActivationLocked &&
+    !isSectionHidden("pipes") && !!health && health.status !== "error" && !waitingForRecorder && !isServerDown,
+  );
   const enterpriseAccount = getEnterpriseAccount(settings.user);
   const teamEntry = useTeamSummary({
     token: settings.user?.token,

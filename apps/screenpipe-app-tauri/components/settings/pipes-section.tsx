@@ -123,6 +123,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { storeUpdatesEnabled, updateStorePipes } from "@/lib/hooks/use-store-pipe-updates";
 import { useSettings } from "@/lib/hooks/use-settings";
 import { useToast } from "@/components/ui/use-toast";
 import { useQueryState } from "nuqs";
@@ -1184,7 +1185,7 @@ export function PipesSection() {
   const pendingSaves = useRef<Record<string, string>>({});
   // Track in-flight config saves so runPipe can await them
   const pendingConfigSaves = useRef<Record<string, Promise<void>>>({});
-  const { settings, updateSettings } = useSettings();
+  const { settings, updateSettings, isSettingsLoaded, loadingError } = useSettings();
   const { toast } = useToast();
   const [, setSection] = useQueryState("section");
   const [sharingPublic, setSharingPublic] = useState<string | null>(null);
@@ -1915,36 +1916,25 @@ export function PipesSection() {
   );
 
   const trackedPipesView = useRef(false);
-  const autoUpdateRan = useRef(false);
+  useEffect(() => {
+    if (isRemote || !storeUpdatesEnabled(isSettingsLoaded, loadingError, settings.autoUpdatePipes)) return;
+    let active = true;
+    void updateStorePipes().then((updated) => {
+      if (!active || !updated.length) return;
+      for (const u of updated) {
+        toast({
+          title: ui("{value1} auto-updated", { value1: u.pipe_name }),
+          description: ui("v{value1} → v{value2}", { value1: u.from_version, value2: u.to_version }),
+        });
+      }
+      void Promise.all([checkForUpdates(), fetchPipes()]);
+    });
+    return () => { active = false; };
+  }, [isRemote, isSettingsLoaded, loadingError, settings.autoUpdatePipes, fetchPipes]);
+
   useEffect(() => {
     fetchConnections();
     checkForUpdates();
-
-    // Auto-update unmodified pipes
-    if (settings?.autoUpdatePipes !== false && !autoUpdateRan.current) {
-      autoUpdateRan.current = true;
-      (async () => {
-        try {
-          const res = await fetch(`${apiBase}/pipes/store/auto-update`, { method: "POST" });
-          if (res.ok) {
-            const data = await res.json();
-            const updated = data.auto_updated || [];
-            if (updated.length > 0) {
-              for (const u of updated) {
-                toast({
-                  title: ui("{value1} auto-updated", { value1: u.pipe_name }),
-                  description: ui("v{value1} → v{value2}", { value1: u.from_version, value2: u.to_version }),
-                });
-              }
-              // Refresh updates map and pipes list
-              await Promise.all([checkForUpdates(), fetchPipes()]);
-            }
-          }
-        } catch {
-          // silently fail — not critical
-        }
-      })();
-    }
 
     fetchPipes().then((applied) => {
       if (!applied || currentApiBase.current !== apiBase) return;
