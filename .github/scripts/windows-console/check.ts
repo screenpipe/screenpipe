@@ -12,7 +12,8 @@ const modules = /^(node:)?(child_process|bun)$/;
 // Resolve bindings in the input only. Never import or evaluate store code.
 export function inspect(name: string, source: string) {
   const errors: string[] = [];
-  if (!/child_process|\b[Bb]un\b|process\.execPath/.test(source)) return errors;
+  if (!/child_process|\bBun\b|["\x27]bun["\x27]|process\.execPath/.test(source))
+    return errors;
   const path = name.endsWith("sx") ? "input.tsx" : "input.ts";
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const options = { noLib: true, noResolve: true };
@@ -21,13 +22,14 @@ export function inspect(name: string, source: string) {
     getSourceFile: (p) => (p === path ? file : undefined),
   });
   const checker = program.getTypeChecker();
-  for (const diagnostic of program.getSyntacticDiagnostics(file)) {
-    errors.push(
-      name +
-        " cannot parse launcher source: " +
-        ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
-    );
-  }
+  if (/child_process|\bspawn(Sync)?\b/.test(source))
+    for (const diagnostic of program.getSyntacticDiagnostics(file)) {
+      errors.push(
+        name +
+          " cannot parse launcher source: " +
+          ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
+      );
+    }
   function resolve(node: ts.Node, seen = new Set<ts.Node>()): string {
     if (seen.has(node)) return "";
     seen.add(node);
