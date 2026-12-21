@@ -515,6 +515,102 @@ async fn fixture() -> (tempfile::TempDir, Arc<DatabaseManager>) {
 }
 
 #[tokio::test]
+async fn frame_elements_skip_unrelated_rows_in_sparse_archives() {
+    let root = tempfile::tempdir().unwrap();
+    let options = crate::storage::MigrationOptions {
+        privacy: crate::storage::PrivacyPolicy {
+            identity: "sparse-element-archive-test".into(),
+            required_surfaces: 1,
+        },
+        ..Default::default()
+    };
+    let db = DatabaseManager::new_hybrid(root.path(), Default::default(), options)
+        .await
+        .unwrap();
+    db.execute_raw_sql_write(
+        "INSERT INTO frames(id,timestamp,full_text) VALUES
+           (1,'2026-09-19','target'),(2,'2026-09-19','neighbor');
+         INSERT INTO elements(id,frame_id,source,role,text,redacted_at) VALUES
+           (1,1,'accessibility','AXText','archived',1),
+           (2,1,'accessibility','AXText','before edit',1),
+           (3,1,'accessibility','AXText','before delete',1),
+           (4,1,'accessibility','AXText','before move',1),
+           (30005,1,'accessibility','AXText','end of archive',1);
+         WITH RECURSIVE n(id) AS (VALUES(5) UNION ALL SELECT id+1 FROM n WHERE id<30004)
+         INSERT INTO _bulk_element_rows(id,frame_id,source,role,text,_archive_generation)
+           SELECT id,2,'accessibility','AXText','privacy-pending neighbor',1 FROM n;",
+    )
+    .await
+    .unwrap();
+    assert_eq!(db.seal_payloads().await.unwrap(), 5);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM _bulk_element_rows WHERE frame_id=2 AND _archive_file IS NOT NULL"
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap(),
+        30_000,
+        "the retained neighbors must share the target frame's archive range"
+    );
+    db.execute_raw_sql_write(
+        "UPDATE elements SET text='edited',redacted_at=NULL WHERE id=2;
+         DELETE FROM elements WHERE id=3;
+         UPDATE elements SET frame_id=2 WHERE id=4;
+         INSERT INTO elements(id,frame_id,source,role,text)
+           VALUES(30006,1,'accessibility','AXText','staged');",
+    )
+    .await
+    .unwrap();
+
+    let mut conn = db.pool.acquire().await.unwrap();
+    let steps = Arc::new(AtomicUsize::new(0));
+    let counter = steps.clone();
+    conn.lock_handle()
+        .await
+        .unwrap()
+        .set_progress_handler(100, move || {
+            counter.fetch_add(100, Ordering::Relaxed);
+            true
+        });
+    let started = std::time::Instant::now();
+    let rows = sqlx::query_as::<_, (i64, String, Option<i64>)>(
+        "SELECT id,text,redacted_at FROM elements WHERE frame_id=? ORDER BY id ASC",
+    )
+    .bind(1_i64)
+    .fetch_all(&mut *conn)
+    .await;
+    let elapsed = started.elapsed();
+    let work = steps.load(Ordering::Relaxed);
+    conn.lock_handle().await.unwrap().remove_progress_handler();
+    assert_eq!(
+        rows.unwrap(),
+        vec![
+            (1, "archived".into(), Some(1)),
+            (2, "edited".into(), None),
+            (30005, "end of archive".into(), Some(1)),
+            (30006, "staged".into(), None),
+        ],
+    );
+    eprintln!("frame elements: neighbors=30000 sqlite_steps~={work} elapsed={elapsed:?}");
+    assert!(
+        work < 10_000,
+        "frame lookup scanned unrelated rows: {work} SQLite steps"
+    );
+    let descending = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM elements WHERE frame_id=? AND id>=? ORDER BY id DESC",
+    )
+    .bind("1")
+    .bind(2_i64)
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(descending, vec![30006, 30005, 2]);
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
 async fn element_scans_decode_each_file_once_and_point_reads_stay_selective() {
     let root = tempfile::tempdir().unwrap();
     let db = DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
