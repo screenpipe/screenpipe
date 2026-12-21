@@ -707,10 +707,20 @@ impl Cursor {
                 }
                 self.current = Some(CursorRow::Staged(row));
             } else {
-                self.current = Some(CursorRow::Archived(
-                    self.archive_indices[self.archive_position],
-                ));
+                let position = self.archive_indices[self.archive_position];
                 self.archive_position += 1;
+                // The staged scan seeks by current frame. A deleted or moved
+                // row still shadows its archived copy, so probe the exact ID.
+                if self.frame.is_some()
+                    && self.db.cached_query_row(
+                        "SELECT EXISTS(SELECT 1 FROM _bulk_element_rows WHERE id=?)",
+                        [archived.unwrap().id],
+                        |row| row.get::<_, bool>(0),
+                    )?
+                {
+                    continue;
+                }
+                self.current = Some(CursorRow::Archived(position));
             }
             return Ok(());
         }
@@ -747,9 +757,6 @@ unsafe impl VTabCursor for Cursor {
                 .ok_or_else(|| failure("invalid element query plan"))?;
             let value: SqlValue = args.get(i)?;
             if column == "frame" {
-                if let SqlValue::Integer(id) = &value {
-                    self.frame = Some(*id);
-                }
                 frame = Some(value);
                 continue;
             }
@@ -805,8 +812,21 @@ unsafe impl VTabCursor for Cursor {
         self.files_sql=format!("SELECT r.first_id,p.path,p.checksum FROM _bulk_element_ranges r JOIN _bulk_files p ON p.id=r.file_id {frame_join} WHERE {where_sql}");
         self.files_args = range_args;
         if let Some(frame) = frame {
-            pending.push("(frame_id=? OR _archive_file IN (SELECT file_id FROM _bulk_element_frames WHERE frame_id=?))".into());
-            pending_args.extend([frame.clone(), frame]);
+            // SQLite applies integer affinity to the frame column. Resolve
+            // non-integer bindings through that index (e.g. the text "42").
+            self.frame = match &frame {
+                SqlValue::Integer(id) => Some(*id),
+                _ => self
+                    .db
+                    .cached_query_row(
+                        "SELECT frame_id FROM _bulk_element_frames WHERE frame_id=? LIMIT 1",
+                        [&frame],
+                        |row| row.get(0),
+                    )
+                    .optional()?,
+            };
+            pending.push("frame_id=?".into());
+            pending_args.push(frame);
         }
         self.pending_sql = if pending.is_empty() {
             "1".into()
