@@ -127,17 +127,46 @@ const DRM_DOMAINS: &[&str] = &[
     "netflix.com",
     "disneyplus.com",
     "hulu.com",
+    "hulu.jp",
     "primevideo.com",
     "tv.apple.com",
     "peacocktv.com",
     "paramountplus.com",
     "play.max.com",
+    "play.hbomax.com",
+    "hotstar.com",
+    "skyshowtime.com",
     "crunchyroll.com",
     "dazn.com",
 ];
 
-/// Amazon storefronts that also host Prime Video. Only video routes are protected.
-const PRIME_VIDEO_STOREFRONTS: &[&str] = &["amazon.com", "amazon.de", "amazon.co.uk"];
+/// Amazon retail storefronts. Pause only on recognized Prime Video routes.
+/// https://developer-docs.amazon.com/sp-api/docs/marketplace-ids
+const PRIME_VIDEO_STOREFRONTS: &[&str] = &[
+    "amazon.ae",
+    "amazon.ca",
+    "amazon.co.jp",
+    "amazon.co.uk",
+    "amazon.co.za",
+    "amazon.com",
+    "amazon.com.au",
+    "amazon.com.be",
+    "amazon.com.br",
+    "amazon.com.mx",
+    "amazon.com.tr",
+    "amazon.de",
+    "amazon.eg",
+    "amazon.es",
+    "amazon.fr",
+    "amazon.ie",
+    "amazon.in",
+    "amazon.it",
+    "amazon.nl",
+    "amazon.pl",
+    "amazon.sa",
+    "amazon.se",
+    "amazon.sg",
+];
 const PRIME_VIDEO_PATHS: &[&str] = &["gp/video", "primevideo"];
 
 /// Check whether `url` points to a known DRM streaming site.
@@ -157,13 +186,23 @@ pub fn is_drm_url(url: &str) -> bool {
             return true;
         }
     }
-    PRIME_VIDEO_STOREFRONTS.contains(&host)
-        && PRIME_VIDEO_PATHS.iter().any(|prefix| {
-            path == *prefix
-                || path
-                    .strip_prefix(prefix)
-                    .is_some_and(|tail| tail.starts_with('/'))
-        })
+    if !PRIME_VIDEO_STOREFRONTS.contains(&host) {
+        return false;
+    }
+
+    // Some storefronts add a language selector before the video route (e.g. /-/en/).
+    let path = path
+        .strip_prefix("-/")
+        .and_then(|localized| localized.split_once('/'))
+        .filter(|(language, _)| !language.is_empty())
+        .map_or(path, |(_, route)| route);
+
+    PRIME_VIDEO_PATHS.iter().any(|prefix| {
+        path == *prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|tail| tail.starts_with('/'))
+    })
 }
 
 /// Combined check: is the foreground content DRM-protected?
@@ -786,15 +825,40 @@ mod tests {
     }
 
     #[test]
-    fn prime_video_storefronts_pause_capture() {
+    fn regional_streaming_urls_pause_capture() {
         let _lock = DRM_FLAG_LOCK.lock().unwrap();
         let outcomes = [
             ("https://www.amazon.de/gp/video/detail/example", true),
             ("https://www.amazon.co.uk/gp/video/detail/example", true),
             ("https://www.amazon.com/primevideo?ref=atv", true),
             ("https://www.amazon.com/primevideo/detail/example", true),
-            ("https://tv.apple.com/show/example", true),
+            ("https://www.amazon.fr/gp/video/detail/example", true),
+            ("https://www.amazon.co.jp/primevideo", true),
+            ("https://www.amazon.de/-/en/gp/video/detail/example", true),
+            ("https://amazon.ca/gp/video?ref=atv", true),
+            ("https://www.amazon.com.mx/primevideo/detail/example", true),
+            ("https://www.amazon.com.be/gp/video/detail/example", true),
+            ("https://www.primevideo.com/region/eu/detail/example", true),
+            ("https://www.netflix.com/fr/", true),
+            ("https://www.netflix.com/jp/", true),
+            ("https://www.disneyplus.com/fr-fr", true),
+            ("https://www.hulu.jp/", true),
+            ("https://www.paramountplus.com/fr/", true),
+            ("https://www.crunchyroll.com/fr", true),
+            ("https://www.dazn.com/ja-JP/welcome", true),
+            ("https://www.hotstar.com/in", true),
+            ("https://play.hbomax.com/movie/example", true),
+            ("https://www.skyshowtime.com/pl", true),
+            ("https://tv.apple.com/fr/show/example", true),
             ("https://www.amazon.de/dp/example", false),
+            ("https://www.amazon.fr/s?k=primevideo", false),
+            ("https://www.amazon.fr/dp/example?next=/gp/video", false),
+            ("https://www.amazon.fr/gp/video-games", false),
+            ("https://www.amazon.de/-/en/s?k=primevideo", false),
+            ("https://amazon.fr.example.org/primevideo", false),
+            ("https://amazon.example/primevideo", false),
+            ("https://hotstar.com.example.org/in", false),
+            ("https://help.hbomax.com/fr-fr/", false),
             ("https://amazon.com/primevideo-gift", false),
             (
                 "https://amazon.de.example.com/gp/video/detail/example",
