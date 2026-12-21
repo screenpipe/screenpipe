@@ -136,8 +136,9 @@ const DRM_DOMAINS: &[&str] = &[
     "dazn.com",
 ];
 
-/// URL path patterns for streaming services on generic domains.
-const DRM_URL_PATHS: &[(&str, &str)] = &[("amazon.com", "/gp/video/")];
+/// Amazon storefronts that also host Prime Video. Only video routes are protected.
+const PRIME_VIDEO_STOREFRONTS: &[&str] = &["amazon.com", "amazon.de", "amazon.co.uk"];
+const PRIME_VIDEO_PATHS: &[&str] = &["gp/video", "primevideo"];
 
 /// Check whether `url` points to a known DRM streaming site.
 pub fn is_drm_url(url: &str) -> bool {
@@ -147,8 +148,8 @@ pub fn is_drm_url(url: &str) -> bool {
         .or_else(|| lower.strip_prefix("http://"))
         .unwrap_or(&lower);
     let normalized = host_and_path.strip_prefix("www.").unwrap_or(host_and_path);
-    // Extract just the host portion (before any path slash)
-    let host = normalized.split('/').next().unwrap_or(normalized);
+    let without_query = normalized.split(['?', '#']).next().unwrap_or(normalized);
+    let (host, path) = without_query.split_once('/').unwrap_or((without_query, ""));
 
     for &domain in DRM_DOMAINS {
         // Match exact host or any subdomain (e.g. "apps.disneyplus.com" matches "disneyplus.com")
@@ -156,16 +157,13 @@ pub fn is_drm_url(url: &str) -> bool {
             return true;
         }
     }
-    for &(domain, path) in DRM_URL_PATHS {
-        if normalized.starts_with(domain) {
-            if let Some(url_path) = normalized.strip_prefix(domain) {
-                if url_path.starts_with(path) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    PRIME_VIDEO_STOREFRONTS.contains(&host)
+        && PRIME_VIDEO_PATHS.iter().any(|prefix| {
+            path == *prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|tail| tail.starts_with('/'))
+        })
 }
 
 /// Combined check: is the foreground content DRM-protected?
@@ -788,6 +786,35 @@ mod tests {
     }
 
     #[test]
+    fn prime_video_storefronts_pause_capture() {
+        let _lock = DRM_FLAG_LOCK.lock().unwrap();
+        let outcomes = [
+            ("https://www.amazon.de/gp/video/detail/example", true),
+            ("https://www.amazon.co.uk/gp/video/detail/example", true),
+            ("https://www.amazon.com/primevideo?ref=atv", true),
+            ("https://www.amazon.com/primevideo/detail/example", true),
+            ("https://tv.apple.com/show/example", true),
+            ("https://www.amazon.de/dp/example", false),
+            ("https://amazon.com/primevideo-gift", false),
+            (
+                "https://amazon.de.example.com/gp/video/detail/example",
+                false,
+            ),
+        ]
+        .map(|(url, expected)| {
+            (
+                url,
+                check_and_update_drm_state(true, Some("Safari"), Some(url)),
+                expected,
+            )
+        });
+        set_drm_paused(false);
+        for (url, paused, expected) in outcomes {
+            assert_eq!(paused, expected, "{url}");
+        }
+    }
+
+    #[test]
     fn test_is_drm_url_negative() {
         assert!(!is_drm_url("https://google.com"));
         assert!(!is_drm_url("https://github.com"));
@@ -867,12 +894,14 @@ mod tests {
     #[test]
     fn test_pre_capture_drm_check_native_app() {
         let _lock = DRM_FLAG_LOCK.lock().unwrap();
-        DRM_CONTENT_PAUSED.store(false, Ordering::SeqCst);
-        let result = pre_capture_drm_check(true, Some("Netflix"));
-        assert!(result, "should detect native DRM app");
-        assert!(drm_content_paused(), "flag should be set");
-        // cleanup
-        DRM_CONTENT_PAUSED.store(false, Ordering::SeqCst);
+        for app in ["Netflix", "Prime Video", "TV"] {
+            DRM_CONTENT_PAUSED.store(false, Ordering::SeqCst);
+            let blocked = pre_capture_drm_check(true, Some(app));
+            let paused = drm_content_paused();
+            DRM_CONTENT_PAUSED.store(false, Ordering::SeqCst);
+
+            assert!(blocked && paused, "capture should pause for {app}");
+        }
     }
 
     #[cfg(target_os = "macos")]
