@@ -839,7 +839,7 @@ let DEFAULT_SETTINGS: Settings = {
 			sidebarNavLayout: { ...DEFAULT_SIDEBAR_NAV_LAYOUT },
 			ignoreIncognitoWindows: true,
 			enhancedIncognitoDetection: false,
-			pauseOnDrmContent: false,
+			pauseOnDrmContent: true,
 			disableClipboardCapture: true,
 			disableKeyboardCapture: true,
 			disableClickCapture: false,
@@ -1412,6 +1412,16 @@ function createSettingsStore() {
 		// and crash with "Cannot read properties of undefined" when it's missing.
 			if (!Array.isArray(settings.disabledShortcuts)) {
 				settings.disabledShortcuts = [];
+				needsUpdate = true;
+			}
+
+			// Remove stale managed opt-outs before comparing or persisting policy.
+			if (settings.enterpriseManagedSettings?.pauseOnDrmContent !== undefined) {
+				delete settings.enterpriseManagedSettings.pauseOnDrmContent;
+				needsUpdate = true;
+			}
+			if (settings.pauseOnDrmContent !== true) {
+				settings.pauseOnDrmContent = true;
 				needsUpdate = true;
 			}
 

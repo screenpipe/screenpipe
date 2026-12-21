@@ -2143,6 +2143,7 @@ Rules:
 
         // App-specific defaults override RecordingSettings::default() where needed.
         let mut recording = screenpipe_config::RecordingSettings {
+            pause_on_drm_content: true,
             enable_semantic_context: true,
             audio_transcription_engine: "whisper-large-v3-turbo-quantized".to_string(),
             monitor_ids: vec!["default".to_string()],
@@ -2444,6 +2445,9 @@ impl SettingsStore {
         if let Some(managed) = self.extra.get("enterpriseManagedSettings") {
             crate::enterprise::managed_settings::apply_exclusions(&mut settings, managed);
         }
+        // Desktop always pauses for protected windows, even with a legacy
+        // opt-out or a cached enterprise policy, before the webview starts.
+        settings.pause_on_drm_content = true;
         // App context is built in, even for old stores with the toggle off.
         // The remote emergency shutoff below still takes precedence.
         settings.enable_semantic_context = true;
@@ -3082,6 +3086,10 @@ pub fn init_store(app: &AppHandle) -> Result<SettingsStore, String> {
     }
 
     if can_run_settings_migrations {
+        if !store.recording.pause_on_drm_content {
+            store.recording.pause_on_drm_content = true;
+            should_save = true;
+        }
         // Retired fields otherwise round-trip through the flattened extras.
         should_save |= store.extra.remove("overlayMode").is_some();
         should_save |= store.extra.remove("windowsTimelineWindowModeMigrationV1").is_some();
@@ -3400,6 +3408,19 @@ mod fatal_alert_tests {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn desktop_always_pauses_capture_for_protected_windows() {
+        let mut store = SettingsStore::default();
+        assert!(store.recording.pause_on_drm_content);
+        store.recording.pause_on_drm_content = false;
+        store.extra.insert(
+            "enterpriseManagedSettings".into(),
+            json!({ "pauseOnDrmContent": false }),
+        );
+        let config = store.to_recording_config(std::env::temp_dir());
+        assert!(config.pause_on_drm_content);
+    }
 
     const FALLBACK_ENGINE: &str = "whisper-large-v3-turbo-quantized";
 
