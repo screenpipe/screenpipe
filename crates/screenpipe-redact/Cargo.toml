@@ -98,9 +98,10 @@ desktop = [
     "dep:hex", "dep:hmac", "dep:image", "dep:moka",
     "dep:once_cell", "dep:rand", "dep:regex", "dep:reqwest",
     "dep:screenpipe-resource", "dep:screenpipe-db", "dep:screenpipe-sqlite-coordinator", "dep:sha3",
-    "dep:sqlx", "dep:zeroize", "dep:http-body-util", "dep:hyper",
-    "dep:hyper-util", "dep:jsonwebtoken", "dep:tokio-rustls",
+    "dep:sqlx", "dep:zeroize", "gcp-attestation",
 ]
+gcp-attestation = ["dep:hex", "dep:reqwest", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:tokio-rustls"]
+raw-gcp = ["raw-onnx", "gcp-attestation"]
 # Offline policy-driven inference. The worker supplies its verified runtime and weights.
 raw-onnx = ["dep:tokenizers-raw", "dep:indexmap", "dep:ort", "dep:ndarray", "ort/load-dynamic", "ort/tls-native", "ort/std"]
 

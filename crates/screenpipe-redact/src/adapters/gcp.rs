@@ -23,13 +23,14 @@ use tokio_rustls::{
     TlsConnector,
 };
 
+#[cfg(feature = "desktop")]
 const DISCOVERY: &str = "https://screenpipe.com/api/privacy/gcp";
 const JWKS: &str = "https://www.googleapis.com/service_accounts/v1/metadata/jwk/signer@confidentialspace-sign.iam.gserviceaccount.com";
 const ISSUER: &str = "https://confidentialcomputing.googleapis.com";
 const AUDIENCE: &str = "https://screenpipe.com/privacy/gcp-v1";
 
 #[derive(Clone, Deserialize)]
-struct Deployment {
+pub(crate) struct Deployment {
     endpoint: SocketAddrV4,
     project_number: String,
     service_account: String,
@@ -44,6 +45,20 @@ fn now() -> u64 {
 }
 
 impl Deployment {
+    #[cfg(feature = "raw-gcp")]
+    pub(crate) fn private(value: serde_json::Value) -> Result<Self> {
+        let deployment: Self = serde_json::from_value(value)?;
+        ensure!(
+            deployment.endpoint.ip().is_private()
+                && deployment.endpoint.port() == 8443
+                && !deployment.project_number.is_empty()
+                && !deployment.service_account.is_empty()
+                && !deployment.approved_image_digests.is_empty(),
+            "missing private PII endpoint or attestation policy"
+        );
+        Ok(deployment)
+    }
+
     fn verify(&self, keys: &JwkSet, cert: &[u8], token: &str) -> Result<u64> {
         let kid = decode_header(token)?.kid.context("missing Google key ID")?;
         let key = DecodingKey::from_jwk(keys.find(&kid).context("unknown Google signer")?)?;
@@ -89,7 +104,7 @@ impl Deployment {
     }
 }
 
-pub(super) struct Client {
+pub(crate) struct Client {
     expires: u64,
     sender: http1::SendRequest<Full<Bytes>>,
     driver: tokio::task::JoinHandle<Result<(), hyper::Error>>,
@@ -109,13 +124,14 @@ async fn frame(socket: &mut TcpStream) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 tokio::task_local! {
     static TEST_PEER: (Deployment, JwkSet);
 }
 
 impl Client {
-    pub(super) async fn discover() -> Result<Self> {
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn discover() -> Result<Self> {
         #[cfg(test)]
         if let Ok((deployment, keys)) = TEST_PEER.try_with(Clone::clone) {
             return Self::connect(&deployment, &keys).await;
@@ -146,6 +162,20 @@ impl Client {
             "invalid inference endpoint"
         );
         Self::connect(&deployment, &keys).await
+    }
+
+    #[cfg(feature = "raw-gcp")]
+    pub(crate) async fn connect_private(deployment: &Deployment) -> Result<Self> {
+        let keys = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?
+            .get(JWKS)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<JwkSet>()
+            .await?;
+        Self::connect(deployment, &keys).await
     }
 
     async fn connect(deployment: &Deployment, keys: &JwkSet) -> Result<Self> {
@@ -182,11 +212,11 @@ impl Client {
         })
     }
 
-    pub(super) async fn ready(&mut self) -> bool {
+    pub(crate) async fn ready(&mut self) -> bool {
         self.sender.ready().await.is_ok() && now() < self.expires
     }
 
-    pub(super) async fn post(&mut self, image: bool, body: Vec<u8>) -> Result<Bytes, RedactError> {
+    pub(crate) async fn post(&mut self, image: bool, body: Vec<u8>) -> Result<Bytes, RedactError> {
         if now() >= self.expires {
             return Err(RedactError::Unavailable(
                 "GCP attestation: expired proof".into(),
@@ -214,7 +244,7 @@ impl Client {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -282,12 +312,12 @@ mod tests {
         } else {
             Client::discover().await?
         };
-        let request = super::super::FilterRequest {
+        let request = crate::adapters::nitro::FilterRequest {
             text: "Email alice.smith@example.com",
             include_spans: false,
             labels: &vec![],
         };
-        let text: super::super::FilterResponse =
+        let text: crate::adapters::nitro::FilterResponse =
             serde_json::from_slice(&client.post(false, serde_json::to_vec(&request)?).await?)?;
         ensure!(
             text.redacted.contains("[EMAIL]") && !text.redacted.contains("alice.smith"),
@@ -358,7 +388,7 @@ mod tests {
         TEST_PEER
             .scope((d, JwkSet { keys: vec![] }), async {
                 use crate::Redactor;
-                let model = super::super::NitroRedactor::new(Default::default());
+                let model = crate::adapters::nitro::NitroRedactor::new(Default::default());
                 for text in ["hi", "alice@example.com"] {
                     let error = model.redact_required(text).await.unwrap_err().to_string();
                     assert!(error.contains("GCP attestation") && !error.contains(text));
@@ -481,7 +511,7 @@ mod tests {
                     .unwrap();
             }
         });
-        let model = super::super::NitroRedactor::new(Default::default());
+        let model = crate::adapters::nitro::NitroRedactor::new(Default::default());
         use crate::Redactor;
         let output = TEST_PEER
             .scope((d, keys), model.redact_required("test@example.org"))
