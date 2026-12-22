@@ -38,6 +38,9 @@
 //! pulls the right binary across both modalities. **No CUDA /
 //! Vulkan / GPU-vendor SDKs bundled.**
 
+#[cfg(feature = "gcp-attestation")]
+pub(crate) mod gcp;
+
 #[cfg(feature = "desktop")]
 pub mod national_id;
 #[cfg(feature = "desktop")]

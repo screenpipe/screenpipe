@@ -5,12 +5,10 @@
 //! The historical adapter name preserves local policy receipts and outage handling.
 //! All remote inference uses Google Confidential Space.
 
-#[path = "gcp.rs"]
-mod gcp;
+use super::gcp::Client;
 use crate::text_pii_metrics::{record_request, RequestOutcome};
 use crate::{RedactError, RedactionOutput, Redactor};
 use async_trait::async_trait;
-use gcp::Client;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -31,6 +29,11 @@ pub(super) struct Session {
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(super) async fn has_no_idle_connections(&self) -> bool {
+        self.idle.lock().await.is_empty()
+    }
+
     async fn acquire(&self) -> Result<Client, RedactError> {
         let idle = self.idle.lock().await.pop();
         if let Some(mut client) = idle {
@@ -78,16 +81,16 @@ pub struct NitroConfig {
 }
 
 #[derive(Serialize)]
-struct FilterRequest<'a> {
-    text: &'a str,
-    include_spans: bool,
+pub(super) struct FilterRequest<'a> {
+    pub(super) text: &'a str,
+    pub(super) include_spans: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    labels: &'a Vec<String>,
+    pub(super) labels: &'a Vec<String>,
 }
 
 #[derive(Deserialize)]
-struct FilterResponse {
-    redacted: String,
+pub(super) struct FilterResponse {
+    pub(super) redacted: String,
 }
 
 pub struct NitroRedactor {
@@ -97,6 +100,11 @@ pub struct NitroRedactor {
 }
 
 impl NitroRedactor {
+    #[cfg(test)]
+    pub(super) fn test_session(&self) -> &Session {
+        &self.session
+    }
+
     pub fn new(cfg: NitroConfig) -> Self {
         Self {
             session: Session::default(),

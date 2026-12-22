@@ -12,7 +12,7 @@ pub enum RedactError {
     Http(#[from] reqwest::Error),
 
     /// Remote redactor returned a non-success status.
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "gcp-attestation"))]
     #[error("redactor returned status {status}: {body}")]
     HttpStatus {
         status: reqwest::StatusCode,
