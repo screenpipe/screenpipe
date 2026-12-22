@@ -1080,44 +1080,6 @@ paths:
       tags:
       - Memories
       summary: Delete memory
-  /experimental/frames/merge:
-    post:
-      operationId: routes_content_merge_frames_handler
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/MergeVideosRequest'
-        required: true
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/MergeVideosResponse'
-      tags:
-      - Experimental
-      summary: Merge video frames
-  /experimental/validate/media:
-    get:
-      operationId: routes_content_validate_media_handler
-      parameters:
-      - name: file_path
-        schema:
-          type: string
-        in: query
-        style: form
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                type: object
-      tags:
-      - Experimental
-      summary: Validate media files
   /audio/start:
     post:
       operationId: routes_audio_start_audio
@@ -3360,22 +3322,6 @@ components:
       required:
       - speaker_to_keep_id
       - speaker_to_merge_id
-    MergeVideosRequest:
-      type: object
-      properties:
-        video_paths:
-          type: array
-          items:
-            type: string
-      required:
-      - video_paths
-    MergeVideosResponse:
-      type: object
-      properties:
-        video_path:
-          type: string
-      required:
-      - video_path
     MonitorInfo:
       type: object
       properties:
@@ -4696,13 +4642,6 @@ components:
       - id
       - name
       - metadata
-    ValidateMediaParams:
-      type: object
-      properties:
-        file_path:
-          type: string
-      required:
-      - file_path
     VideoMetadata:
       type: object
       properties:

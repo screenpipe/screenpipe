@@ -550,10 +550,9 @@
     },
     {
       "id": "engine-retention-storage",
-      "label": "Engine retention, archive, and disk pressure",
+      "label": "Engine retention and disk pressure",
       "crate": "screenpipe-engine",
       "files": [
-        "src/archive.rs",
         "src/atomic_file.rs",
         "src/disk_pressure.rs",
         "src/retention.rs",
@@ -576,7 +575,7 @@
       "criticality": "medium",
       "confidence": "strong",
       "kind": "mixed",
-      "notes": "Local retention deletion (including lean-mode heavy-text stripping), cloud archive watermarking, atomic state-file replacement, and the low-disk capture monitor."
+      "notes": "Local retention deletion (including lean-mode heavy-text stripping), atomic state-file replacement, and the low-disk capture monitor."
     },
     {
       "id": "engine-telemetry-observability",

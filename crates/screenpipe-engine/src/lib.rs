@@ -41,7 +41,6 @@ pub(crate) mod agent_chats;
 pub(crate) mod agent_profile;
 pub(crate) mod agent_skills;
 pub mod analytics;
-pub mod archive;
 mod atomic_file;
 pub mod auth_key;
 mod auto_destruct;

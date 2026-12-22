@@ -160,7 +160,8 @@ Include both attribution headers above on REST retrievals. The installer sets
 an unconfigured reference, leave it as `unknown`. Never substitute a project,
 user, model, prompt, or other dynamic identifier.
 
-No-auth endpoints include `/health`, `/ws/health`, `/audio/device/status`, `/connections/oauth/callback`, `/notify`, `/pipes/store/*`.
+No-auth endpoints include `/health`, `/ws/health`, `/audio/device/status`, `/connections/oauth/callback`, and `/notify`.
+Pipe Store routes require local API authentication when enabled.
 Frame images, thumbnails, text, context and metadata all require the same Bearer
 header as other recording reads. A 401 after omitting that header is an
 authentication error, not missing evidence; retry with the existing scoped token.

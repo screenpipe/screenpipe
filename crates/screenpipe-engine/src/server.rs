@@ -34,7 +34,7 @@ use crate::{
         },
         content::{
             add_tags, add_to_database, autocomplete_tags, execute_raw_sql, get_tags_batch,
-            merge_frames_handler, remove_tags, validate_media_handler,
+            remove_tags,
         },
         data::{
             backup_handler, checkpoint_handler, compact_handler, delete_device_data_handler,
@@ -215,8 +215,6 @@ pub struct AppState {
     /// Hot frame cache — in-memory cache for today's frames.
     /// Timeline WS reads from here instead of polling the DB.
     pub hot_frame_cache: Arc<HotFrameCache>,
-    /// Cloud archive state (initialized via /archive/init endpoint)
-    pub archive_state: crate::archive::ArchiveState,
     /// Local data retention state (auto-delete old data)
     pub retention_state: crate::retention::RetentionState,
     /// Vault lock manager — encrypts data at rest when locked
@@ -355,8 +353,6 @@ fn is_api_auth_exempt_path(path: &str) -> bool {
         || path == "/connections/browser/pair/start"
         || path == "/connections/browser/pair/status"
         || path == "/notify"
-        || path == "/pipes/store"
-        || path.starts_with("/pipes/store/")
 }
 
 fn is_api_auth_token_authorized(
@@ -924,7 +920,6 @@ impl SCServer {
             // Pipes get 503 when all permits are taken; recording writes are unaffected.
             pipe_query_semaphore: Arc::new(tokio::sync::Semaphore::new(3)),
             hot_frame_cache,
-            archive_state: crate::archive::ArchiveState::new(),
             retention_state: crate::retention::RetentionState::new(),
             pipe_permissions: self.pipe_permissions.clone(),
             vault: screenpipe_vault::VaultManager::new(self.screenpipe_dir.clone()),
@@ -1032,8 +1027,6 @@ impl SCServer {
             .post("/artifacts/register", register_artifact_handler)
             .get("/artifacts", list_artifacts_handler)
             .delete("/artifacts/:id", delete_artifact_handler)
-            .post("/experimental/frames/merge", merge_frames_handler)
-            .get("/experimental/validate/media", validate_media_handler)
             .post("/audio/start", start_audio)
             .post("/audio/stop", stop_audio)
             .get("/search/keyword", keyword_search_handler)
@@ -1135,16 +1128,6 @@ impl SCServer {
             .post("/sync/connections/pull", sync_api::sync_connections_pull)
             .post("/sync/memories/push", sync_api::sync_memories_push)
             .post("/sync/memories/pull", sync_api::sync_memories_pull)
-            // Cloud Archive API routes
-            .post("/archive/init", crate::archive::archive_init)
-            .post("/archive/configure", crate::archive::archive_configure)
-            .get("/archive/status", crate::archive::archive_status)
-            .post("/archive/run", crate::archive::archive_run)
-            .post("/archive/download", crate::archive::archive_download)
-            .get(
-                "/archive/download/status",
-                crate::archive::archive_download_status,
-            )
             // Local data retention (auto-delete old data)
             .post(
                 "/retention/configure",
@@ -1449,10 +1432,6 @@ impl SCServer {
                     axum::routing::get(crate::routes::pipe_store::pipe_store_search),
                 )
                 .route(
-                    "/store/publish",
-                    axum::routing::post(crate::routes::pipe_store::pipe_store_publish),
-                )
-                .route(
                     "/store/install",
                     axum::routing::post(crate::routes::pipe_store::pipe_store_install),
                 )
@@ -1684,11 +1663,6 @@ impl SCServer {
                             // - /connections/oauth/callback and
                             //   /mcp-servers/:id/oauth/callback: browser redirect from
                             //   OAuth providers (no bearer token in redirect)
-                            // - /pipes/store/*: onboarding can fire pipe install before
-                            //   the frontend's IPC key-fetch completes on cold start /
-                            //   reinstall. Install/list/detail/update proxy the public
-                            //   registry; publish/unpublish/review enforce their own
-                            //   Bearer check inside the handler (see pipe_store.rs).
                             let path = req.uri().path();
                             if is_api_auth_exempt_path(path) {
                                 return next.run(req).await;
@@ -2029,6 +2003,8 @@ mod tests {
             "/pipes/store-assistant",
             "/pipes/store-assistant/run",
             "/pipes/store_addon",
+            "/pipes/store",
+            "/pipes/store/foo",
         ] {
             assert!(!is_api_auth_exempt_path(path));
         }
@@ -2045,8 +2021,6 @@ mod tests {
             "/connections/browser/pair/start",
             "/connections/browser/pair/status",
             "/notify",
-            "/pipes/store",
-            "/pipes/store/foo",
         ] {
             assert!(is_api_auth_exempt_path(path));
         }
