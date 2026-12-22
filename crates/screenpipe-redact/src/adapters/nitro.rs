@@ -29,6 +29,11 @@ pub(super) struct Session {
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(super) async fn has_no_idle_connections(&self) -> bool {
+        self.idle.lock().await.is_empty()
+    }
+
     async fn acquire(&self) -> Result<Client, RedactError> {
         let idle = self.idle.lock().await.pop();
         if let Some(mut client) = idle {
@@ -95,6 +100,11 @@ pub struct NitroRedactor {
 }
 
 impl NitroRedactor {
+    #[cfg(test)]
+    pub(super) fn test_session(&self) -> &Session {
+        &self.session
+    }
+
     pub fn new(cfg: NitroConfig) -> Self {
         Self {
             session: Session::default(),

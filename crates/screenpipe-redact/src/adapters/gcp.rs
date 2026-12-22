@@ -392,7 +392,7 @@ mod tests {
                 for text in ["hi", "alice@example.com"] {
                     let error = model.redact_required(text).await.unwrap_err().to_string();
                     assert!(error.contains("GCP attestation") && !error.contains(text));
-                    assert!(model.session.idle.lock().await.is_empty());
+                    assert!(model.test_session().has_no_idle_connections().await);
                 }
             })
             .await;
@@ -519,7 +519,7 @@ mod tests {
             .unwrap();
         assert_eq!(output.redacted, "[EMAIL]");
         let image: Value = model
-            .session
+            .test_session()
             .request(
                 &json!({"image_b64":"YWJj","threshold":0.3}),
                 true,
@@ -531,7 +531,7 @@ mod tests {
         let err = model.redact_required("test@example.org").await.unwrap_err();
         assert!(matches!(&err,RedactError::HttpStatus{status,..} if status.as_u16()==503));
         assert!(!err.to_string().contains("private error"));
-        assert!(model.session.idle.lock().await.is_empty());
+        assert!(model.test_session().has_no_idle_connections().await);
         peer.await.unwrap();
     }
 }
