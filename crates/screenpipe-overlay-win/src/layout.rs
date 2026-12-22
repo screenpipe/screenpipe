@@ -607,12 +607,10 @@ pub fn notification_action_rects(state: &OverlayState, r: Rect, s: f32) -> Vec<(
             })
             .collect();
     }
-    let pad = 10.0 * s;
-    let dismiss_w = 14.0 * s;
     let btn_h = 22.0 * s;
     let btn_y = r.y + (r.h - btn_h) / 2.0;
     let mut out = Vec::new();
-    let mut right = r.right() - pad - dismiss_w - 8.0 * s;
+    let mut right = notification_dismiss_rect(state, r, s).x - 8.0 * s;
     // Buttons are laid out right-to-left and the primary goes closest to the
     // right edge, where the pointer already is after reading the title — so the
     // primary is index 0, and `NotificationAction0` always means "the primary".
@@ -710,14 +708,30 @@ pub fn join_menu_option_rects(menu: Rect, s: f32) -> (Rect, Rect) {
     )
 }
 
+pub(crate) fn notification_dismiss_rect(state: &OverlayState, r: Rect, s: f32) -> Rect {
+    if state
+        .notification
+        .as_ref()
+        .is_some_and(|n| n.is_meeting_card)
+    {
+        let pad = 14.0 * s;
+        let size = 24.0 * s;
+        Rect::new(r.right() - pad - size, r.y + pad, size, size)
+    } else {
+        let height = 22.0 * s;
+        Rect::new(
+            r.right() - 24.0 * s,
+            r.y + (r.h - height) / 2.0,
+            14.0 * s,
+            height,
+        )
+    }
+}
+
 fn notification_hits(state: &OverlayState, r: Rect, s: f32) -> Vec<(Control, Rect)> {
-    let pad = 10.0 * s;
-    let dismiss_w = 14.0 * s;
-    let btn_h = 22.0 * s;
-    let btn_y = r.y + (r.h - btn_h) / 2.0;
     let mut out = vec![(
         Control::NotificationDismiss,
-        Rect::new(r.right() - pad - dismiss_w, btn_y, dismiss_w, btn_h),
+        notification_dismiss_rect(state, r, s),
     )];
     out.extend(notification_action_rects(state, r, s));
     out
@@ -827,6 +841,37 @@ mod tests {
             l.hit_test(r.x + 4.0, r.y + r.h / 2.0),
             Some(Control::RestartRecording)
         );
+    }
+
+    #[test]
+    fn meeting_notification_dismiss_hits_the_visible_x() {
+        let notification = parse(
+            r#"{"id":"m","title":"meeting detected","body":"Microsoft Teams","actions":[
+                {"id":"open-live-notes","label":"open note","type":"deeplink",
+                 "url":"screenpipe://meeting/1","primary":true}]}"#,
+        )
+        .unwrap();
+        assert!(notification.is_meeting_card);
+
+        for size in [OverlaySize::Small, OverlaySize::Medium, OverlaySize::Large] {
+            let layout = compute(&OverlayState {
+                notification: Some(notification.clone()),
+                size,
+                ..Default::default()
+            });
+            let card = layout.notification.unwrap();
+            let s = layout.scale;
+            assert_eq!(
+                layout.hit_test(card.right() - 26.0 * s, card.y + 26.0 * s),
+                Some(Control::NotificationDismiss),
+                "center of the visible X at {size:?}"
+            );
+            assert_eq!(
+                layout.hit_test(card.right() - 17.0 * s, card.y + card.h / 2.0),
+                None,
+                "old dismiss target at {size:?}"
+            );
+        }
     }
 
     #[test]
