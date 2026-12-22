@@ -217,12 +217,22 @@ impl Client {
     }
 
     pub(crate) async fn post(&mut self, image: bool, body: Vec<u8>) -> Result<Bytes, RedactError> {
+        self.post_path(if image { "/image/detect" } else { "/filter" }, body)
+            .await
+    }
+
+    #[cfg(feature = "raw-gcp")]
+    pub(crate) async fn post_batch(&mut self, body: Vec<u8>) -> Result<Bytes, RedactError> {
+        self.post_path("/filter/batch", body).await
+    }
+
+    async fn post_path(&mut self, path: &'static str, body: Vec<u8>) -> Result<Bytes, RedactError> {
         if now() >= self.expires {
             return Err(RedactError::Unavailable(
                 "GCP attestation: expired proof".into(),
             ));
         }
-        let request = Request::post(if image { "/image/detect" } else { "/filter" })
+        let request = Request::post(path)
             .header("host", "localhost")
             .header("content-type", "application/json")
             .body(Full::new(Bytes::from(body)))
