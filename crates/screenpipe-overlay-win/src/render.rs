@@ -44,7 +44,8 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use crate::anim::{Equalizer, BAR_COUNT};
 use crate::layout::{
     join_menu_option_rects, meeting_action_rects, notification_action_rects,
-    recording_control_rect, split_join_rects, Layout, Rect, RESTING_OPACITY,
+    notification_dismiss_rect, recording_control_rect, split_join_rects, Layout, Rect,
+    RESTING_OPACITY,
 };
 use crate::state::{Control, Health, OverlayState};
 use crate::text::{disclosure_hint, display_speaker, ellipsize};
@@ -753,10 +754,11 @@ impl Renderer {
         );
 
         let actions = notification_action_rects(state, r, s);
+        let dismiss = notification_dismiss_rect(state, r, s);
         let text_right = actions
             .iter()
             .map(|(_, a)| a.x)
-            .fold(r.right() - pad - 24.0 * s, f32::min);
+            .fold(dismiss.x - pad, f32::min);
         let text_x = r.x + pad + 20.0 * s;
         let text_w = (text_right - text_x - 8.0 * s).max(20.0);
         let has_body = !n.body.is_empty();
@@ -810,7 +812,6 @@ impl Renderer {
             );
         }
 
-        let dismiss = Rect::new(r.right() - pad - 14.0 * s, r.y, 14.0 * s, r.h);
         self.icon(
             rt,
             ICON_CLOSE,
@@ -933,12 +934,11 @@ impl Renderer {
             }
         }
 
-        let dismiss = Rect::new(r.right() - pad - 24.0 * s, r.y + pad, 24.0 * s, 24.0 * s);
         self.icon(
             rt,
             ICON_CLOSE,
             11.0 * s,
-            dismiss,
+            notification_dismiss_rect(state, r, s),
             white(
                 if state.hovered_control == Some(Control::NotificationDismiss) {
                     0.9
