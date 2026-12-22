@@ -38,7 +38,7 @@ use crate::{RedactError, RedactedSpan, RedactionOutput, Redactor, SpanLabel};
 // Keep the `_onnx` suffix: `Pipeline::name` matches on the "onnx"
 // substring to report `pipeline+onnx` (the previous name,
 // `v45_phase5_pruned`, silently broke that match).
-const ONNX_REDACTOR_NAME: &str = "v61_multilingual_sensitive_int8_onnx";
+pub(crate) const ONNX_REDACTOR_NAME: &str = "v61_multilingual_sensitive_int8_onnx";
 pub(crate) const ONNX_REDACTOR_VERSION: u32 = 10;
 
 /// Configuration for an ONNX text redactor.

@@ -5,7 +5,7 @@
 //! Offline redaction for authenticated raw uploads. The caller verifies
 //! authorization and chooses the exact labels. No desktop policy defaults,
 //! network model fetches, best-effort fallback or cross-batch cache.
-use crate::adapters::onnx::{OnnxConfig, OnnxRedactor, RawPredictions};
+use crate::adapters::onnx::{OnnxConfig, OnnxRedactor, RawPredictions, ONNX_REDACTOR_NAME};
 use crate::input_fields::{field_value, looks_credential_label, metadata_hint, role_is_secure};
 use crate::SpanLabel;
 use anyhow::{ensure, Context, Result};
@@ -16,29 +16,15 @@ use std::path::Path;
 
 type Span = (usize, usize, SpanLabel);
 
-/// A persistent CPU model. Only the attested v50 assets are accepted.
+/// The canonical privacy-filter checkpoint used by the offline raw consumer.
+pub const MODEL_ID: &str = ONNX_REDACTOR_NAME;
+
+/// A persistent CPU model using the canonical v61 assets.
 pub struct Model(OnnxRedactor);
 
 impl Model {
     pub fn load(dir: &Path) -> Result<Self> {
-        for (file, expected) in [
-            (
-                "model_quantized.onnx",
-                "e67efa3a511108b6864db3cb19be37853524e6ed4f0f26cc041ecb822ba12e6e",
-            ),
-            (
-                "tokenizer.json",
-                "14c7e8bf7d9b58ca061fcda93bc8d0eedd1a51ffc3af01a1ba1ef54e2154887e",
-            ),
-            (
-                "config.json",
-                "ab11d9f79693e29c0d9f11de185e48d80462e95799030c37bfa08c14379a9244",
-            ),
-            (
-                "remap.json",
-                "334df93eb6843ecc7ea0939ab6450df4df203e21d5227bbcb9f7c2af19f98827",
-            ),
-        ] {
+        for &(file, expected) in OnnxConfig::FILES {
             let mut hash = Sha256::new();
             std::io::copy(&mut std::fs::File::open(dir.join(file))?, &mut hash)?;
             ensure!(
