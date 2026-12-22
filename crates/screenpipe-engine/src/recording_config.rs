@@ -126,6 +126,8 @@ pub struct RecordingConfig {
     pub included_windows: Vec<String>,
     pub ignored_urls: Vec<UrlRule>,
     pub included_urls: Vec<DomainRule>,
+    /// Runtime-only CLI opt-in.
+    pub strict_capture_privacy: bool,
     /// Automatically detect and skip incognito / private browsing windows.
     pub ignore_incognito_windows: bool,
     /// Use browser-native APIs for more reliable incognito detection on macOS.
@@ -376,6 +378,7 @@ impl RecordingConfig {
             included_windows: settings.included_windows.clone(),
             ignored_urls: settings.ignored_urls.clone(),
             included_urls: settings.included_urls.clone(),
+            strict_capture_privacy: false,
             ignore_incognito_windows: settings.ignore_incognito_windows,
             enhanced_incognito_detection: settings.enhanced_incognito_detection,
             pause_on_drm_content: settings.pause_on_drm_content,
@@ -490,6 +493,7 @@ impl RecordingConfig {
         crate::ui_recorder::UiRecorderConfig {
             enabled: true,
             pii_removal_scope: self.pii_removal_scope,
+            strict_capture_privacy: self.strict_capture_privacy,
             enable_tree_walker: true,
             record_input_events: true,
             excluded_windows: self.ignored_windows.clone(),
@@ -571,6 +575,7 @@ impl RecordingConfig {
             included_windows: self.included_windows.clone(),
             ignored_urls: self.ignored_urls.clone(),
             included_urls: self.included_urls.clone(),
+            strict_capture_privacy: self.strict_capture_privacy,
             vision_metrics,
             pii_removal_scope: self.pii_removal_scope,
             monitor_ids: self.monitor_ids.clone(),

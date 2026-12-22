@@ -308,7 +308,9 @@ pub(super) fn window_allowed(
     pid: i32,
 ) -> bool {
     if app.is_empty() {
-        return !filters.is_ignored("", title) && !filters.is_title_suggesting_blocked_url(title);
+        return !filters.requires_verified_capture()
+            && !filters.is_ignored("", title)
+            && !filters.is_title_suggesting_blocked_url(title);
     }
     filters.is_valid(app, title)
         && !filters.is_title_suggesting_blocked_url(title)
@@ -359,6 +361,17 @@ mod tests {
 
         let with_ignore = WindowFilters::new(&["::Secret".into()], &["Editor".into()], &[]);
         assert!(!window_allowed(&with_ignore, None, "", "Secret", 1));
+    }
+
+    #[test]
+    fn strict_capture_privacy_masks_windows_with_unverified_apps() {
+        let default = WindowFilters::new(&["PrivateApp".into()], &[], &[]);
+        let strict = default.clone().with_strict_capture_privacy(true);
+        assert!(window_allowed(&default, None, "", "Visible", 1));
+        assert!(!window_allowed(&strict, None, "", "Visible", 1));
+        assert!(!window_allowed(&strict, None, "PrivateApp", "Visible", 1));
+        assert!(window_allowed(&strict, None, "Editor", "Visible", 1));
+        assert!(!strict.with_streaming_mode(true).streaming_mode());
     }
 
     #[test]

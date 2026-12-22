@@ -308,7 +308,8 @@ fn snapshot_masks(
                 app.unwrap_or(""),
                 &title,
                 pid as i32,
-            )
+            ) || (filters.requires_verified_capture()
+                && !filters.should_capture_window_url(app, None))
         };
         if excluded && desktop_surface {
             backdrops.push(region);

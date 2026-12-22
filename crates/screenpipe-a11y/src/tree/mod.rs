@@ -687,6 +687,7 @@ pub struct TreeWalkerConfig {
     /// Strict hostname allowlist. When non-empty, a positively detected
     /// matching browser URL is required for every captured tree.
     pub included_urls: Vec<DomainRule>,
+    pub strict_capture_privacy: bool,
     /// Monitor origin X in screen points (virtual desktop coordinate space).
     /// Used to normalize element bounds to monitor-relative 0-1 coords.
     pub monitor_x: f64,
@@ -764,6 +765,7 @@ impl Default for TreeWalkerConfig {
             included_window_patterns: Vec::new(),
             ignored_urls: Vec::new(),
             included_urls: Vec::new(),
+            strict_capture_privacy: false,
             monitor_x: 0.0,
             monitor_y: 0.0,
             monitor_width: 0.0,
@@ -887,7 +889,13 @@ impl FocusedWindowFilterResult {
     /// Whether metadata permits saving a screenshot while tree extraction is
     /// deferred. Only confirmed exclusions (`Self::Skipped`) block capture;
     /// allowed and unconfirmed metadata (`Self::NotFound`) keep the screenshot.
-    pub fn permits_deferred_capture(&self, _config: &TreeWalkerConfig) -> bool {
+    pub fn permits_deferred_capture(&self, config: &TreeWalkerConfig) -> bool {
+        if config.strict_capture_privacy {
+            return config.ignored_windows.is_empty()
+                && config.ignored_urls.is_empty()
+                && config.included_urls.is_empty()
+                && matches!(self, Self::Allowed { .. });
+        }
         !matches!(self, Self::Skipped(_))
     }
 }
@@ -1049,6 +1057,7 @@ fn apply_focused_window_filters(
 pub fn create_tree_walker(config: TreeWalkerConfig) -> Box<dyn TreeWalkerPlatform> {
     let ignored_urls = config.ignored_urls.clone();
     let included_urls = config.included_urls.clone();
+    let strict_capture_privacy = config.strict_capture_privacy;
     let walker: Box<dyn TreeWalkerPlatform> = {
         #[cfg(target_os = "macos")]
         {
@@ -1070,7 +1079,11 @@ pub fn create_tree_walker(config: TreeWalkerConfig) -> Box<dyn TreeWalkerPlatfor
     if ignored_urls.is_empty() && included_urls.is_empty() {
         walker
     } else {
-        Box::new(UrlFilteredWalker::new(walker, ignored_urls, included_urls))
+        let mut walker = UrlFilteredWalker::new(walker, ignored_urls, included_urls);
+        walker.policy = walker
+            .policy
+            .with_strict_capture_privacy(strict_capture_privacy);
+        Box::new(walker)
     }
 }
 
@@ -1115,11 +1128,15 @@ impl TreeWalkerPlatform for UrlFilteredWalker {
     }
 
     fn update_config(&mut self, config: TreeWalkerConfig) {
-        if self.ignored_urls != config.ignored_urls || self.included_urls != config.included_urls {
+        if self.ignored_urls != config.ignored_urls
+            || self.included_urls != config.included_urls
+            || self.policy.strict_capture_privacy() != config.strict_capture_privacy
+        {
             self.ignored_urls = config.ignored_urls.clone();
             self.included_urls = config.included_urls.clone();
             self.policy =
-                crate::url_filter::UrlPolicy::new(&self.ignored_urls, &self.included_urls);
+                crate::url_filter::UrlPolicy::new(&self.ignored_urls, &self.included_urls)
+                    .with_strict_capture_privacy(config.strict_capture_privacy);
         }
         self.inner.update_config(config);
     }

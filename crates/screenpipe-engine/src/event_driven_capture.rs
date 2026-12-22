@@ -1199,7 +1199,8 @@ pub(crate) async fn event_driven_capture_loop(
         &tree_walker_config.included_windows,
         &tree_walker_config.ignored_urls,
         &tree_walker_config.included_urls,
-    );
+    )
+    .with_strict_capture_privacy(tree_walker_config.strict_capture_privacy);
     let ledger_window_filters = ledger_window_filters(
         &window_filters,
         focused_window_screenshots,
@@ -2635,7 +2636,7 @@ struct LightweightFocusedMetadata {
 }
 
 fn capture_can_seed_visual_comparer(filters: &WindowFilters, focused_only: bool) -> bool {
-    !focused_only && !filters.has_window_patterns()
+    !focused_only && !filters.has_window_patterns() && !filters.requires_verified_capture()
 }
 
 fn mask_image_to_focused_window(
@@ -3244,7 +3245,10 @@ fn permits_redacted_desktop_without_focus(
     pixels_verified: bool,
     pause_on_drm: bool,
 ) -> bool {
-    pixels_verified && filters.has_window_patterns() && !pause_on_drm
+    pixels_verified
+        && filters.has_window_patterns()
+        && !pause_on_drm
+        && !filters.requires_verified_capture()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -3702,6 +3706,12 @@ async fn do_capture(
         || (params.focused_window_screenshots
             && focus_decision == RedactedFocusDecision::PixelsOnly)
     {
+        if window_filters.requires_verified_capture() {
+            info!(
+                monitor_id = params.monitor_id,
+                "strict capture privacy: frame withheld by window identity or policy check"
+            );
+        }
         return Ok(CaptureOutput {
             result: None,
             image,
@@ -3852,6 +3862,13 @@ async fn do_capture(
         // confirmed exclusions block the screenshot.
         let filters = screenpipe_a11y::tree::check_focused_window_filters(config.clone())?;
         if !filters.permits_deferred_capture(&config) || params.pause_on_drm_content {
+            if window_filters.requires_verified_capture() {
+                info!(
+                    monitor_id = params.monitor_id,
+                    drm_check_required = params.pause_on_drm_content,
+                    "strict capture privacy: frame withheld while accessibility checks are deferred"
+                );
+            }
             return Ok(CaptureOutput {
                 result: None,
                 image,
@@ -3998,6 +4015,9 @@ async fn do_capture(
             .await;
         }
         Some(TreeWalkResult::Skipped(reason)) => {
+            if window_filters.requires_verified_capture() {
+                info!(monitor_id = params.monitor_id, %reason, "strict capture privacy: frame withheld by accessibility policy check");
+            }
             if !matches!(reason, screenpipe_a11y::tree::SkipReason::UrlPending) {
                 let _ = params
                     .tree_walker
@@ -4257,11 +4277,16 @@ async fn do_capture(
         });
     }
 
-    // Final window and URL gate after metadata resolution. Only confirmed
-    // exclusions reject the capture: unconfirmed focus metadata (such as a
-    // secondary monitor) or missing browser URLs are allowed through.
+    // Default capture requires a confirmed exclusion. Strict CLI capture also
+    // requires a known app and coherent focus before using the resolved URL.
+    let strict = window_filters.requires_verified_capture();
+    let identity_unverified = strict
+        && (!ax_screenshot_coherent
+            || !monitor_hosts_focus
+            || app_name_owned.is_none()
+            || (window_filters.has_window_patterns() && window_name_owned.is_none()));
     let has_resolved_window_identity = app_name_owned.is_some() || window_name_owned.is_some();
-    let window_disallowed = has_resolved_window_identity
+    let window_disallowed = (has_resolved_window_identity || strict)
         && !window_filters.is_valid(
             app_name_owned.as_deref().unwrap_or_default(),
             window_name_owned.as_deref().unwrap_or_default(),
@@ -4275,7 +4300,16 @@ async fn do_capture(
             && window_name_owned
                 .as_deref()
                 .is_some_and(|title| window_filters.is_title_suggesting_blocked_url(title)));
-    if window_disallowed || url_disallowed {
+    if identity_unverified || window_disallowed || url_disallowed {
+        if strict {
+            info!(
+                monitor_id = params.monitor_id,
+                identity_unverified,
+                window_disallowed,
+                url_disallowed,
+                "strict capture privacy: frame withheld by final policy check"
+            );
+        }
         debug!(
             "skipping capture: resolved window/URL matched exclusion policy on monitor {}",
             params.monitor_id
@@ -4343,11 +4377,10 @@ async fn do_capture(
             )
     };
 
-    // The opt-in focused-window mode restricts pixels to a focused window while
-    // preserving monitor dimensions for accessibility and OCR coordinates. URL
-    // allowlists govern confirmed browser URLs without masking other windows or
-    // suppressing frames when bounds are unavailable.
-    let scope_to_focused_window = params.focused_window_screenshots;
+    // Strict URL allowlists and focused-window mode restrict pixels to the
+    // focused window, preserving monitor coordinates for accessibility and OCR.
+    let scope_to_focused_window =
+        params.focused_window_screenshots || (strict && window_filters.has_url_allowlist());
     let snapshot_image = snapshot_image.as_ref().filter(|_| !scope_to_focused_window);
     let (image, scoped_pixels_unverified) = apply_screenshot_scope(
         image,

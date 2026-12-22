@@ -202,6 +202,7 @@ fn click_enrichment_follows_candidate(
 /// Configuration for UI event capture
 #[derive(Debug, Clone)]
 pub struct UiRecorderConfig {
+    pub strict_capture_privacy: bool,
     /// Enable UI event capture
     pub enabled: bool,
     pub pii_removal_scope: PiiRemovalScope,
@@ -277,6 +278,7 @@ pub struct UiRecorderConfig {
 impl Default for UiRecorderConfig {
     fn default() -> Self {
         Self {
+            strict_capture_privacy: false,
             enabled: false, // Opt-in by default
             pii_removal_scope: PiiRemovalScope::All,
             capture_clicks: true,
@@ -1413,7 +1415,19 @@ async fn run_ui_recorder_session(
     let pii_removal_scope = config.pii_removal_scope;
     let trigger_gates = TriggerGates;
     let ignored_patterns = WindowPattern::parse_list(&ignored_windows);
-    let url_policy = screenpipe_a11y::url_filter::UrlPolicy::new(&ignored_urls, &included_urls);
+    let url_policy = screenpipe_a11y::url_filter::UrlPolicy::new(&ignored_urls, &included_urls)
+        .with_strict_capture_privacy(config.strict_capture_privacy);
+
+    let strict_window_filters = config
+        .strict_capture_privacy
+        .then(|| {
+            screenpipe_screen::capture_screenshot_by_window::WindowFilters::new(
+                &ignored_windows,
+                &config.included_windows,
+                &[],
+            )
+        })
+        .filter(|filters| filters.has_window_patterns());
 
     let session_id = Uuid::new_v4().to_string();
     info!("UI recording session started: {}", session_id);
@@ -1479,7 +1493,15 @@ async fn run_ui_recorder_session(
                     &mut batch,
                     linker_tx.as_ref(),
                 );
-                let is_ignored = ui_event_is_ignored(&raw_event, &ignored_patterns, &url_policy);
+                let is_ignored =
+                    strict_window_filters.as_ref().is_some_and(|filters| {
+                        let app = raw_event.app_name.as_deref().unwrap_or_default();
+                        app.trim().is_empty()
+                            || !filters.is_valid(
+                                app,
+                                raw_event.window_title.as_deref().unwrap_or_default(),
+                            )
+                    }) || ui_event_is_ignored(&raw_event, &ignored_patterns, &url_policy);
                 let should_record_event = record_input_events
                     && !is_ignored
                     && should_record_input_event(
