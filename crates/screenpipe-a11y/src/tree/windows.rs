@@ -381,6 +381,7 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
         let app_lower = app_name.to_lowercase();
         let url_policy_requires_fresh = is_windows_browser(&app_lower)
             && (!self.config.ignored_urls.is_empty() || !self.config.included_urls.is_empty());
+        let strict_url_policy = self.config.strict_capture_privacy && url_policy_requires_fresh;
         if EXCLUDED_APPS.iter().any(|ex| app_lower.contains(ex)) {
             debug!(app = %app_name, pid, "a11y: skipped — hardcoded excluded app");
             return Ok(TreeWalkResult::Skipped(SkipReason::ExcludedApp));
@@ -518,7 +519,11 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
                         pixel_outcome: "preserved_when_privacy_allows",
                     }
                     .report();
-                    return Ok(TreeWalkResult::NotFound);
+                    return Ok(if strict_url_policy {
+                        TreeWalkResult::Skipped(SkipReason::BlockedUrl)
+                    } else {
+                        TreeWalkResult::NotFound
+                    });
                 }
             }
         }
@@ -563,7 +568,11 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
                     uia.stop_retained_capture(&mut failed);
                 }
                 *retained_identity = None;
-                return Ok(TreeWalkResult::NotFound);
+                return Ok(if strict_url_policy {
+                    TreeWalkResult::Skipped(SkipReason::BlockedUrl)
+                } else {
+                    TreeWalkResult::NotFound
+                });
             }
         };
         let url_policy_enabled = url_policy_requires_fresh;
@@ -571,6 +580,19 @@ impl TreeWalkerPlatform for WindowsTreeWalker {
             .retained
             .as_ref()
             .and_then(|stats| stats.fresh_url.clone());
+        if strict_url_policy && fresh_policy_url.is_none() {
+            return Ok(TreeWalkResult::Skipped(
+                if captured
+                    .retained
+                    .as_ref()
+                    .is_some_and(|stats| stats.document_pending_discovery)
+                {
+                    SkipReason::UrlPending
+                } else {
+                    SkipReason::BlockedUrl
+                },
+            ));
+        }
         let document_found = captured
             .retained
             .as_ref()

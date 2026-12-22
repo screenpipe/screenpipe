@@ -42,6 +42,7 @@ pub struct VisionManagerConfig {
     pub included_windows: Vec<String>,
     pub ignored_urls: Vec<UrlRule>,
     pub included_urls: Vec<DomainRule>,
+    pub strict_capture_privacy: bool,
     pub vision_metrics: Arc<PipelineMetrics>,
     pub pii_removal_scope: PiiRemovalScope,
     /// Stable IDs of monitors the user selected for recording (e.g. "MSI G271_1920x1080_2002,-1080").
@@ -710,11 +711,13 @@ impl VisionManager {
             included_windows: self.config.included_windows.clone(),
             ignored_urls: self.config.ignored_urls.clone(),
             included_urls: self.config.included_urls.clone(),
+            strict_capture_privacy: self.config.strict_capture_privacy,
             monitor_x: monitor.x() as f64,
             monitor_y: monitor.y() as f64,
             monitor_width: monitor.width() as f64,
             monitor_height: monitor.height() as f64,
-            capture_window_bounds: self.config.focused_window_screenshots,
+            capture_window_bounds: self.config.focused_window_screenshots
+                || (self.config.strict_capture_privacy && !self.config.included_urls.is_empty()),
             ignore_incognito_windows: self.config.ignore_incognito_windows,
             enhanced_incognito_detection: self.config.enhanced_incognito_detection,
             capture_app_identity: (self.config.enable_semantic_context
@@ -793,7 +796,16 @@ impl VisionManager {
         // Spawn the decoupled high-fps HD recorder only when screen pixels are
         // enabled. Otherwise an active meeting could open its own OS capture
         // stream despite `disableScreenshots`.
-        if let Some(db) = db.as_ref().filter(|_| !self.config.disable_screenshots) {
+        // The independent HD stream cannot verify the focused URL for each frame.
+        let strict_filters = self.config.strict_capture_privacy
+            && (!self.config.ignored_windows.is_empty()
+                || !self.config.included_windows.is_empty()
+                || !self.config.ignored_urls.is_empty()
+                || !self.config.included_urls.is_empty());
+        if let Some(db) = db
+            .as_ref()
+            .filter(|_| !self.config.disable_screenshots && !strict_filters)
+        {
             let hd_config = crate::hd_recorder::HdRecorderConfig {
                 ignored_windows: self.config.ignored_windows.clone(),
                 included_windows: self.config.included_windows.clone(),
@@ -1133,6 +1145,7 @@ mod tests {
             included_windows: vec![],
             ignored_urls: vec![],
             included_urls: vec![],
+            strict_capture_privacy: false,
             vision_metrics: Arc::new(PipelineMetrics::default()),
             pii_removal_scope: PiiRemovalScope::Disabled,
             monitor_ids,

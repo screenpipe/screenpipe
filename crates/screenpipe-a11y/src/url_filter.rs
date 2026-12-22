@@ -37,15 +37,16 @@ struct CompiledDomainRule {
 /// Compiled browser URL policy shared by every screen-derived capture path.
 ///
 /// Legacy ignored strings retain their historical matching behavior. Structured
-/// rules match confirmed hostnames. Privacy rules block only confirmed
-/// disallowed URLs: missing, browser-internal, or unparseable URLs are allowed,
-/// and malformed rule entries are ignored rather than disabling capture.
+/// rules match confirmed hostnames. By default, unconfirmed URLs are allowed
+/// and malformed rule entries are ignored. The strict CLI policy requires a
+/// verified URL for browser content and rejects invalid rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UrlPolicy {
     legacy_ignored: Vec<String>,
     ignored_rules: Vec<CompiledDomainRule>,
     included_rules: Vec<CompiledDomainRule>,
     invalid_reason: Option<String>,
+    strict_capture_privacy: bool,
 }
 
 impl UrlPolicy {
@@ -67,13 +68,24 @@ impl UrlPolicy {
             ignored_rules,
             included_rules,
             invalid_reason: invalid_ignored.or(invalid_included),
+            strict_capture_privacy: false,
         }
+    }
+
+    pub fn with_strict_capture_privacy(mut self, enabled: bool) -> Self {
+        self.strict_capture_privacy = enabled;
+        self
+    }
+
+    pub fn strict_capture_privacy(&self) -> bool {
+        self.strict_capture_privacy
     }
 
     pub fn is_active(&self) -> bool {
         !self.legacy_ignored.is_empty()
             || !self.ignored_rules.is_empty()
             || !self.included_rules.is_empty()
+            || (self.strict_capture_privacy && self.invalid_reason.is_some())
     }
 
     pub fn has_allowlist(&self) -> bool {
@@ -86,32 +98,47 @@ impl UrlPolicy {
 
     /// Apply URL rules when a browser URL is confirmed, leaving native apps and
     /// unconfirmed windows or events to app/window filters.
-    pub fn should_capture_window(&self, _app_name: Option<&str>, url: Option<&str>) -> bool {
-        self.should_capture(url)
+    pub fn should_capture_window(&self, app_name: Option<&str>, url: Option<&str>) -> bool {
+        let require_url = self.strict_capture_privacy
+            && (url.is_some()
+                || app_name
+                    .filter(|name| !name.trim().is_empty())
+                    .is_none_or(is_known_browser));
+        self.evaluate_url(url, require_url)
     }
 
     /// Return false only when a confirmed URL is blocked by `ignored_urls` or
     /// confirmed to be on a website hostname outside `included_urls`. Missing,
     /// browser-internal, and unparseable URLs are allowed.
     pub fn should_capture(&self, detected_url: Option<&str>) -> bool {
+        self.evaluate_url(
+            detected_url,
+            self.strict_capture_privacy && self.has_allowlist(),
+        )
+    }
+
+    fn evaluate_url(&self, detected_url: Option<&str>, require_url: bool) -> bool {
+        if self.strict_capture_privacy && self.invalid_reason.is_some() {
+            return false;
+        }
         if !self.is_active() {
             return true;
         }
 
         let Some(url) = detected_url.map(str::trim).filter(|url| !url.is_empty()) else {
-            return true;
+            return !require_url;
         };
 
         if is_url_blocked_by_normalized_patterns(url, &self.legacy_ignored) {
             return false;
         }
 
-        if self.ignored_rules.is_empty() && self.included_rules.is_empty() {
+        if !require_url && self.ignored_rules.is_empty() && self.included_rules.is_empty() {
             return true;
         }
 
         let Some(host) = parse_confirmed_domain_hostname(url) else {
-            return true;
+            return !require_url;
         };
 
         if self.ignored_rules.iter().any(|rule| rule.matches(&host)) {
@@ -469,6 +496,58 @@ mod tests {
             "https://purchase.com",
             &normalized
         ));
+    }
+
+    #[test]
+    fn strict_capture_privacy_requires_verified_browser_urls_only_with_rules() {
+        let blocked = DomainRule {
+            domain: "private.example".into(),
+            include_subdomains: false,
+            excluded_subdomains: vec![],
+        };
+        let allow = DomainRule {
+            domain: "work.example".into(),
+            ..blocked.clone()
+        };
+        let block_rules = [UrlRule::Structured(blocked)];
+        let allow_rules = [allow];
+        for policy in [
+            UrlPolicy::new(&block_rules, &[]),
+            UrlPolicy::new(&[], &allow_rules),
+        ] {
+            let strict = policy.clone().with_strict_capture_privacy(true);
+            for url in [
+                None,
+                Some(""),
+                Some("edge://newtab"),
+                Some("chrome://settings"),
+                Some("http://["),
+            ] {
+                assert!(policy.should_capture_window(Some("msedge"), url), "{url:?}");
+                assert!(
+                    !strict.should_capture_window(Some("msedge"), url),
+                    "{url:?}"
+                );
+            }
+            assert!(!strict.should_capture_window(None, None));
+            assert!(strict.should_capture_window(Some("Editor"), None));
+            assert!(strict.should_capture_window(Some("Chrome"), Some("https://work.example")));
+            assert!(!strict.should_capture_window(Some("Chrome"), Some("https://private.example")));
+        }
+        let no_rules = UrlPolicy::new(&[], &[]).with_strict_capture_privacy(true);
+        assert!(no_rules.should_capture_window(Some("Chrome"), None));
+
+        let invalid = UrlPolicy::new(
+            &[],
+            &[DomainRule {
+                domain: String::new(),
+                ..allow_rules[0].clone()
+            }],
+        );
+        assert!(invalid.should_capture_window(Some("Editor"), None));
+        assert!(!invalid
+            .with_strict_capture_privacy(true)
+            .should_capture_window(Some("Editor"), None));
     }
 
     #[test]

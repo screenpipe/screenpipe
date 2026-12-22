@@ -271,6 +271,16 @@ impl WindowFilters {
         }
     }
 
+    pub fn with_strict_capture_privacy(mut self, enabled: bool) -> Self {
+        self.url_policy = self.url_policy.with_strict_capture_privacy(enabled);
+        self
+    }
+
+    /// Use the verified capture path only when there are rules to enforce.
+    pub fn requires_verified_capture(&self) -> bool {
+        self.url_policy.strict_capture_privacy() && !self.is_empty()
+    }
+
     /// Apps that are always excluded — system lock screen processes.
     const BUILTIN_IGNORED: &'static [&'static str] = &["loginwindow", "logonui"];
 
@@ -281,7 +291,7 @@ impl WindowFilters {
         let supported = cfg!(target_os = "windows");
         #[cfg(target_os = "macos")]
         let supported = cidre::api::macos_available("14.0");
-        self.streaming_mode = enabled && supported;
+        self.streaming_mode = enabled && supported && !self.requires_verified_capture();
         self
     }
 
