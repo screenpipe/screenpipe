@@ -192,6 +192,16 @@ function mockAppFrames(appName: string, limit: number, offset: number) {
   );
 }
 
+function mockRecentActivity() {
+  return [
+    ["Preview", "Studio handoff checklist"],
+    ["Mail", "Studio handoff schedule"],
+    ["Calendar", "Product planning"],
+  ].map(([app, title], i) => ({
+    app, title, frame_id: 501 - i, timestamp: new Date(Date.now() - (i + 1) * 60000).toISOString(),
+  }));
+}
+
 let mockStarredSessions: Array<{id:string;start:string;end:string;revision:number;hd_requested:boolean;has_audio:boolean}> = [];
 
 export function mockLocalApiResponse(
@@ -276,8 +286,10 @@ export function mockLocalApiResponse(
   if (url.pathname === "/audio/device/status") return Response.json([]);
   if (url.pathname === "/vision/device/status") return Response.json([]);
   if (url.pathname === "/raw_sql") {
-    // The only raw_sql the search window issues is the app roster.
     const body = typeof init?.body === "string" ? init.body : "";
+    if (scenario === "ready" && body.includes("WITH recent_frames AS")) {
+      return Response.json(mockRecentActivity());
+    }
     if (body.includes("WITH per_window AS")) return Response.json([]);
     if (scenario !== "empty" && body.includes("GROUP BY app_name")) {
       return Response.json(mockAppRoster());
@@ -415,6 +427,16 @@ export function mockLocalApiResponse(
         label: value.replace("https://github.com/", ""),
       })),
     });
+  }
+  if (url.pathname === "/search/keyword") {
+    const query = url.searchParams.get("query")?.toLowerCase();
+    if (!query || scenario !== "ready" || Number(url.searchParams.get("offset")) > 0) return Response.json([]);
+    return Response.json(mockRecentActivity().filter(m => m.title.toLowerCase().includes(query))
+      .map(({ frame_id, timestamp, app, title }) => ({
+        representative: { frame_id, timestamp, app_name: app, window_name: title,
+          text: title, text_positions: [], confidence: 1, url: "" },
+        group_size: 1, start_time: timestamp, end_time: timestamp, frame_ids: [frame_id],
+      })));
   }
   if (url.pathname === "/search") {
     const appName = url.searchParams.get("app_name");

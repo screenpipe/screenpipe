@@ -550,6 +550,14 @@ struct TimelineControlBar: View {
             .buttonStyle(TimelineControlStyle(grouped: true))
             .accessibilityLabel(uiText("Meetings"))
             .help(uiText("Meetings"))
+            Button { model.emitAction("open_section:starred") } label: { Image(systemName: "star") }
+                .buttonStyle(TimelineControlStyle(grouped: true))
+                .accessibilityLabel(uiText("Starred sessions"))
+                .help(uiText("Starred sessions (⌘B)"))
+            Button { model.emitAction("open_settings") } label: { Image(systemName: "gearshape") }
+                .buttonStyle(TimelineControlStyle(grouped: true))
+                .accessibilityLabel(uiText("Settings"))
+                .help(uiText("Settings (⌘,)"))
             divider
             Button { showFacets = false; filtersOpen.toggle() } label: {
                 Image(systemName: "ellipsis")
@@ -741,12 +749,16 @@ struct TimelineControlBar: View {
     }
 
     private var searchAction: some View {
-        Button { model.emitAction("open_search") } label: {
-            Image(systemName: "magnifyingglass")
+        Button { model.openRecall() } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                Text(uiText("Search your memory"))
+                Text("⌘K").opacity(0.65)
+            }
         }
         .buttonStyle(TimelineControlStyle(grouped: true))
         .accessibilityLabel(uiText("search"))
-        .help(uiText("Search timeline (/)"))
+        .help(uiText("Search your memory (⌘K)"))
     }
 
 }

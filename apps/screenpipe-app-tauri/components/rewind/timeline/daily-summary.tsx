@@ -314,14 +314,16 @@ export function TimelineDailySummary({
 		return () => { cancelled = true; };
 	}, [handleTriggerClick, openRequest]);
 
-	const closePanel = useCallback(() => {
-		if (isGenerating) {
-			abortRef.current?.abort("panel_closed");
-			setStatus("idle");
-			setSummary("");
-		}
-		setPanelOpen(false);
-	}, [isGenerating]);
+	// Dismissal only hides the panel. Another open request attaches to the
+	// same stream, and completion populates the day cache even while hidden.
+	const closePanel = useCallback(() => setPanelOpen(false), []);
+
+	const stopGeneration = () => {
+		abortRef.current?.abort("user_stopped");
+		setStatus("idle");
+		setSummary("");
+		closePanel();
+	};
 
 	useEffect(() => {
 		if (!panelOpen) return;
@@ -456,18 +458,27 @@ export function TimelineDailySummary({
 									</p>
 								</div>
 							</div>
-							<button
-								type="button"
-								onClick={closePanel}
-								className="p-1.5 text-muted-foreground transition-colors hover:bg-foreground hover:text-background"
-								aria-label={
-									isGenerating
-										? ui("Stop and close daily summary")
-										: ui("Close daily summary")
-								}
-							>
-								<X className="h-4 w-4" />
-							</button>
+							<div className="flex items-center gap-2">
+								{isGenerating && (
+									<button
+										type="button"
+										onClick={stopGeneration}
+										className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+										aria-label={ui("Stop generating daily summary")}
+									>
+										{ui("Stop")}
+									</button>
+								)}
+								<button
+									type="button"
+									onClick={closePanel}
+									className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+									aria-label={ui("Close daily summary")}
+									title={isGenerating ? ui("Close and keep generating") : ui("Close daily summary")}
+								>
+									<X className="h-4 w-4" />
+								</button>
+							</div>
 						</header>
 
 						{isGenerating && (

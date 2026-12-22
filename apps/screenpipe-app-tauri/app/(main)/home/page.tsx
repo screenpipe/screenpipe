@@ -45,6 +45,9 @@ import { usePlatform } from "@/lib/hooks/use-platform";
 import { useIsFullscreen } from "@/lib/hooks/use-is-fullscreen";
 import { FeedbackSection } from "@/components/settings/feedback-section";
 import { PipeStoreView } from "@/components/pipe-store";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { DesktopHome } from "@/components/rewind/desktop-home";
+import { SearchModal } from "@/components/rewind/search-modal";
 import { MeetingNotesSection } from "@/components/meeting-notes";
 import { StandaloneChat } from "@/components/standalone-chat";
 import { MemoryStatusNotice } from "@/components/memory-status-notice";
@@ -216,6 +219,11 @@ function HomeContent() {
     },
     serialize: (value) => value,
   });
+  const [homeOpen, setHomeOpen] = useState(() => {
+    const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+    return activeSection === "timeline" && !["timestamp", "frameId", "starred", "meetingId", "reviewRequest"].some(key => params.has(key));
+  });
+  const [homeMeeting, setHomeMeeting] = useState<number | null>(null);
   const [activityReturnVisible, setActivityReturnVisible] = useState(false);
   const previousSectionRef = useRef(activeSection);
   const returnToActivity = useCallback(() => {
@@ -598,6 +606,10 @@ function HomeContent() {
       if (workflowsActive || timelineSettings) return;
       if (matchesInAppShortcut(event, "command_menu", isMac)) {
         event.preventDefault();
+        if (activeSection === "timeline" && !trialActivationLocked && !starredOpen && homeMeeting === null) {
+          setHomeOpen(true);
+          return;
+        }
         if (!commandPaletteOpen) commandPaletteAnalytics.opened("keyboard");
         setCommandPaletteOpen(!commandPaletteOpen);
         return;
@@ -612,7 +624,7 @@ function HomeContent() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [commandPaletteOpen, experimentalFeaturesEnabled, isMac, timelineSettings, workflowsActive]);
+  }, [activeSection, trialActivationLocked, starredOpen, homeMeeting, commandPaletteOpen, experimentalFeaturesEnabled, isMac, timelineSettings, workflowsActive]);
   // Fetch actual recording devices. Audio comes from /audio/device/status so
   // user-paused devices stay visible and can be resumed from the same control.
   interface AudioDeviceStatus {
@@ -999,6 +1011,7 @@ function HomeContent() {
   const openSettings = useCallback((section: string = "overview", focus: URLSearchParams | Record<string, unknown> = {}) => {
     setMenuOpen(false);
     if (activeSection === "timeline" && !workflowsActive) {
+      setHomeOpen(false);
       setTimelineSettings(section === "connections"
         ? new URL(connectionSettingsUrl(focus), window.location.origin).searchParams
         : new URLSearchParams({ section }));
@@ -1034,7 +1047,9 @@ function HomeContent() {
 
   function openNavigationSection(id: string) {
     setMenuOpen(false);
+    if (!trialActivationLocked && id === "recall") setHomeOpen(true);
     if (!trialActivationLocked && id === "starred") {
+      setHomeOpen(false);
       setStarredOpen(true);
       return;
     }
@@ -1191,6 +1206,51 @@ function HomeContent() {
   };
   const captureFault = recordingAttention === "screen-permission" ||
     recordingAttention === "screen-stalled" || recordingAttention === "audio-stalled";
+  const availableHome = activeSection === "timeline" && !workflowsActive && !trialActivationLocked &&
+    isSettingsLoaded && isManagedDeploymentResolved && !settings.disableTimeline && !isSectionHidden("timeline");
+  const needsSetup = allCaptureDisabled || !!recordingAttention || !recordingDevices.some(device => device.active);
+  const dismissHome = () => setHomeOpen(false);
+  useEffect(() => {
+    if (activeSection !== "timeline" || workflowsActive || starredOpen || timelineSettings) dismissHome();
+  }, [activeSection, workflowsActive, starredOpen, timelineSettings]);
+  useTauriEvent("navigate-to-timestamp", dismissHome);
+  useTauriEvent("navigate-to-frame", dismissHome);
+  const homeContent = availableHome && homeOpen && !timelineSettings && !starredOpen && (
+    <Dialog open onOpenChange={open => { if (!open) dismissHome(); }}>
+      <DialogContent hideCloseButton aria-describedby={undefined} overlayClassName="!bg-black/20 !backdrop-blur-none"
+        className="block p-0 w-[min(680px,94vw)] max-w-none overflow-hidden rounded-2xl"
+        onEscapeKeyDown={event => event.preventDefault()}>
+        <DialogTitle className="sr-only">{ui("Home")}</DialogTitle>
+        <SearchModal isOpen onClose={dismissHome}
+          onNavigateToTimestamp={async (timestamp, frame, terms, results, query) => {
+            await commands.searchNavigateToTimeline(timestamp, frame ?? null, terms ?? null, results ?? null, query ?? null, "home");
+            dismissHome();
+          }}
+          home={<DesktopHome
+            ready={!waitingForRecorder}
+            meetingsEnabled={!isSectionHidden("meetings")}
+            onMeeting={id => { dismissHome(); setHomeMeeting(id ?? 0); }}
+            onStar={timestamp => {
+              dismissHome();
+              if (timestamp) void emit("navigate-to-timestamp", timestamp);
+              else openNavigationSection("starred");
+            }}
+            onSummary={() => {
+              dismissHome();
+              const now = new Date();
+              const date = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+              void emit("timeline-open-daily-summary", { date, windowLabel: "home" });
+            }}
+            onSettings={() => openSettings()}
+            recording={!needsSetup && !isCapturePaused}
+            status={isCapturePaused ? ui("Paused") : waitingForRecorder ? ui("Connecting…") : needsSetup ? ui("Check recording") : ui("Recording")}
+            recordingAction={isCapturePaused ? ui("Resume") : needsSetup ? ui("Settings") : ui("Pause")}
+            onRecordingAction={isCapturePaused ? resumeRecording : needsSetup ? async () => openRecordingSettings() : pauseRecording}
+          />}
+        />
+      </DialogContent>
+    </Dialog>
+  );
   const memoryNoticeState = recordingStorage.warning && !allCaptureDisabled
     ? "low-storage"
     : captureFault && (isCapturePaused || allCaptureDisabled) ? undefined : recordingAttention;
@@ -1301,6 +1361,19 @@ function HomeContent() {
           and global shortcuts already own. Each row prints its shortcut, so
           palette use teaches the direct key. Home window only: the settings
           page binds its own ⌘K for search focus while mounted. */}
+      {homeContent}
+      {availableHome && homeMeeting !== null && !isSectionHidden("meetings") && (
+        <Dialog open onOpenChange={open => { if (!open) setHomeMeeting(null); }}>
+          <DialogContent aria-describedby={undefined} className="flex flex-col w-[94vw] max-w-5xl h-[86vh] rounded-2xl overflow-hidden">
+            <DialogTitle>{ui("Meetings")}</DialogTitle>
+            <div className="min-h-0 flex-1 overflow-auto">
+              <MeetingNotesSection initialMeetingId={homeMeeting || undefined}
+                meetingState={meetingState} meetingLoading={meetingLoading} onToggleMeeting={toggleMeeting}
+                captureDevices={recordingDevices} onCaptureDevicesRefresh={refreshRecordingDevices} />
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
       {timelineSettings && <TimelineSettings key={timelineSettings.toString()} initial={timelineSettings} close={() => setTimelineSettings(undefined)} />}
       {starredOpen && <StarredSessionsDialog onDismiss={() => setStarredOpen(false)} />}
       <StarredTimeline />

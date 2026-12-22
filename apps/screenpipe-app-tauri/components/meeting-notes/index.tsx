@@ -50,6 +50,7 @@ const PAGE_SIZE = 30;
 const CALENDAR_REFRESH_MS = 60_000;
 
 interface MeetingNotesSectionProps {
+  initialMeetingId?: number;
   meetingState: MeetingStatusResponse & { manualActive: boolean };
   meetingLoading: boolean;
   onToggleMeeting: (seed?: {
@@ -70,6 +71,7 @@ interface MeetingNotesSectionProps {
 }
 
 export function MeetingNotesSection({
+  initialMeetingId,
   meetingState,
   meetingLoading,
   onToggleMeeting,
@@ -239,6 +241,7 @@ export function MeetingNotesSection({
     preferBestView: boolean;
   } | null>(
     (() => {
+      if (initialMeetingId) return { id: initialMeetingId, transcript: false, preferBestView: true };
       const params = new URLSearchParams(window.location.search);
       const id = Number(params.get("meetingId"));
       if (!Number.isFinite(id) || id <= 0) return null;

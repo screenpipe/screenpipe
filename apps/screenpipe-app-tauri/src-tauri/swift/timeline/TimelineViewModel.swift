@@ -328,6 +328,11 @@ final class TimelineViewModel: ObservableObject {
         actionWindowLabel = label
     }
 
+    func openRecall() {
+        pause()
+        emitAction(actionWindowLabel == "home" ? "open_section:recall" : "open_search")
+    }
+
     func emitAction(_ action: String) {
         TimelineActionBridge.shared.emit(action, windowLabel: actionWindowLabel)
     }

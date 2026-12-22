@@ -187,6 +187,7 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
   const [searchOpen, setSearchOpen] = useState(false);
   function visit(id: Page) {
     setDetail(undefined);
+    setSearchQuery("");
     setSearchOpen(false);
     setSection(id);
   }
@@ -356,7 +357,7 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
         (t?.isContentEditable ?? false);
       if (editable && t !== searchInputRef.current) return;
       e.preventDefault();
-      setSearchOpen(true);
+      if (!root || detail) setSearchOpen(true);
       requestAnimationFrame(() => {
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
@@ -364,7 +365,7 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, []);
+  }, [root, detail]);
 
   const renderSection = () => {
     switch (section) {
@@ -401,8 +402,10 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
   const rules = (settings.ignoredWindows?.length ?? 0) + (settings.ignoredUrls?.length ?? 0) + Number(!!settings.ignoreIncognitoWindows);
   const launch = isMac ? gt("Launch at login") : gt("Launch at startup");
   const icon = isWindows ? gt("Show on taskbar") : gt("Show in Dock");
-  const heading = (label: string) => <h3 className="mt-4 mb-1 [@media(max-height:740px)]:mt-2 text-xs font-medium text-muted-foreground">{label}</h3>;
+  const heading = (label: string) => searchQuery.trim() ? null : <h3 className="mt-4 mb-1 [@media(max-height:740px)]:mt-2 text-xs font-medium text-muted-foreground">{label}</h3>;
   function row(Icon: React.ElementType, label: string, value?: string, action?: () => void, control?: React.ReactNode, test?: string) {
+    if (searchQuery.trim() && ![label, value, test, label === gt("Data mode") ? "cloud local sync" : ""]
+      .join(" ").toLocaleLowerCase().includes(searchQuery.trim().toLocaleLowerCase())) return null;
     const content = <>
       <Icon className="size-4 shrink-0 text-muted-foreground" />
       <span className="flex-1 text-left font-medium">{label}</span>
@@ -415,7 +418,31 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
       {control}
     </div>;
   }
+  const filterOverview = root && !detail;
   const compact = (change: (patch: { disableAudio?: boolean; disableVision?: boolean }) => void, pending: boolean) => <>
+    {!isSettingsSectionHidden("recording") && heading(gt("Recording"))}
+    {!isSettingsSectionHidden("recording") && <>
+      {row(Monitor, gt("Screen recording"), settings.disableVision ? gt("Off") : settings.disableScreenshots ? gt("Text only") : settings.useAllMonitors ? gt("All displays") : settings.monitorIds?.includes("default") ? gt("Main display") : gt("Selected displays"),
+        () => setDetail("screen"), <ManagedSwitch aria-label={gt("Screen recording")} settingKey="disableVision"
+          checked={!settings.disableVision} disabled={disabled} onCheckedChange={on => change({ disableVision: !on })}/>, "settings-nav-recording")}
+      {row(Mic, gt("Audio recording"), settings.disableAudio ? gt("Off") : settings.useSystemDefaultAudio ? gt("System default") : settings.audioDevices?.join(", ") || gt("System default"),
+        () => setDetail("audio"), <ManagedSwitch aria-label={gt("Audio recording")} settingKey="disableAudio"
+          checked={!settings.disableAudio} disabled={disabled} onCheckedChange={on => change({ disableAudio: !on })}/>, "settings-nav-audio")}
+      {row(Languages, gt("Transcription language"), settings.languages?.join(", ") || gt("Automatic"), () => {
+        setDetail("languages");
+      }, null, "settings-languages")}
+    </>}
+    {(!isSettingsSectionHidden("privacy") || !isSettingsSectionHidden("storage") || !showManagedAccountSession) && heading(gt("Privacy & storage"))}
+    {!isSettingsSectionHidden("privacy") && row(Shield, gt("Excluded apps and websites"), rules === 1 ? gt("1 rule") : rules ? gt("{count} rules", { count: rules }) : gt("None"), () => {
+      setDetail("exclusions");
+    }, null, "settings-nav-privacy")}
+    {!isSettingsSectionHidden("storage") && row(HardDrive, gt("Storage & retention"), preferenceValues.storage, () => setDetail("retention"), null, "settings-nav-storage")}
+    {!showManagedAccountSession && row(HardDrive, gt("Data mode"), undefined, () => {
+      visit("account");
+      scrollToSettingsField(gt("Data sync"));
+    })}
+    {!isSettingsSectionHidden("connections") && heading(gt("Integrations"))}
+    {!isSettingsSectionHidden("connections") && row(Plug, gt("Connections"), gt("AI assistants and apps"), () => visit("connections"), null, "settings-nav-connections")}
     {heading(gt("Desktop"))}
     {!isSettingsSectionHidden("general") && row(Power, launch, undefined, undefined,
       <ManagedSwitch aria-label={launch} settingKey="autoStartEnabled" checked={!!settings.autoStartEnabled}
@@ -435,26 +462,8 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
             await commands.resetMainWindow();
           }
         })} />)}
-    {(!isSettingsSectionHidden("recording") || !isSettingsSectionHidden("storage") || !isSettingsSectionHidden("privacy")) && heading(gt("Capture & privacy"))}
-    {!isSettingsSectionHidden("recording") && <>
-      {row(Monitor, gt("Screen recording"), settings.disableVision ? gt("Off") : settings.disableScreenshots ? gt("Text only") : settings.useAllMonitors ? gt("All displays") : settings.monitorIds?.includes("default") ? gt("Main display") : gt("Selected displays"),
-        () => setDetail("screen"), <ManagedSwitch aria-label={gt("Screen recording")} settingKey="disableVision"
-          checked={!settings.disableVision} disabled={disabled} onCheckedChange={on => change({ disableVision: !on })}/>, "settings-nav-recording")}
-      {row(Mic, gt("Audio recording"), settings.disableAudio ? gt("Off") : settings.useSystemDefaultAudio ? gt("System default") : settings.audioDevices?.join(", ") || gt("System default"),
-        () => setDetail("audio"), <ManagedSwitch aria-label={gt("Audio recording")} settingKey="disableAudio"
-          checked={!settings.disableAudio} disabled={disabled} onCheckedChange={on => change({ disableAudio: !on })}/>, "settings-nav-audio")}
-      {row(Languages, gt("Languages"), settings.languages?.join(", ") || gt("Automatic"), () => {
-        setDetail("languages");
-      }, null, "settings-languages")}
-    </>}
-    {!isSettingsSectionHidden("privacy") && row(Shield, gt("Exclusions"), rules === 1 ? gt("1 rule") : rules ? gt("{count} rules", { count: rules }) : gt("None"), () => {
-      setDetail("exclusions");
-    }, null, "settings-nav-privacy")}
-    {!isSettingsSectionHidden("storage") && row(HardDrive, gt("Storage & retention"), preferenceValues.storage, () => setDetail("retention"), null, "settings-nav-storage")}
-    <div className="mt-3">
-      {!isSettingsSectionHidden("connections") && row(Plug, gt("Connections"), undefined, () => visit("connections"), null, "settings-nav-connections")}
-      {row(User, gt("Account"), undefined, () => visit("account"), null, "settings-nav-account")}
-    </div>
+    {row(User, gt("Account"), undefined, () => visit("account"), null, "settings-nav-account")}
+    {searchQuery.trim() && <p className="hidden only:block py-4 text-center text-sm text-muted-foreground">{gt("No matching settings")}</p>}
     {pending && <p className="my-2 text-xs text-muted-foreground">{gt("Restart to apply recording changes.")}</p>}
   </>;
   return <Dialog.Root open onOpenChange={open => { if (!open) close(); }}>
@@ -471,7 +480,16 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
         <Dialog.Title className="flex-1 text-sm font-semibold">{root && detail ? titles[detail] : root ? gt("Settings") : currentLabel}</Dialog.Title>
         <button data-testid="settings-back-to-app" aria-label={gt("Close settings")} onClick={close} className="rounded-md p-1.5 hover:bg-accent"><X className="size-4"/></button>
       </header>
-      {searchOpen && <div className="px-5">
+      {filterOverview ? <div className="px-5 pt-3">
+        <SettingsSearchInput ref={searchInputRef} value={searchQuery} onChange={setSearchQuery}
+          onKeyDown={event => {
+            if (event.key === "Escape" && searchQuery) {
+              event.preventDefault();
+              event.stopPropagation();
+              setSearchQuery("");
+            }
+          }} translucent={false} />
+      </div> : searchOpen && <div className="px-5">
         <PopoverPrimitive.Root open={!!searchQuery} onOpenChange={open => { if (!open) setSearchQuery(""); }}>
           <PopoverPrimitive.Anchor asChild>
             <div className="py-2">

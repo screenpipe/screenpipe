@@ -280,6 +280,9 @@ struct TimelineKeyHandler {
         }
 
         switch event.characters {
+        case "k" where command && !control && !option && !shift:
+            model.openRecall()
+            return true
         case "/" where !command:
             model.resetFilters()
             model.emitAction("open_search")
