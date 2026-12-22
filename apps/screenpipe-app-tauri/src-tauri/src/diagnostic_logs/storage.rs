@@ -39,6 +39,7 @@ pub(super) struct Report {
     volume_free_bytes: Option<u64>,
     volume_total_bytes: Option<u64>,
     policy_cutoff_unix_seconds: Option<u64>,
+    active_raw_ledger_in_inventory: Option<bool>,
     categories: BTreeMap<&'static str, Category>,
     failures: Vec<Failure>,
     size_basis: &'static str,
@@ -143,16 +144,78 @@ fn category(path: &Path) -> &'static str {
     }
 }
 
+fn raw_ledger_category(
+    root: &Path,
+    path: &Path,
+    active_directory: Option<&Path>,
+    previous_directory: Option<&Path>,
+) -> Option<&'static str> {
+    let relative = path.strip_prefix(root).ok()?;
+    let mut components = relative.iter();
+    if components.next()? != "raw-capture-ledger" {
+        return None;
+    }
+    let mut destination = components.next()?.to_str()?;
+    if destination == "gcp-v2" {
+        destination = components.next()?.to_str()?;
+    }
+    let scope = components.next()?.to_str()?;
+    if [destination, scope]
+        .into_iter()
+        .any(|part| part.len() != 64 || !part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    let file = Path::new(components.next()?);
+    if components.next().is_some()
+        || file.extension()? != "jsonl"
+        || uuid::Uuid::parse_str(file.file_stem()?.to_str()?).is_err()
+    {
+        return None;
+    }
+    Some(if path.parent() == active_directory {
+        "raw_ledger_active"
+    } else if path.parent() == previous_directory {
+        "raw_ledger_previous_layout"
+    } else {
+        "raw_ledger_inactive"
+    })
+}
+
 pub(super) fn collect(root: &Path, retention_days: Option<u64>) -> Report {
-    collect_until(root, retention_days, Instant::now() + Duration::from_secs(2))
+    collect_until(
+        root,
+        retention_days,
+        Instant::now() + Duration::from_secs(2),
+    )
 }
 
 fn collect_until(root: &Path, retention_days: Option<u64>, deadline: Instant) -> Report {
+    let directories = screenpipe_core::raw_capture_ledger::configured_directories();
+    collect_at(
+        root,
+        retention_days,
+        deadline,
+        directories.as_ref().map(|(active, _)| active.as_path()),
+        directories
+            .as_ref()
+            .and_then(|(_, previous)| previous.as_deref()),
+    )
+}
+
+fn collect_at(
+    root: &Path,
+    retention_days: Option<u64>,
+    deadline: Instant,
+    active_directory: Option<&Path>,
+    previous_directory: Option<&Path>,
+) -> Report {
     let now = SystemTime::now();
     let observed = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     let mut report = Report {
         observed_at_unix_seconds: observed,
         complete: true,
+        active_raw_ledger_in_inventory: active_directory.map(|path| path.starts_with(root)),
         policy_cutoff_unix_seconds: retention_days
             .filter(|days| *days > 0)
             .and_then(|days| days.checked_mul(86_400))
@@ -214,7 +277,11 @@ fn collect_until(root: &Path, retention_days: Option<u64>, deadline: Instant) ->
                     Err(error) => report.failure("read_directory", error),
                 },
                 Ok(metadata) if metadata.is_file() => {
-                    report.account(category(&entry.path()), &metadata)
+                    let path = entry.path();
+                    let category =
+                        raw_ledger_category(root, &path, active_directory, previous_directory)
+                            .unwrap_or_else(|| category(&path));
+                    report.account(category, &metadata);
                 }
                 Ok(_) => report.failure(
                     "file_type",
@@ -297,6 +364,42 @@ mod tests {
         assert!(!serde_json::to_string(&report)
             .unwrap()
             .contains("private-missing"));
+    }
+
+    #[test]
+    fn inventories_active_and_inactive_raw_ledger_bytes_without_exposing_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let ledger = root.path().join("raw-capture-ledger");
+        let destination = "d".repeat(64);
+        let active = ledger.join(&destination).join("a".repeat(64));
+        let previous = ledger
+            .join("gcp-v2")
+            .join(&destination)
+            .join("a".repeat(64));
+        let inactive = ledger.join(destination).join("b".repeat(64));
+        let jsonl = format!("{}.jsonl", uuid::Uuid::new_v4());
+        for (directory, bytes) in [(&active, 11), (&previous, 17), (&inactive, 23)] {
+            fs::create_dir_all(directory).unwrap();
+            fs::write(directory.join(&jsonl), vec![0; bytes]).unwrap();
+            fs::write(directory.join("source-id"), b"source marker").unwrap();
+        }
+        fs::write(root.path().join(jsonl), [0; 7]).unwrap();
+        let report = collect_at(
+            root.path(),
+            None,
+            Instant::now() + Duration::from_secs(2),
+            Some(&active),
+            Some(&previous),
+        );
+        assert!(report.complete);
+        assert_eq!(report.active_raw_ledger_in_inventory, Some(true));
+        assert_eq!(report.categories["raw_ledger_active"].bytes, 11);
+        assert_eq!(report.categories["raw_ledger_previous_layout"].bytes, 17);
+        assert_eq!(report.categories["raw_ledger_inactive"].bytes, 23);
+        assert_eq!(report.categories["other"].bytes, 46);
+        let encoded = serde_json::to_string(&report).unwrap();
+        assert!(!encoded.contains(root.path().to_str().unwrap()));
+        assert!(!encoded.contains(&"b".repeat(64)));
     }
 
     #[test]
