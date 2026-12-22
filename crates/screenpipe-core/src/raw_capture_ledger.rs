@@ -42,6 +42,7 @@ pub async fn wait_for_append() {
 
 struct Spool {
     root: PathBuf,
+    previous_root: Option<PathBuf>,
     workspace_id: String,
     stable_device_id: String,
     source_id: Uuid,
@@ -51,15 +52,31 @@ pub struct Pending {
     pub id: Uuid,
     pub path: PathBuf,
     spool: Arc<Spool>,
+    source_id: Uuid,
 }
 
 pub fn configure(root: PathBuf, workspace_id: String, stable_device_id: String) -> Result<()> {
+    configure_with_previous_root(root, None, workspace_id, stable_device_id)
+}
+
+/// Keep writing to the version-independent ledger and make the prior on-disk
+/// layout readable for the same destination, workspace and device.
+pub fn configure_with_previous_root(
+    root: PathBuf,
+    previous_root: Option<PathBuf>,
+    workspace_id: String,
+    stable_device_id: String,
+) -> Result<()> {
     let scope = Sha256::digest(serde_json::to_vec(&(&workspace_id, &stable_device_id))?);
-    let root = root.join(format!("{scope:x}"));
+    let scope = format!("{scope:x}");
+    let root = root.join(&scope);
+    let previous_root = previous_root
+        .map(|path| path.join(&scope))
+        .filter(|path| *path != root);
     if SPOOL
         .load()
         .as_ref()
-        .is_some_and(|spool| spool.root == root)
+        .is_some_and(|spool| spool.root == root && spool.previous_root == previous_root)
     {
         return Ok(());
     }
@@ -82,6 +99,7 @@ pub fn configure(root: PathBuf, workspace_id: String, stable_device_id: String) 
     };
     SPOOL.store(Some(Arc::new(Spool {
         root,
+        previous_root,
         workspace_id,
         stable_device_id,
         source_id,
@@ -99,6 +117,14 @@ pub fn is_enabled() -> bool {
 
 pub fn source_id() -> Option<Uuid> {
     SPOOL.load().as_ref().map(|spool| spool.source_id)
+}
+
+/// App-owned ledger directories configured for the support inventory.
+pub fn configured_directories() -> Option<(PathBuf, Option<PathBuf>)> {
+    SPOOL
+        .load()
+        .as_ref()
+        .map(|spool| (spool.root.clone(), spool.previous_root.clone()))
 }
 
 pub fn encode_base64(bytes: &[u8]) -> String {
@@ -280,10 +306,14 @@ pub fn append(captured_at: DateTime<Utc>, context: Value, entries: Vec<Value>) -
 }
 
 impl Pending {
+    pub fn source_id(&self) -> Uuid {
+        self.source_id
+    }
+
     pub fn matches_scope(&self, workspace: &str, device: &str, source: Uuid) -> bool {
         self.spool.workspace_id == workspace
             && self.spool.stable_device_id == device
-            && self.spool.source_id == source
+            && self.source_id == source
             && SPOOL
                 .load()
                 .as_ref()
@@ -292,12 +322,57 @@ impl Pending {
 }
 
 pub fn pending() -> Result<Vec<Pending>> {
+    let batches = pending_batches().into_iter().collect::<Result<Vec<_>>>()?;
+    Ok(batches.into_iter().flatten().collect())
+}
+
+/// Each directory keeps its own source marker. Keep upload and flush snapshots
+/// separate even if a previous directory happens to use the same source ID.
+pub fn pending_batches() -> Vec<Result<Vec<Pending>>> {
     let Some(spool) = SPOOL.load_full() else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
+    let mut batches = vec![pending_in(&spool, &spool.root, spool.source_id)];
+    if let Some(root) = &spool.previous_root {
+        batches.push(pending_in_previous_root(&spool, root));
+    }
+    batches
+}
+
+fn pending_in_previous_root(spool: &Arc<Spool>, root: &Path) -> Result<Vec<Pending>> {
+    match fs::symlink_metadata(root) {
+        Ok(metadata) if ledger_link(&metadata) || !metadata.is_dir() => {
+            anyhow::bail!("previous raw ledger is not an ordinary directory");
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    }
+    let marker = root.join("source-id");
+    let metadata = fs::symlink_metadata(&marker)?;
+    anyhow::ensure!(
+        metadata.is_file() && !ledger_link(&metadata),
+        "previous raw ledger source marker is not an ordinary file"
+    );
+    let source = fs::read_to_string(marker)?.parse()?;
+    pending_in(spool, root, source)
+}
+
+fn ledger_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+fn pending_in(spool: &Arc<Spool>, root: &Path, source_id: Uuid) -> Result<Vec<Pending>> {
     let mut items = Vec::new();
-    for entry in fs::read_dir(&spool.root)? {
-        let path = entry?.path();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let path = entry.path();
         if path.extension().and_then(|v| v.to_str()) != Some("jsonl") {
             continue;
         }
@@ -308,10 +383,20 @@ pub fn pending() -> Result<Vec<Pending>> {
         else {
             continue;
         };
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        anyhow::ensure!(
+            metadata.is_file() && !ledger_link(&metadata),
+            "raw ledger entry is not an ordinary file"
+        );
         items.push(Pending {
             id,
             path,
-            spool: Arc::clone(&spool),
+            spool: Arc::clone(spool),
+            source_id,
         });
     }
     Ok(items)
@@ -378,6 +463,56 @@ fn sync_parent(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn changing_wire_layout_preserves_both_sources_until_each_batch_is_flushed() -> Result<()>
+    {
+        let _lock = TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir()?;
+        let canonical = dir.path().join("destination");
+        let previous = dir.path().join("gcp-v2/destination");
+        let entry = || vec![json!({"kind": "synthetic"})];
+
+        configure(canonical.clone(), "ws".into(), "device".into())?;
+        let canonical_source = source_id().unwrap();
+        append(Utc::now(), json!({}), entry())?;
+        let old_entry = pending()?.remove(0);
+        let old_bytes = fs::metadata(&old_entry.path)?.len();
+        disable();
+
+        configure(previous.clone(), "other-workspace".into(), "device".into())?;
+        append(Utc::now(), json!({}), entry())?;
+        let foreign = pending()?.remove(0);
+        disable();
+
+        configure(previous.clone(), "ws".into(), "device".into())?;
+        let previous_source = source_id().unwrap();
+        append(Utc::now(), json!({}), entry())?;
+        let previous_entry = pending()?.remove(0);
+        let previous_bytes = fs::metadata(&previous_entry.path)?.len();
+        disable();
+
+        configure_with_previous_root(canonical, Some(previous), "ws".into(), "device".into())?;
+        assert_eq!(source_id(), Some(canonical_source));
+        let (count, bytes, _) = backlog_sample().unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(bytes, old_bytes + previous_bytes);
+        let batches = pending_batches().into_iter().collect::<Result<Vec<_>>>()?;
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0][0].id, old_entry.id);
+        assert!(batches[0][0].matches_scope("ws", "device", canonical_source));
+        assert_eq!(batches[1][0].id, previous_entry.id);
+        assert!(batches[1][0].matches_scope("ws", "device", previous_source));
+        flush(&batches[0])?;
+        assert!(!old_entry.path.exists());
+        assert!(previous_entry.path.exists());
+        assert_eq!(pending()?.len(), 1);
+        flush(&batches[1])?;
+        assert_eq!(backlog_sample().unwrap().1, 0);
+        assert!(foreign.path.exists());
+        disable();
+        Ok(())
+    }
 
     static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

@@ -59,8 +59,12 @@ impl Scope {
 
     pub(crate) fn configure(&self, root: &Path) -> Result<()> {
         let destination = Sha256::digest(self.endpoint("raw-uploads").as_str().as_bytes());
-        ledger::configure(
-            root.join("gcp-v2").join(format!("{destination:x}")),
+        let destination = format!("{destination:x}");
+        // Keep the local ledger independent of the wire format. The temporary
+        // gcp-v2 layout only supplies already-written entries to the uploader.
+        ledger::configure_with_previous_root(
+            root.join(&destination),
+            Some(root.join("gcp-v2").join(destination)),
             self.workspace.clone(),
             self.device.clone(),
         )
@@ -102,14 +106,35 @@ impl Scope {
         license: &str,
         key: &VerifiedUploadKey,
     ) -> Result<()> {
-        let pending = ledger::pending()?;
-        if pending.is_empty() {
-            return Ok(());
+        let mut failure = None;
+        for pending in ledger::pending_batches() {
+            let result = match pending {
+                Ok(pending) if pending.is_empty() => continue,
+                Ok(pending) => self.send_batch(http, license, key, &pending).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                tracing::warn!(%error, "raw ledger batch retained for retry");
+                failure = Some(error);
+            }
         }
+        failure.map_or(Ok(()), Err)
+    }
+
+    async fn send_batch(
+        &self,
+        http: &Client,
+        license: &str,
+        key: &VerifiedUploadKey,
+        pending: &[ledger::Pending],
+    ) -> Result<()> {
+        let source = pending
+            .first()
+            .context("raw ledger batch is empty")?
+            .source_id();
         metrics::add(&metrics::UPLOAD_ATTEMPTS, 1);
         let prepare_started = std::time::Instant::now();
         let prepared = (|| -> Result<_> {
-            let source = ledger::source_id().context("raw capture ledger is not configured")?;
             let batch_id = Uuid::new_v4();
             let mut plaintext = serde_json::to_vec(&json!({
                 "format": "screenpipe.raw-capture-batch", "version": 1, "batch_id": batch_id,
@@ -144,8 +169,7 @@ impl Scope {
         metrics::add(&metrics::UPLOAD_ACKNOWLEDGED_BYTES, wire_bytes);
         metrics::add(&metrics::UPLOAD_ACKNOWLEDGED_PACKAGES, pending.len() as u64);
         let flush_started = std::time::Instant::now();
-        ledger::flush(&pending)
-            .inspect_err(|_| metrics::add(&metrics::UPLOAD_FLUSH_FAILURES, 1))?;
+        ledger::flush(pending).inspect_err(|_| metrics::add(&metrics::UPLOAD_FLUSH_FAILURES, 1))?;
         metrics::add(
             &metrics::UPLOAD_FLUSH_MS,
             flush_started.elapsed().as_millis() as u64,
@@ -513,8 +537,11 @@ assert source==sys.argv[3] and b''.join(stream)==bytes([42])*(2**21+1)
             device: "sp_device_v1_0123456789abcdef0123456789abcdef".into(),
         };
         let root = tempfile::tempdir().unwrap();
+        // The Nitro client wrote directly under the upload destination hash.
+        // Exercise the installed-client upgrade before testing retry/flush.
+        let destination = Sha256::digest(scope.endpoint("raw-uploads").as_str().as_bytes());
         ledger::configure(
-            root.path().into(),
+            root.path().join(format!("{destination:x}")),
             scope.workspace.clone(),
             scope.device.clone(),
         )
@@ -526,6 +553,9 @@ assert source==sys.argv[3] and b''.join(stream)==bytes([42])*(2**21+1)
             vec![json!({"payload": "confidential-recognition", "filler": "x".repeat(4_600_000)})],
         )
         .unwrap();
+        ledger::disable();
+        scope.configure(root.path()).unwrap();
+        assert_eq!(ledger::source_id(), Some(source));
         let http = Client::new();
         let short = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
         let short_der = short.to_public_key().to_public_key_der().unwrap();
