@@ -221,6 +221,11 @@ export function appendAuthToken(url: string): string {
 // Fetch wrapper
 // ---------------------------------------------------------------------------
 
+// Reserve Authorization for localFetch, even when signed in to the store.
+export function pipeStoreHeaders(token?: string | null): Record<string, string> {
+  return token ? { "X-Screenpipe-Store-Authorization": `Bearer ${token}` } : {};
+}
+
 /**
  * Fetch wrapper for the local screenpipe API.
  *

@@ -43,6 +43,15 @@ describe("local API URL boundary", () => {
     await api.ensureApiReady();
   });
 
+  it("sends separate local and registry credentials for signed-in store requests", async () => {
+    await api.localFetch("/pipes/store/example", {
+      headers: api.pipeStoreHeaders("registry-token"),
+    });
+    expect(requestHeaders().get("Authorization")).toBe("Bearer local-secret");
+    expect(requestHeaders().get("X-Screenpipe-Store-Authorization")).toBe("Bearer registry-token");
+    expect(api.pipeStoreHeaders(undefined)).toEqual({});
+  });
+
   afterEach(() => {
     window.fetch = originalFetch;
   });

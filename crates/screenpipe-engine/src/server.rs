@@ -355,8 +355,6 @@ fn is_api_auth_exempt_path(path: &str) -> bool {
         || path == "/connections/browser/pair/start"
         || path == "/connections/browser/pair/status"
         || path == "/notify"
-        || path == "/pipes/store"
-        || path.starts_with("/pipes/store/")
 }
 
 fn is_api_auth_token_authorized(
@@ -1684,11 +1682,6 @@ impl SCServer {
                             // - /connections/oauth/callback and
                             //   /mcp-servers/:id/oauth/callback: browser redirect from
                             //   OAuth providers (no bearer token in redirect)
-                            // - /pipes/store/*: onboarding can fire pipe install before
-                            //   the frontend's IPC key-fetch completes on cold start /
-                            //   reinstall. Install/list/detail/update proxy the public
-                            //   registry; publish/unpublish/review enforce their own
-                            //   Bearer check inside the handler (see pipe_store.rs).
                             let path = req.uri().path();
                             if is_api_auth_exempt_path(path) {
                                 return next.run(req).await;
@@ -2034,6 +2027,80 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn pipe_store_install_checks_local_auth_before_parsing_the_body() {
+        use axum::{body::Body, http::StatusCode};
+        use screenpipe_audio::audio_manager::AudioManagerBuilder;
+        use screenpipe_core::pipes::PipeManager;
+        use screenpipe_db::DatabaseManager;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(
+            DatabaseManager::new_hybrid(dir.path(), Default::default(), Default::default())
+                .await
+                .unwrap(),
+        );
+        let audio = AudioManagerBuilder::new()
+            .is_disabled(true)
+            .output_path(dir.path().join("audio"))
+            .build(db.clone())
+            .await
+            .unwrap();
+        let manager = PipeManager::new(dir.path().join("pipes"), Default::default(), None, 3030);
+        let mut server = super::SCServer::new(
+            db,
+            ([127, 0, 0, 1], 0).into(),
+            dir.path().to_owned(),
+            true,
+            true,
+            Arc::new(audio),
+            false,
+            "balanced".into(),
+        )
+        .with_pipe_manager(Arc::new(tokio::sync::Mutex::new(manager)));
+        server.api_auth = true;
+        server.api_auth_key = Some("local-test-key".into());
+        let router = server.try_create_router().await.unwrap();
+
+        // Missing Content-Type stops authenticated requests at the JSON extractor.
+        // No network access or installation is needed to exercise the real route.
+        for (key, expected) in [
+            (None, StatusCode::FORBIDDEN),
+            (Some("wrong"), StatusCode::FORBIDDEN),
+            (Some("local-test-key"), StatusCode::UNSUPPORTED_MEDIA_TYPE),
+        ] {
+            let mut request = axum::http::Request::post("/pipes/store/install")
+                .header("x-screenpipe-store-authorization", "Bearer registry");
+            if let Some(key) = key {
+                request = request.header(header::AUTHORIZATION, format!("Bearer {key}"));
+            }
+            let response = router
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+        }
+    }
+
+    #[test]
+    fn pipe_store_requires_local_auth() {
+        for path in [
+            "/pipes/install",
+            "/pipes/store",
+            "/pipes/store/foo",
+            "/pipes/store/install",
+            "/pipes/store/update",
+            "/pipes/store/check-updates",
+            "/pipes/store/auto-update",
+            "/pipes/store/publish",
+            "/pipes/store/foo/review",
+        ] {
+            assert!(!is_api_auth_exempt_path(path), "{path} bypasses local auth");
+        }
+    }
+
     #[test]
     fn api_auth_exemptions_stay_narrow() {
         for path in [
@@ -2045,8 +2112,6 @@ mod tests {
             "/connections/browser/pair/start",
             "/connections/browser/pair/status",
             "/notify",
-            "/pipes/store",
-            "/pipes/store/foo",
         ] {
             assert!(is_api_auth_exempt_path(path));
         }

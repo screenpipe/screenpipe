@@ -31,10 +31,11 @@ fn api_base_url() -> String {
     std::env::var("SCREENPIPE_API_BASE_URL").unwrap_or_else(|_| "https://screenpi.pe".to_string())
 }
 
-/// Extract the Bearer token from the Authorization header.
-fn extract_auth_token(headers: &HeaderMap) -> Option<String> {
+/// Only the explicit registry credential may be forwarded upstream.
+/// Authorization belongs to the local API, even for public store detail reads.
+fn extract_registry_token(headers: &HeaderMap) -> Option<String> {
     headers
-        .get("authorization")
+        .get("x-screenpipe-store-authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(|s| s.to_string())
@@ -136,7 +137,7 @@ pub async fn pipe_store_detail(headers: HeaderMap, Path(slug): Path<String>) -> 
 
     let url = format!("{}/api/pipes/store/{}", base, slug);
     let mut req = client.get(&url);
-    if let Some(token) = extract_auth_token(&headers) {
+    if let Some(token) = extract_registry_token(&headers) {
         req = req.bearer_auth(&token);
     }
     match req.send().await {
@@ -153,7 +154,7 @@ pub async fn pipe_store_detail(headers: HeaderMap, Path(slug): Path<String>) -> 
 /// Unpublish a pipe from the registry. Requires auth (Bearer token).
 /// Only the pipe's author can unpublish it.
 pub async fn pipe_store_unpublish(headers: HeaderMap, Path(slug): Path<String>) -> Json<Value> {
-    let token = match extract_auth_token(&headers) {
+    let token = match extract_registry_token(&headers) {
         Some(t) => t,
         None => return Json(json!({ "error": "authorization required" })),
     };
@@ -179,7 +180,7 @@ pub async fn pipe_store_publish(
     headers: HeaderMap,
     Json(body): Json<StorePublishRequest>,
 ) -> Json<Value> {
-    let token = match extract_auth_token(&headers) {
+    let token = match extract_registry_token(&headers) {
         Some(t) => t,
         None => return Json(json!({ "error": "authorization required" })),
     };
@@ -562,7 +563,7 @@ pub async fn pipe_store_review(
     Path(slug): Path<String>,
     Json(body): Json<StoreReviewRequest>,
 ) -> Json<Value> {
-    let token = match extract_auth_token(&headers) {
+    let token = match extract_registry_token(&headers) {
         Some(t) => t,
         None => return Json(json!({ "error": "authorization required" })),
     };
@@ -597,6 +598,21 @@ mod tests {
     use axum::body::to_bytes;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn pipe_store_keeps_local_and_registry_credentials_separate() {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer local".parse().unwrap());
+        assert_eq!(extract_registry_token(&headers), None);
+        headers.insert(
+            "x-screenpipe-store-authorization",
+            "Bearer registry".parse().unwrap(),
+        );
+        assert_eq!(
+            extract_registry_token(&headers).as_deref(),
+            Some("registry")
+        );
+    }
 
     #[tokio::test]
     async fn rejected_store_adoption_returns_failure_status_and_safe_cause() {
