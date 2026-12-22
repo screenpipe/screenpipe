@@ -31,6 +31,7 @@ pub mod vault;
 pub mod view;
 pub mod vision;
 
+use anyhow::Context;
 use clap::parser::ValueSource;
 use clap::{ArgAction, ArgMatches, ValueEnum};
 use clap::{Args, Parser, Subcommand, ValueHint};
