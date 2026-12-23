@@ -759,15 +759,16 @@ mod tests {
         assert_eq!(displays.len(), 1);
         let monitor = SafeMonitor::new(displays.pop().unwrap());
         let app = std::env::var("SCREENPIPE_TEST_BROWSER").unwrap_or_else(|_| "Chrome".into());
-        for (block, visible) in [
-            (None, true),
-            (Some("news.ycombinator.com"), true),
-            (Some("example.com"), false),
-            (None, true),
+        for (strict, block, visible) in [
+            (false, None, true),
+            (true, None, true),
+            (true, Some("news.ycombinator.com"), true),
+            (true, Some("example.com"), false),
+            (true, None, true),
         ] {
             let blocked: Vec<String> = block.into_iter().map(str::to_owned).collect();
             let filters = WindowFilters::new(&[], std::slice::from_ref(&app), &blocked)
-                .with_strict_capture_privacy(true);
+                .with_strict_capture_privacy(strict);
             let frame = crate::screenshot_privacy::capture_monitor_frame_filtered(
                 &monitor,
                 &filters,
@@ -776,13 +777,13 @@ mod tests {
                 false,
             )
             .await
-            .expect("strict Windows capture");
+            .expect("filtered Windows capture");
             let image = frame.image.to_rgb8();
             let (w, h) = image.dimensions();
             let lit = (h / 3..2 * h / 3).any(|y| {
                 (w / 3..2 * w / 3).any(|x| image.get_pixel(x, y).0.iter().any(|v| *v > 16))
             });
-            assert_eq!(lit, visible, "{app} with blocked site {block:?}");
+            assert_eq!(lit, visible, "{app} strict={strict} blocked={block:?}");
         }
     }
 
