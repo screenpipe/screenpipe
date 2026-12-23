@@ -320,6 +320,7 @@ impl WindowFilters {
         !self.ignore_patterns.is_empty() || !self.include_patterns.is_empty()
     }
 
+    #[cfg(target_os = "windows")]
     pub(crate) fn has_included_windows(&self) -> bool {
         !self.include_patterns.is_empty()
     }
