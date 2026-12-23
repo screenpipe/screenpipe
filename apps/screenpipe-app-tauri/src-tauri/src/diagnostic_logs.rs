@@ -1851,6 +1851,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn screen_permission_wait_and_recovery_survive_support_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = dir.path().join("screenpipe-app.2026-09-19.log");
+        tokio::fs::write(&current,
+            "WARN continuous screenshot source could not prepare the next frame monitor_id=1 error=waiting for usable Screen Recording permission screenshot_outcome=waiting_for_stream cached_frame_available=false\n"
+        ).await.unwrap();
+        tokio::fs::rename(&current, dir.path().join("screenpipe-app.2026-09-19.1.log"))
+            .await
+            .unwrap();
+        tokio::fs::write(&current,
+            "INFO continuous screenshot source recovered monitor_id=1 screenshot_outcome=cached\nINFO contact=private-person@example.com\n"
+        ).await.unwrap();
+        let files = crate::log_files::collect_log_files(&[dir.path().to_path_buf()]).await;
+        let report = redact_files(&owned_log_files(files)).await.unwrap();
+        assert!(report.contains("waiting for usable Screen Recording permission"));
+        assert!(report.contains("screenshot_outcome=waiting_for_stream"));
+        assert!(report.contains("continuous screenshot source recovered monitor_id=1"));
+        assert!(!report.contains("private-person@example.com"));
+    }
+
+    #[tokio::test]
     async fn capture_pause_cause_and_resume_survive_support_collection() {
         // The native focus-warm-pause E2E also asserts these actual messages.
         let dir = tempfile::tempdir().unwrap();
