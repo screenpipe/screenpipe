@@ -173,7 +173,9 @@ fn frame_liveness(
         // A new ledger write can contain an old cached texture. Compare the two
         // clocks only on real JPEG writes so parked loops do not age into faults.
         "stale"
-    } else if now.saturating_sub(last_frame_ts) < threshold_secs {
+    } else if now.saturating_sub(last_frame_ts.max(screenpipe_config::last_screen_unlock_ts()))
+        < threshold_secs
+    {
         "ok"
     } else {
         "stale"
@@ -1477,11 +1479,16 @@ async fn health_check_inner(state: &Arc<AppState>) -> HealthCheckResponse {
     // Detect DB write stalls: capture loop is alive (heartbeat fresh) but DB
     // writes have stopped. This indicates pool exhaustion or DB lock contention
     // — data is being captured but silently lost.
-    let vision_db_write_stalled = if !state.vision_disabled && vision_capture_expected {
+    let vision_db_write_stalled = if !state.vision_disabled
+        && vision_capture_expected
+        && !crate::sleep_monitor::screen_is_locked()
+    {
         let stalled = vision_persistence_stalled(
             now_ts,
             vision_snap.last_capture_attempt_ts,
-            vision_snap.last_db_write_ts,
+            vision_snap
+                .last_db_write_ts
+                .max(screenpipe_config::last_screen_unlock_ts()),
             vision_snap.uptime_secs,
             threshold_secs,
         );

@@ -346,6 +346,7 @@ impl SafeMonitor {
         excluded_window_ids: Vec<u32>,
         fresh: bool,
     ) -> Result<DynamicImage> {
+        crate::capture_access::check()?;
         let monitor_id = self.monitor_id;
         let cached_sck = self.cached_sck.clone();
         run_bounded_macos_capture(
@@ -392,6 +393,7 @@ impl SafeMonitor {
     }
 
     async fn capture_xcap_bounded(&self) -> Result<DynamicImage> {
+        crate::capture_access::check()?;
         let monitor_id = self.monitor_id;
         let cached_xcap = self.cached_xcap.clone();
         run_bounded_macos_capture(
@@ -602,7 +604,18 @@ async fn enumerate_sck_monitors() -> std::result::Result<Vec<SafeMonitor>, Monit
     }
 
     tracing::debug!("Using sck-rs for screen capture (macOS 12.3+)");
-    match SckMonitor::all_async().await {
+    let _access = crate::capture_access::enter().await.map_err(|_| {
+        if screenpipe_config::screen_is_locked() {
+            MonitorListError::NoMonitorsFound
+        } else {
+            MonitorListError::PermissionDenied
+        }
+    })?;
+    let result = SckMonitor::all_async().await;
+    if result.as_ref().is_ok_and(|monitors| !monitors.is_empty()) {
+        crate::capture_access::enumeration_result(true);
+    }
+    match result {
         Ok(monitors) if monitors.is_empty() => Err(MonitorListError::NoMonitorsFound),
         Ok(monitors) => Ok(monitors
             .into_iter()
@@ -612,6 +625,7 @@ async fn enumerate_sck_monitors() -> std::result::Result<Vec<SafeMonitor>, Monit
         Err(e) => {
             let err_str = e.to_string();
             if err_str.contains("permission") || err_str.contains("Screen recording") {
+                crate::capture_access::enumeration_result(false);
                 Err(MonitorListError::PermissionDenied)
             } else if err_str.contains("No monitors") {
                 Err(MonitorListError::NoMonitorsFound)
@@ -1134,6 +1148,7 @@ impl SafeMonitor {
         excluded_window_ids: &[u32],
         snapshot_max_width: u32,
     ) -> Result<HdCapture> {
+        crate::capture_access::check()?;
         // Focus geometry is in points; encode sizing starts from backing pixels.
         let (native_width, native_height) = self.cached_sck.as_ref().map_or(
             (self.monitor_data.width, self.monitor_data.height),

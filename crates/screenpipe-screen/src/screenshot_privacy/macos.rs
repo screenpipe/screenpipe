@@ -224,6 +224,7 @@ pub(super) async fn capture_filtered(
         api::macos_available("14.0"),
         "window-filtered screenshots require macOS 14 or newer"
     );
+    crate::capture_access::check()?;
     let mut excluded_ids = excluded_ids.to_vec();
     excluded_ids.sort_unstable();
     excluded_ids.dedup();
@@ -298,15 +299,23 @@ async fn produce(id: u32, slot: Arc<super::stream::Slot>, producer: Arc<Producer
         if !slot.is_active() {
             break;
         }
-        let result = tokio::select! {
-            biased;
-            _ = &mut cancelled => break,
-            result = capture_with_scene_retries(id, worker.clone(), || {
-                let slot = slot.clone();
-                let policy = producer.policy.borrow().clone();
-                let producer = producer.clone();
-                move || async move { prepare(id, policy, &slot, &producer).await }
-            }) => result,
+        let result = if let Err(error) = crate::capture_access::check() {
+            // Clear the cached preview before resuming. A re-grant must use a
+            // fresh native stream, including for the streaming policy.
+            producer.frames.send_replace(None);
+            super::stream::suspend(&slot);
+            Err(error)
+        } else {
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => break,
+                result = capture_with_scene_retries(id, worker.clone(), || {
+                    let slot = slot.clone();
+                    let policy = producer.policy.borrow().clone();
+                    let producer = producer.clone();
+                    move || async move { prepare(id, policy, &slot, &producer).await }
+                }) => result,
+            }
         };
         match result {
             Ok(frame) => {
@@ -1254,7 +1263,7 @@ async fn prepare_streaming(
     let native = match super::stream::active_streaming_source(slot) {
         Some(native) => native,
         None => {
-            let content = sc::ShareableContent::current()
+            let content = crate::capture_access::content()
                 .await
                 .map_err(|e| anyhow!("streaming display setup: {e:?}"))?;
             let (filter, geometry) = display_configuration(id, &content)?;
@@ -1295,7 +1304,7 @@ async fn prepare(
     let detector = sources
         .ignore_incognito_windows
         .then(|| screenpipe_a11y::incognito::create_detector(sources.enhanced_incognito_detection));
-    let content = sc::ShareableContent::current()
+    let content = crate::capture_access::content()
         .await
         .map_err(|e| anyhow!("window enumeration: {e:?}"))?;
     let (filter, geometry) = display_configuration(id, &content)?;
@@ -1447,7 +1456,7 @@ async fn prepare(
         detector.as_deref(),
         &policy.excluded_ids,
     )?;
-    let after = sc::ShareableContent::current()
+    let after = crate::capture_access::content()
         .await
         .map_err(|e| anyhow!("window revalidation: {e:?}"))?;
     let after_windows = after.windows();
