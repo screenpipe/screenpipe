@@ -397,7 +397,20 @@ pub(super) async fn capture_filtered(
     let permit = tokio::time::timeout(Duration::from_secs(1), privacy.gate.clone().acquire_owned())
         .await
         .map_err(|_| anyhow!("window-filtered capture is still busy"))??;
-    if filters.streaming_mode() && !filters.requires_verified_capture() {
+    // Chromium's WS_EX_NOREDIRECTIONBITMAP surface cannot safely cover a mask
+    // for a blocked window behind it. Detect it off the async loop and reuse
+    // the isolated compositor only for that explicit include configuration.
+    let isolated_include = if filters.has_included_windows() {
+        let inspected = filters.clone();
+        tokio::task::spawn_blocking(move || {
+            super::strict_windows::requires_isolated_include_capture(&inspected)
+        })
+        .await
+        .context("Windows included-window inspection failed")??
+    } else {
+        false
+    };
+    if filters.streaming_mode() && !filters.requires_verified_capture() && !isolated_include {
         let geometry = monitor.streaming_geometry();
         if filters.uses_streaming_gpu() {
             let privacy = privacy.clone();
@@ -509,6 +522,7 @@ pub(super) async fn capture_filtered(
     let filters = filters.clone();
     let excluded_ids = excluded_ids.to_vec();
     let monitor = monitor.clone();
+    let isolated_capture = filters.requires_verified_capture() || isolated_include;
     let work = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         privacy
@@ -517,7 +531,7 @@ pub(super) async fn capture_filtered(
             .map_err(|_| anyhow!("privacy session mutex poisoned"))?
             .streaming
             .take();
-        let (image, captured_at) = if filters.requires_verified_capture() {
+        let (image, captured_at) = if isolated_capture {
             let image =
                 super::strict_windows::capture(&geometry, &filters, sources, &excluded_ids)?;
             (image, chrono::Utc::now())
@@ -553,7 +567,14 @@ pub(super) async fn capture_filtered(
             streaming_mask_verified: false,
         })
     });
-    tokio::time::timeout(Duration::from_secs(5), work)
+    let timeout = if isolated_capture {
+        // WGC permits two seconds per authorized window. Keep that blocking
+        // work off-loop while allowing cold initialization and scene checks.
+        Duration::from_secs(20)
+    } else {
+        Duration::from_secs(5)
+    };
+    tokio::time::timeout(timeout, work)
         .await
         .map_err(|_| anyhow!("Windows display privacy capture timed out"))?
         .context("Windows display privacy capture worker failed")?

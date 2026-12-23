@@ -11,6 +11,8 @@ use image::{DynamicImage, Rgba, RgbaImage};
 mod native;
 #[cfg(target_os = "windows")]
 pub(super) use native::capture;
+#[cfg(target_os = "windows")]
+pub(super) use native::requires_isolated_include_capture;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SurfacePolicy {

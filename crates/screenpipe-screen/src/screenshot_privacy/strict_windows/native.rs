@@ -15,9 +15,42 @@ use windows::Win32::{
         GetClassNameW, GetLayeredWindowAttributes, GetShellWindow, GetWindowLongW,
         GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
         GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, LWA_COLORKEY, WS_EX_LAYERED,
+        WS_EX_NOREDIRECTIONBITMAP,
     },
 };
 use xcap::Window;
+
+pub(in crate::screenshot_privacy) fn requires_isolated_include_capture(
+    filters: &WindowFilters,
+) -> Result<bool> {
+    if !filters.has_included_windows() {
+        return Ok(false);
+    }
+    let metadata = policy_metadata()?;
+    for hwnd in enumerate_hwnds()? {
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { IsIconic(hwnd) }.as_bool() {
+            continue;
+        }
+        let id = hwnd.0 as usize as u32;
+        let Some(meta) = metadata.get(&id) else {
+            continue;
+        };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != meta.pid || !filters.is_valid(&meta.app_name, &meta.title) {
+            continue;
+        }
+        unsafe { SetLastError(ERROR_SUCCESS) };
+        let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        if style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
+            bail!("unable to read included window style");
+        }
+        if style & WS_EX_NOREDIRECTIONBITMAP.0 != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PolicyMetadata {

@@ -320,6 +320,10 @@ impl WindowFilters {
         !self.ignore_patterns.is_empty() || !self.include_patterns.is_empty()
     }
 
+    pub(crate) fn has_included_windows(&self) -> bool {
+        !self.include_patterns.is_empty()
+    }
+
     /// True when no user-configured filters exist; exclusion resolution is
     /// then a no-op unless an independent privacy source is enabled.
     pub fn is_empty(&self) -> bool {
