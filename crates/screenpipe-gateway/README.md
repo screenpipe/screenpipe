@@ -120,7 +120,7 @@ exact message each one produces.
 
 | var | default | notes |
 |---|---|---|
-| `SCREENPIPE_GATEWAY_BIND` | `0.0.0.0:3040` | Plaintext. See §7. |
+| `SCREENPIPE_GATEWAY_BIND` | `127.0.0.1:3040` (loopback) when no policy pubkey is configured; `0.0.0.0:3040` when `SCREENPIPE_GATEWAY_POLICY_PUBKEY_B64` is set | Plaintext. Loopback is the safe default because bearer auth is optional without a policy pubkey — bind `0.0.0.0` only as an explicit choice. See §7. |
 | `SCREENPIPE_GATEWAY_POLL_SECONDS` | 30 | **S3 ingest** cadence — how often new batches are picked up. Floored at 1s (0 would busy-spin the LIST loop). This is *not* the policy cadence; conflating the two refreshed policy 10× too often. |
 | `SCREENPIPE_GATEWAY_HEARTBEAT_SECONDS` | 60 | Liveness + cursor report to the control plane. Floored at 1s. |
 | `SCREENPIPE_GATEWAY_POLICY_REFRESH_SECONDS` | *unset* | **Normally leave unset.** The cadence comes from the control plane's advertised `policy_refresh_seconds` (300s). Floored at 30s and capped at half the policy validity window. |

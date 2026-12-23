@@ -165,6 +165,20 @@ impl GatewayConfig {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         };
+        // Bind address default is a security decision, not a convenience:
+        // without a policy pubkey the bearer auth is optional, so an
+        // unauthenticated listener on 0.0.0.0 would expose the gateway to
+        // the network. Default to loopback unless the operator either
+        // configures policy verification (pubkey set) or explicitly chooses
+        // the bind address themselves.
+        let policy_pubkey_b64 = get("SCREENPIPE_GATEWAY_POLICY_PUBKEY_B64");
+        let bind = get("SCREENPIPE_GATEWAY_BIND").unwrap_or_else(|| {
+            if policy_pubkey_b64.is_some() {
+                "0.0.0.0:3040".into()
+            } else {
+                "127.0.0.1:3040".into()
+            }
+        });
         Ok(Self {
             license_id: env_required(get, "SCREENPIPE_GATEWAY_LICENSE_ID")?,
             s3_bucket: env_required(get, "SCREENPIPE_GATEWAY_S3_BUCKET")?,
@@ -177,7 +191,7 @@ impl GatewayConfig {
             data_dir: get("SCREENPIPE_GATEWAY_DATA_DIR")
                 .unwrap_or_else(|| "/data".into())
                 .into(),
-            bind: get("SCREENPIPE_GATEWAY_BIND").unwrap_or_else(|| "0.0.0.0:3040".into()),
+            bind,
             poll_interval: std::time::Duration::from_secs(
                 env_secs(get, "SCREENPIPE_GATEWAY_POLL_SECONDS")?
                     .unwrap_or(DEFAULT_POLL_SECONDS)
@@ -185,7 +199,7 @@ impl GatewayConfig {
                     // watcher; it is never what an operator meant.
                     .max(MIN_POLL_SECONDS),
             ),
-            policy_pubkey_b64: get("SCREENPIPE_GATEWAY_POLICY_PUBKEY_B64"),
+            policy_pubkey_b64,
             policy_path: get("SCREENPIPE_GATEWAY_POLICY_PATH").map(Into::into),
             control_plane_base: get("SCREENPIPE_GATEWAY_CONTROL_PLANE")
                 .or_else(|| get("SCREENPIPE_GATEWAY_CONTROL_PLANE_BASE")),
@@ -301,6 +315,42 @@ mod tests {
             Some("https://a.example")
         );
         assert_eq!(env(&[]).unwrap().control_plane_base, None);
+    }
+
+    /// The default bind is a security boundary: with no policy pubkey the
+    /// bearer auth is optional, so defaulting to 0.0.0.0 would put an
+    /// unauthenticated listener on every interface. Loopback is the default;
+    /// a wide bind must be an explicit operator choice (or come with policy
+    /// verification configured, which preserves the previous behavior).
+    #[test]
+    fn default_bind_is_loopback_unless_pubkey_or_explicit_bind_is_set() {
+        // No pubkey, no explicit bind => loopback only.
+        assert_eq!(env(&[]).unwrap().bind, "127.0.0.1:3040");
+
+        // An explicit bind is always honored, pubkey or not.
+        assert_eq!(
+            env(&[("SCREENPIPE_GATEWAY_BIND", "0.0.0.0:9999")])
+                .unwrap()
+                .bind,
+            "0.0.0.0:9999"
+        );
+        assert_eq!(
+            env(&[
+                ("SCREENPIPE_GATEWAY_BIND", "0.0.0.0:9999"),
+                ("SCREENPIPE_GATEWAY_POLICY_PUBKEY_B64", "abc123"),
+            ])
+            .unwrap()
+            .bind,
+            "0.0.0.0:9999"
+        );
+
+        // Pubkey set + no explicit bind => previous behavior preserved.
+        assert_eq!(
+            env(&[("SCREENPIPE_GATEWAY_POLICY_PUBKEY_B64", "abc123")])
+                .unwrap()
+                .bind,
+            "0.0.0.0:3040"
+        );
     }
 
     /// The cleartext escape hatch must need a deliberate value. Anything that
