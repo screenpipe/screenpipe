@@ -5,12 +5,42 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use screenpipe_core::find_ffmpeg_path;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tracing::debug;
 use tracing::error;
+use tracing::warn;
+
+/// How long one chunk may take to encode. A 30 s chunk normally takes well
+/// under a second, so this only trips when ffmpeg is stuck. Every device is
+/// saved by the same loop, so an encoder that never exits stops all saving.
+const ENCODE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Set once the default AAC coder has hung. ffmpeg 9.1 spins forever on a chunk
+/// that starts with digital silence, which is common on idle outputs. Later
+/// chunks then skip straight to the coder that works instead of each losing
+/// `ENCODE_TIMEOUT` and falling behind capture.
+static USE_FAST_AAC_CODER: AtomicBool = AtomicBool::new(false);
+
+/// ffmpeg was still running when its time was up, and has been killed.
+#[derive(Debug)]
+struct FfmpegTimeout(Duration);
+
+impl std::fmt::Display for FfmpegTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "ffmpeg did not finish within {:?} and was killed",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for FfmpegTimeout {}
 
 fn encode_single_audio(
     data: &[u8],
@@ -20,15 +50,38 @@ fn encode_single_audio(
     overwrite_reserved_path: bool,
 ) -> anyhow::Result<()> {
     let operation = screenpipe_core::health_diagnostics::MediaOperation::start("audio");
-    let result = encode_single_audio_inner(
-        data,
-        sample_rate,
-        channels,
-        output_path,
-        overwrite_reserved_path,
-    );
+    let result = encode_with_fallback(&USE_FAST_AAC_CODER, |fast_coder, is_retry| {
+        encode_single_audio_inner(
+            data,
+            sample_rate,
+            channels,
+            output_path,
+            // A killed first attempt leaves a partial file behind.
+            overwrite_reserved_path || is_retry,
+            fast_coder,
+        )
+    });
     operation.finish(&result);
     result
+}
+
+/// Encode with ffmpeg's default AAC coder and, if that hangs, once more with the
+/// `fast` one so the audio is kept. `encode` receives `(fast_coder, is_retry)`.
+/// Only a hang is retried; other failures would fail again.
+fn encode_with_fallback(
+    use_fast_coder: &AtomicBool,
+    mut encode: impl FnMut(bool, bool) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let fast_coder = use_fast_coder.load(Ordering::Relaxed);
+    match encode(fast_coder, false) {
+        Err(e) if !fast_coder && e.is::<FfmpegTimeout>() => {
+            warn!("audio encode hung, retrying with the fast AAC coder: {e}");
+            encode(true, true)?;
+            use_fast_coder.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 fn encode_single_audio_inner(
@@ -37,6 +90,7 @@ fn encode_single_audio_inner(
     channels: u16,
     output_path: &Path,
     overwrite_reserved_path: bool,
+    fast_coder: bool,
 ) -> anyhow::Result<()> {
     debug!("Starting FFmpeg process");
 
@@ -78,6 +132,14 @@ fn encode_single_audio_inner(
             "64k", // Reduced bitrate for higher compression
             "-profile:a",
             "aac_low", // Use AAC-LC profile for better compatibility
+        ])
+        .args(
+            fast_coder
+                .then_some(["-aac_coder", "fast"])
+                .into_iter()
+                .flatten(),
+        )
+        .args([
             "-movflags",
             "+faststart", // Optimize for web streaming
             "-f",
@@ -107,7 +169,7 @@ fn encode_single_audio_inner(
         .spawn()
         .map_err(|e| anyhow::anyhow!("Failed to spawn FFmpeg process: {e}"))?;
     debug!("FFmpeg process spawned");
-    let output = pipe_and_wait(ffmpeg, data)?;
+    let output = pipe_and_wait(ffmpeg, data, ENCODE_TIMEOUT)?;
     let status = output.status;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -128,41 +190,71 @@ fn encode_single_audio_inner(
     Ok(())
 }
 
-/// Write `data` to the child's stdin and wait for it. Guarantees the child is
-/// reaped on every path — `std::process::Child::drop` does not wait, so an
-/// early `?` here would leave a zombie behind (one per failed chunk when
-/// ffmpeg dies on startup and the write hits EPIPE). On error the child is
-/// killed first: in the EPIPE case it is already dead, and otherwise the
-/// chunk is being discarded anyway and a bare wait() could block on a hung
-/// ffmpeg.
+/// Write `data` to the child's stdin and wait for it, for at most `timeout`.
+/// Guarantees the child is reaped on every path: `std::process::Child::drop`
+/// does not wait, so an early return would leave a zombie behind (one per failed
+/// chunk when ffmpeg dies on startup and the write hits EPIPE).
+///
+/// The pipes are served from their own threads because a stuck ffmpeg can also
+/// stop reading stdin, which would block the write before any wait began.
 fn pipe_and_wait(
     mut child: std::process::Child,
     data: &[u8],
+    timeout: Duration,
 ) -> anyhow::Result<std::process::Output> {
-    let mut stdin = match child.stdin.take() {
-        Some(stdin) => stdin,
-        None => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(anyhow::anyhow!("Failed to open FFmpeg stdin"));
-        }
-    };
-
-    if let Err(e) = stdin.write_all(data) {
-        drop(stdin);
+    let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(anyhow::anyhow!(
-            "failed to write audio to ffmpeg stdin: {e}"
-        ));
-    }
+        return Err(anyhow::anyhow!("Failed to open FFmpeg pipes"));
+    };
 
-    debug!("Dropping stdin");
-    drop(stdin);
-    debug!("Waiting for FFmpeg process to exit");
-    child
-        .wait_with_output()
-        .map_err(|e| anyhow::anyhow!("FFmpeg wait failed: {e}"))
+    std::thread::scope(|scope| {
+        // `stdin` moves into the thread, so ffmpeg sees EOF when the write ends.
+        let writer = scope.spawn(move || stdin.write_all(data));
+        let stdout = scope.spawn(move || {
+            let mut buf = Vec::new();
+            stdout.read_to_end(&mut buf).map(|_| buf)
+        });
+        let stderr = scope.spawn(move || {
+            let mut buf = Vec::new();
+            stderr.read_to_end(&mut buf).map(|_| buf)
+        });
+
+        // Killing the child closes its pipes, which lets the threads finish.
+        let status = wait_or_kill(&mut child, timeout)?;
+
+        let joined = |_| anyhow::anyhow!("FFmpeg pipe thread panicked");
+        writer
+            .join()
+            .map_err(joined)?
+            .map_err(|e| anyhow::anyhow!("failed to write audio to ffmpeg stdin: {e}"))?;
+        Ok(std::process::Output {
+            status,
+            stdout: stdout.join().map_err(joined)??,
+            stderr: stderr.join().map_err(joined)??,
+        })
+    })
+}
+
+/// Wait for `child`, killing and reaping it once `timeout` has passed.
+fn wait_or_kill(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> anyhow::Result<std::process::ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    let error = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() >= deadline => break FfmpegTimeout(timeout).into(),
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => break anyhow::anyhow!("FFmpeg wait failed: {e}"),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(error)
 }
 
 pub fn get_new_file_path_with_timestamp(
@@ -329,7 +421,7 @@ mod path_tests {
                 if instrumented {
                     encode_single_audio(&pcm, 16_000, 1, &path, false).unwrap();
                 } else {
-                    encode_single_audio_inner(&pcm, 16_000, 1, &path, false).unwrap();
+                    encode_single_audio_inner(&pcm, 16_000, 1, &path, false, false).unwrap();
                 }
                 let elapsed = started.elapsed().as_secs_f64() * 1000.0;
                 if round >= 2 {
@@ -414,12 +506,89 @@ mod path_tests {
         assert!(std::fs::metadata(first).expect("first file").len() > 0);
         assert!(std::fs::metadata(second).expect("second file").len() > 0);
     }
+
+    /// ffmpeg 9.1 hangs on this input with its default AAC coder (#8245).
+    #[test]
+    fn keeps_a_chunk_that_starts_with_digital_silence() {
+        if screenpipe_core::find_ffmpeg_path().is_none() {
+            eprintln!("ffmpeg unavailable; skipping encoding assertion");
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let output = dir.path().to_path_buf();
+        let mut samples = vec![0.0f32; 32_000];
+        samples.extend((0..64_000).map(|i| (i as f32 * 0.09).sin() * 0.2));
+
+        let path = write_audio_to_new_file(&samples, 16_000, "Speaker (output)", &output, None)
+            .expect("chunk is saved");
+
+        let (decoded, _) = super::read_audio_from_file(path.as_ref()).expect("readable audio");
+        assert!(decoded.len() >= samples.len());
+        assert!(decoded[40_000..80_000].iter().any(|s| s.abs() > 0.1));
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::{encode_with_fallback, FfmpegTimeout};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    fn hang() -> anyhow::Result<()> {
+        Err(FfmpegTimeout(Duration::from_secs(1)).into())
+    }
+
+    #[test]
+    fn retries_a_hang_with_the_fast_coder_and_remembers_it() {
+        let use_fast = AtomicBool::new(false);
+        let mut attempts = vec![];
+        for _ in 0..2 {
+            encode_with_fallback(&use_fast, |fast, is_retry| {
+                attempts.push((fast, is_retry));
+                if fast {
+                    Ok(())
+                } else {
+                    hang()
+                }
+            })
+            .unwrap();
+        }
+        // The second chunk goes straight to the coder that worked.
+        assert_eq!(attempts, [(false, false), (true, true), (true, false)]);
+    }
+
+    #[test]
+    fn gives_up_when_the_fast_coder_hangs_too() {
+        let use_fast = AtomicBool::new(false);
+        let mut attempts = 0;
+        let result = encode_with_fallback(&use_fast, |_, _| {
+            attempts += 1;
+            hang()
+        });
+        assert!(result.unwrap_err().is::<FfmpegTimeout>());
+        assert_eq!(attempts, 2);
+        assert!(!use_fast.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn does_not_retry_other_failures() {
+        let mut attempts = 0;
+        let result = encode_with_fallback(&AtomicBool::new(false), |_, _| {
+            attempts += 1;
+            Err(anyhow::anyhow!("disk full"))
+        });
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
+    }
 }
 
 #[cfg(all(test, unix))]
 mod process_tests {
-    use super::pipe_and_wait;
+    use super::{pipe_and_wait, FfmpegTimeout};
     use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const LONG: Duration = Duration::from_secs(30);
 
     fn assert_reaped(pid: i32) {
         // waitpid returning ECHILD proves the child was already reaped by
@@ -449,7 +618,7 @@ mod process_tests {
         let pid = child.id() as i32;
 
         let data = vec![0u8; 4 * 1024 * 1024];
-        let result = pipe_and_wait(child, &data);
+        let result = pipe_and_wait(child, &data, LONG);
 
         assert!(result.is_err());
         assert_reaped(pid);
@@ -465,10 +634,46 @@ mod process_tests {
             .unwrap();
         let pid = child.id() as i32;
 
-        let output = pipe_and_wait(child, b"hello").unwrap();
+        let output = pipe_and_wait(child, b"hello", LONG).unwrap();
 
         assert!(output.status.success());
         assert_eq!(output.stdout, b"hello");
         assert_reaped(pid);
+    }
+
+    /// Runs `script`, which never exits, and expects it to be killed and reaped.
+    fn assert_times_out(script: &str) {
+        let child = Command::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let started = Instant::now();
+
+        // Larger than the pipe buffer, so a child that never reads blocks the write.
+        let data = vec![0u8; 4 * 1024 * 1024];
+        let error = pipe_and_wait(child, &data, Duration::from_millis(300)).unwrap_err();
+
+        assert!(error.is::<FfmpegTimeout>(), "unexpected error: {error}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_reaped(pid);
+    }
+
+    #[test]
+    fn pipe_and_wait_kills_child_that_never_exits() {
+        assert_times_out("cat >/dev/null; exec sleep 60");
+    }
+
+    #[test]
+    fn pipe_and_wait_kills_child_that_never_reads_stdin() {
+        assert_times_out("exec sleep 60");
+    }
+
+    #[test]
+    fn pipe_and_wait_kills_child_that_ignores_sigterm() {
+        assert_times_out("trap '' TERM; exec sleep 60");
     }
 }
