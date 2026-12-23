@@ -36,6 +36,7 @@ pub(crate) mod gpu_d3d11;
 
 use anyhow::{anyhow, Result};
 use image::{DynamicImage, RgbaImage};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -51,7 +52,7 @@ use windows::{
         SizeInt32,
     },
     Win32::{
-        Foundation::{BOOL, HMODULE, LPARAM, RECT, TRUE},
+        Foundation::{BOOL, HMODULE, HWND, LPARAM, RECT, TRUE},
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP},
             Direct3D11::{
@@ -622,6 +623,7 @@ pub struct PersistentCapture {
     native_interval_capability: AtomicU8,
     native_interval_update: Mutex<()>,
     streaming_headroom: bool,
+    window_surface: bool,
     /// Set when the capture item reports `Closed` (monitor disconnect, session
     /// invalidated) or `stop()` runs. Checked *before* the cached frame in
     /// `get_latest_image` — a closed session errors out (triggering reinit in
@@ -643,6 +645,68 @@ pub(crate) struct NativeFrame {
     pub system_relative_time: i64,
     pub sequence: u64,
     pub captured_at: chrono::DateTime<chrono::Utc>,
+}
+
+// CreateForWindow can retain an ALPC port after the returned item is released.
+// Cache only a bounded set of keyed native targets, never sessions or pixels.
+struct PrivacyWindowItem {
+    window_id: u32,
+    pid: u32,
+    item: GraphicsCaptureItem,
+    closed: Arc<AtomicBool>,
+    closed_token: EventRegistrationToken,
+}
+
+impl Drop for PrivacyWindowItem {
+    fn drop(&mut self) {
+        let _ = self.item.RemoveClosed(self.closed_token);
+    }
+}
+
+fn privacy_window_items() -> &'static Mutex<VecDeque<PrivacyWindowItem>> {
+    static ITEMS: OnceLock<Mutex<VecDeque<PrivacyWindowItem>>> = OnceLock::new();
+    ITEMS.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn privacy_window_item(window_id: u32, pid: u32) -> Result<GraphicsCaptureItem> {
+    let mut items = privacy_window_items()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    items.retain(|entry| {
+        !entry.closed.load(Ordering::Acquire) && (entry.window_id != window_id || entry.pid == pid)
+    });
+    if let Some(index) = items
+        .iter()
+        .position(|entry| entry.window_id == window_id && entry.pid == pid)
+    {
+        let entry = items.remove(index).expect("located item");
+        let item = entry.item.clone();
+        items.push_back(entry);
+        return Ok(item);
+    }
+    let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+    let item: GraphicsCaptureItem =
+        unsafe { interop.CreateForWindow(HWND(window_id as usize as *mut std::ffi::c_void))? };
+    let closed = Arc::new(AtomicBool::new(false));
+    let flag = closed.clone();
+    let closed_token = item.Closed(
+        &TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
+            flag.store(true, Ordering::Release);
+            Ok(())
+        }),
+    )?;
+    const MAX_PRIVACY_ITEMS: usize = 8;
+    if items.len() == MAX_PRIVACY_ITEMS {
+        items.pop_front();
+    }
+    items.push_back(PrivacyWindowItem {
+        window_id,
+        pid,
+        item: item.clone(),
+        closed,
+        closed_token,
+    });
+    Ok(item)
 }
 
 impl PersistentCapture {
@@ -669,13 +733,28 @@ impl PersistentCapture {
                 .CreateForMonitor(h_monitor)
                 .map_err(|e| anyhow!("CreateForMonitor failed: {}", e))?
         };
-        Self::from_item(item, shader_source, streaming_headroom)
+        Self::from_item(item, shader_source, streaming_headroom, false)
+    }
+
+    /// Capture only this window's compositor surface. Reuse only the keyed native
+    /// target; every call creates a new session and never retains pixels.
+    pub(crate) fn new_privacy_window(window_id: u32, pid: u32) -> Result<Self> {
+        let item = privacy_window_item(window_id, pid)?;
+        let result = Self::from_item(item, false, false, true);
+        if result.is_err() {
+            privacy_window_items()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .retain(|entry| entry.window_id != window_id || entry.pid != pid);
+        }
+        result
     }
 
     fn from_item(
         item: GraphicsCaptureItem,
         shader_source: bool,
         streaming_headroom: bool,
+        window_surface: bool,
     ) -> Result<Self> {
         let d3d = acquire_d3d()?;
         let item_size = item
@@ -827,6 +906,16 @@ impl PersistentCapture {
                 .store(requested_fps, Ordering::Relaxed);
         }
 
+        // A static window may only deliver its initial frame. Arm the copy
+        // before starting the fresh session, as in CLI 0.4.58.
+        if window_surface {
+            latest
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .demand
+                .request(false);
+        }
         if let Err(e) = session.StartCapture() {
             cleanup_init_failure(Some(&session));
             return Err(anyhow!("StartCapture failed: {}", e));
@@ -847,6 +936,7 @@ impl PersistentCapture {
             native_interval_capability,
             native_interval_update: Mutex::new(()),
             streaming_headroom,
+            window_surface,
             closed,
             stopped: AtomicBool::new(false),
         })
@@ -1537,7 +1627,9 @@ impl PersistentCapture {
         // unrelated displays and can turn capture pressure into dropped evidence.
         for pixel in rgba.pixels_mut() {
             pixel.0.swap(0, 2);
-            pixel[3] = 255;
+            if !self.window_surface {
+                pixel[3] = 255;
+            }
         }
         Ok(DynamicImage::ImageRgba8(rgba))
     }

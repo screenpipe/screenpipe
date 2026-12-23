@@ -30,7 +30,10 @@ struct PolicyMetadata {
     pid: u32,
     app_name: String,
 }
-fn wide_text(mut read: impl FnMut(&mut [u16]) -> i32, capacity: usize) -> Result<String> {
+pub(super) fn wide_text(
+    mut read: impl FnMut(&mut [u16]) -> i32,
+    capacity: usize,
+) -> Result<String> {
     let mut buffer = vec![0; capacity.max(1)];
     unsafe { SetLastError(ERROR_SUCCESS) };
     let length = read(&mut buffer);
@@ -47,7 +50,7 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     true.into()
 }
 
-fn enumerate_hwnds() -> Result<Vec<HWND>> {
+pub(super) fn enumerate_hwnds() -> Result<Vec<HWND>> {
     let mut ids = Vec::new();
     unsafe {
         EnumWindows(
@@ -394,7 +397,7 @@ pub(super) async fn capture_filtered(
     let permit = tokio::time::timeout(Duration::from_secs(1), privacy.gate.clone().acquire_owned())
         .await
         .map_err(|_| anyhow!("window-filtered capture is still busy"))??;
-    if filters.streaming_mode() {
+    if filters.streaming_mode() && !filters.requires_verified_capture() {
         let geometry = monitor.streaming_geometry();
         if filters.uses_streaming_gpu() {
             let privacy = privacy.clone();
@@ -514,22 +517,31 @@ pub(super) async fn capture_filtered(
             .map_err(|_| anyhow!("privacy session mutex poisoned"))?
             .streaming
             .take();
-        let before = snapshot_masks(&geometry, &filters, sources, &excluded_ids)
-            .context("observe Windows exclusions before display capture")?;
-        // The one-shot monitor API requests a fresh full-display image. A cached
-        // image from before the policy observation could contain an old exclusion.
-        let image = monitor
-            .capture_image_blocking(false)
-            .context("capture Windows display")?;
-        let captured_at = chrono::Utc::now();
-        let after = snapshot_masks(&geometry, &filters, sources, &excluded_ids)
-            .context("observe Windows exclusions after display capture")?;
+        let (image, captured_at) = if filters.requires_verified_capture() {
+            let image =
+                super::strict_windows::capture(&geometry, &filters, sources, &excluded_ids)?;
+            (image, chrono::Utc::now())
+        } else {
+            let before = snapshot_masks(&geometry, &filters, sources, &excluded_ids)
+                .context("observe Windows exclusions before display capture")?;
+            // The one-shot monitor API requests a fresh full-display image. A cached
+            // image from before the policy observation could contain an old exclusion.
+            let image = monitor
+                .capture_image_blocking(false)
+                .context("capture Windows display")?;
+            let captured_at = chrono::Utc::now();
+            let after = snapshot_masks(&geometry, &filters, sources, &excluded_ids)
+                .context("observe Windows exclusions after display capture")?;
+            (
+                redact_observed_display(image, &before, &after)?,
+                captured_at,
+            )
+        };
         anyhow::ensure!(
             Arc::ptr_eq(&geometry, &monitor.streaming_geometry())
                 && (image.width(), image.height()) == (geometry.width, geometry.height),
             "monitor geometry changed during Windows display capture"
         );
-        let image = redact_observed_display(image, &before, &after)?;
         Ok(super::CapturedPixels {
             image,
             snapshot_image: None,
@@ -714,6 +726,43 @@ mod tests {
                 .sum::<u32>(),
             14
         );
+    }
+
+    // Run on an unlocked, single-monitor desktop with exactly one maximized
+    // browser showing https://example.com/ and no overlays. Run once with
+    // Chrome, then Edge. The center of the page is light on the default theme.
+    #[tokio::test]
+    #[ignore = "requires a maximized Chrome or Edge window on example.com"]
+    async fn strict_browser_pixels_follow_url_and_window_rules() {
+        let mut displays = xcap::Monitor::all().unwrap();
+        assert_eq!(displays.len(), 1);
+        let monitor = SafeMonitor::new(displays.pop().unwrap());
+        let app = std::env::var("SCREENPIPE_TEST_BROWSER").unwrap_or_else(|_| "Chrome".into());
+        for (block, visible) in [
+            (None, true),
+            (Some("news.ycombinator.com"), true),
+            (Some("example.com"), false),
+            (None, true),
+        ] {
+            let blocked: Vec<String> = block.into_iter().map(str::to_owned).collect();
+            let filters = WindowFilters::new(&[], std::slice::from_ref(&app), &blocked)
+                .with_strict_capture_privacy(true);
+            let frame = crate::screenshot_privacy::capture_monitor_frame_filtered(
+                &monitor,
+                &filters,
+                ExclusionSources::default(),
+                &[],
+                false,
+            )
+            .await
+            .expect("strict Windows capture");
+            let image = frame.image.to_rgb8();
+            let (w, h) = image.dimensions();
+            let lit = (h / 3..2 * h / 3).any(|y| {
+                (w / 3..2 * w / 3).any(|x| image.get_pixel(x, y).0.iter().any(|v| *v > 16))
+            });
+            assert_eq!(lit, visible, "{app} with blocked site {block:?}");
+        }
     }
 
     #[tokio::test]
