@@ -482,9 +482,7 @@ pub(super) async fn source(
                 Some(&native.queue),
             )
             .map_err(|e| anyhow!("screenshot stream add output: {e:?}"))?;
-        native
-            .stream
-            .start()
+        crate::capture_access::start(&native.stream)
             .await
             .map_err(|e| anyhow!("screenshot stream start: {e:?}"))?;
         {

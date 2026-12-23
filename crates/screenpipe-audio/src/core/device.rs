@@ -424,6 +424,11 @@ where
 /// Gets the ScreenCaptureKit host with retry mechanism
 #[cfg(target_os = "macos")]
 async fn get_screen_capture_host() -> Result<cpal::Host> {
+    if !screenpipe_core::permissions::screen_capture_preflight() {
+        return Err(anyhow!(
+            "ScreenCaptureKit audio waiting for Screen Recording permission"
+        ));
+    }
     // necessary hack because this is unreliable, especially during Metal/GPU init
     with_retry(
         || async {
