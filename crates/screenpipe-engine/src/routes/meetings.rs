@@ -664,7 +664,9 @@ pub(crate) async fn get_meeting_transcript_handler(
             )
         })?;
 
-    state.meeting_voices.apply(&meeting, &mut segments, &state.history_access);
+    state
+        .meeting_voices
+        .apply(&meeting, &mut segments, &state.history_access);
     Ok(JsonResponse(segments))
 }
 
