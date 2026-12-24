@@ -1608,6 +1608,7 @@ impl DatabaseManager {
     /// - `title`         = first non-empty, preferring the survivor
     /// - `attendees`     = comma-separated union with dedup (first occurrence wins)
     /// - `note`          = non-empty notes joined by a blank line, in `meeting_start` order
+    /// - live transcript segments are moved to the survivor before source rows are deleted
     ///
     /// Non-survivor rows are deleted at the end. Without this, merging silently
     /// dropped any title/notes/attendees the user wrote on the rows that
@@ -1721,6 +1722,27 @@ impl DatabaseManager {
         .bind(survivor_id)
         .execute(&mut **tx.conn())
         .await?;
+
+        // Live transcript item IDs are scoped to their original meeting
+        // stream. Different meetings commonly reuse the same provider item
+        // IDs, but the table's unique key is scoped by meeting_id. Preserve
+        // every source row by namespacing its item ID as it moves to the
+        // survivor, before deleting the source meetings (which cascade rows).
+        for loser_id in rows
+            .iter()
+            .map(|r| r.id)
+            .filter(|&id| id != survivor_id)
+        {
+            sqlx::query(
+                "UPDATE meeting_transcript_segments \
+                 SET item_id = 'merged:' || meeting_id || ':' || item_id, meeting_id = ?1 \
+                 WHERE meeting_id = ?2",
+            )
+            .bind(survivor_id)
+            .bind(loser_id)
+            .execute(&mut **tx.conn())
+            .await?;
+        }
 
         // Delete the non-survivor rows that actually existed in the fetched set.
         let losers: Vec<i64> = rows
