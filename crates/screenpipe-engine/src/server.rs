@@ -166,6 +166,7 @@ fn search_query_concurrency(read_pool_max: u32) -> usize {
 pub struct AppState {
     pub db: Arc<DatabaseManager>,
     pub history_access: HistoryAccessPolicy,
+    pub meeting_voices: crate::meeting_voices::VoiceLabels,
     pub audio_manager: Arc<AudioManager>,
     pub app_start_time: DateTime<Utc>,
     pub screenpipe_dir: PathBuf,
@@ -258,6 +259,7 @@ pub struct SCServer {
     /// Rolling history policy. Standalone/headless construction is unrestricted;
     /// the consumer desktop app explicitly supplies its live account policy.
     pub history_access: HistoryAccessPolicy,
+    pub meeting_voices: crate::meeting_voices::VoiceLabels,
     addr: SocketAddr,
     audio_manager: Arc<AudioManager>,
     screenpipe_dir: PathBuf,
@@ -386,6 +388,7 @@ impl SCServer {
             workflow_catalog_dir: None,
             db,
             history_access: HistoryAccessPolicy::unrestricted(),
+            meeting_voices: Default::default(),
             addr,
             screenpipe_dir,
             vision_disabled,
@@ -858,6 +861,7 @@ impl SCServer {
         let app_state = Arc::new(AppState {
             db: protected_db.clone(),
             history_access: self.history_access.clone(),
+            meeting_voices: self.meeting_voices.clone(),
             audio_manager: self.audio_manager.clone(),
             app_start_time: Utc::now(),
             screenpipe_dir: self.screenpipe_dir.clone(),

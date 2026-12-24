@@ -31,6 +31,7 @@ export const audioSearchIndex: SettingsField[] = [
   { label: msg("Capture audio", {}), keywords: ["continuous", "meetings only"] },
   { label: msg("Transcription engine", {}), keywords: ["whisper", "cloud", "stt"] },
   { label: msg("Max batch duration (seconds)", {}), keywords: ["batch", "timeout", "openai", "retranscription"], conditional: true },
+  { label: msg("Recognize meeting speakers", {}), keywords: ["voice", "match", "calendar"], conditional: true },
   { label: msg("Live meeting notes", {}), keywords: ["captions", "meeting", "live"], conditional: true },
   { label: msg("Append typed text to note", {}), keywords: ["note", "append"], conditional: true },
   { label: msg("Automatic meeting detection", {}), keywords: ["zoom", "teams", "meet"], conditional: true },
@@ -3395,6 +3396,26 @@ Your screen is a pipe. Everything you see, hear, and type flows through it. Scre
                     preference is preserved.
                   </p>
                 )}
+              </div>
+            )}
+            {isMacOS && (
+              <div className="mt-2.5 pt-2.5 border-t border-border/50 flex items-center justify-between gap-4">
+                <label htmlFor="matchMeetingVoices" className="text-xs">
+                  {ui("Recognize meeting speakers")}
+                  <span className="block text-muted-foreground mt-1">
+                    {settings.user?.email || settings.matchMeetingVoices
+                      ? ui("Match voices from recent one-on-ones to calendar guests on this Mac. Turn off to clear matches.")
+                      : ui("Sign in to match your email to calendar invitations.")}
+                  </span>
+                </label>
+                <Switch
+                  id="matchMeetingVoices"
+                  checked={settings.matchMeetingVoices ?? false}
+                  disabled={!settings.matchMeetingVoices && !settings.user?.email}
+                  onCheckedChange={(checked) =>
+                    handleSettingsChange({ matchMeetingVoices: checked }, false)
+                  }
+                />
               </div>
             )}
           </CardContent>
