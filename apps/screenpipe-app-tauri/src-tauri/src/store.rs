@@ -1611,10 +1611,6 @@ pub struct SettingsStore {
     /// An explicit account binding must match the current user; None uses the device default.
     #[serde(rename = "remoteLogCollectionUserId", default)]
     pub remote_log_collection_user_id: Option<String>,
-    /// Timeline overlay mode: "fullscreen" (floating panel above everything) or
-    /// "window" (normal resizable window with title bar).
-    #[serde(rename = "overlayMode", default = "default_overlay_mode")]
-    pub overlay_mode: String,
     /// Legacy inverse overlay preference, retained only for settings-file compatibility.
     /// New capture behavior is controlled by `hide_overlay_in_screen_recording` below.
     #[serde(rename = "showOverlayInScreenRecording", default)]
@@ -1708,17 +1704,6 @@ fn default_overlay_anchor() -> String {
 
 fn default_ui_theme() -> String {
     "system".to_string()
-}
-
-fn default_overlay_mode() -> String {
-    #[cfg(target_os = "macos")]
-    {
-        "fullscreen".to_string()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        "window".to_string()
-    }
 }
 
 #[derive(Serialize, Deserialize, Type, Clone, Default)]
@@ -2158,6 +2143,7 @@ Rules:
 
         // App-specific defaults override RecordingSettings::default() where needed.
         let mut recording = screenpipe_config::RecordingSettings {
+            pause_on_drm_content: true,
             enable_semantic_context: true,
             audio_transcription_engine: "whisper-large-v3-turbo-quantized".to_string(),
             monitor_ids: vec!["default".to_string()],
@@ -2193,10 +2179,7 @@ Rules:
             platform: "unknown".to_string(),
             disabled_shortcuts: vec![],
             user: User::default(),
-            #[cfg(target_os = "windows")]
-            show_screenpipe_shortcut: "Alt+S".to_string(),
-            #[cfg(not(target_os = "windows"))]
-            show_screenpipe_shortcut: "Super+Ctrl+S".to_string(),
+            show_screenpipe_shortcut: crate::shortcuts::DEFAULT_OPEN_SHORTCUT.to_string(),
             #[cfg(target_os = "windows")]
             start_recording_shortcut: "Alt+Shift+U".to_string(),
             #[cfg(not(target_os = "windows"))]
@@ -2244,10 +2227,6 @@ Rules:
             enhanced_ai: false,
             remote_log_collection_enabled: true,
             remote_log_collection_user_id: None,
-            #[cfg(target_os = "macos")]
-            overlay_mode: "fullscreen".to_string(),
-            #[cfg(not(target_os = "macos"))]
-            overlay_mode: "window".to_string(),
             show_overlay_in_screen_recording: false,
             hide_overlay_in_screen_recording: false,
             hide_app_in_screen_share: true,
@@ -2280,6 +2259,22 @@ impl SettingsStore {
                 obj.remove("enableUiEvents");
             } else if let Some(v) = obj.remove("enableUiEvents") {
                 obj.insert("enableAccessibility".to_string(), v);
+            }
+
+            #[cfg(target_os = "macos")]
+            if !obj.contains_key("openScreenpipeShortcutMigrated") {
+                use crate::shortcuts::{parse_shortcut, DEFAULT_OPEN_SHORTCUT};
+                let old = parse_shortcut("Control+Super+S").ok();
+                let new = parse_shortcut(DEFAULT_OPEN_SHORTCUT).ok();
+                let current = obj.get("showScreenpipeShortcut").and_then(Value::as_str);
+                let taken = obj.iter().any(|(key, value)| {
+                    key != "showScreenpipeShortcut" && key.ends_with("Shortcut")
+                        && value.as_str().and_then(|v| parse_shortcut(v).ok()) == new
+                });
+                if !taken && current.and_then(|v| parse_shortcut(v).ok()) == old {
+                    obj.insert("showScreenpipeShortcut".into(), Value::from(DEFAULT_OPEN_SHORTCUT));
+                }
+                obj.insert("openScreenpipeShortcutMigrated".into(), Value::Bool(true));
             }
 
             // Temporary one-time migration: disable restart notifications for all
@@ -2450,6 +2445,9 @@ impl SettingsStore {
         if let Some(managed) = self.extra.get("enterpriseManagedSettings") {
             crate::enterprise::managed_settings::apply_exclusions(&mut settings, managed);
         }
+        // Desktop always pauses for protected windows, even with a legacy
+        // opt-out or a cached enterprise policy, before the webview starts.
+        settings.pause_on_drm_content = true;
         // App context is built in, even for old stores with the toggle off.
         // The remote emergency shutoff below still takes precedence.
         settings.enable_semantic_context = true;
@@ -2865,33 +2863,6 @@ fn migrate_timeline_visibility_to_sidebar(
     true
 }
 
-const WINDOWS_TIMELINE_WINDOW_MODE_MIGRATION: &str =
-    "windowsTimelineWindowModeMigrationV1";
-
-/// Move existing Windows installs off the legacy borderless fullscreen overlay.
-///
-/// The marker makes this a one-time migration: after the first upgraded launch,
-/// users can explicitly switch back to fullscreen without being overridden again.
-fn migrate_windows_timeline_to_window_mode(settings: &mut SettingsStore) -> bool {
-    if settings
-        .extra
-        .get(WINDOWS_TIMELINE_WINDOW_MODE_MIGRATION)
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return false;
-    }
-
-    if settings.overlay_mode == "fullscreen" {
-        settings.overlay_mode = "window".to_string();
-    }
-    settings.extra.insert(
-        WINDOWS_TIMELINE_WINDOW_MODE_MIGRATION.to_string(),
-        Value::Bool(true),
-    );
-    true
-}
-
 /// Enable diagnostics once for existing installs. Later opt-outs stay off.
 fn migrate_remote_logs_default_enabled(settings: &mut SettingsStore) -> bool {
     const MARKER: &str = "remoteLogsDefaultEnabledV1";
@@ -3114,14 +3085,14 @@ pub fn init_store(app: &AppHandle) -> Result<SettingsStore, String> {
         should_save = true;
     }
 
-    if cfg!(target_os = "windows")
-        && can_run_settings_migrations
-        && migrate_windows_timeline_to_window_mode(&mut store)
-    {
-        tracing::info!(
-            "settings migration: selected window mode for the Windows timeline overlay"
-        );
-        should_save = true;
+    if can_run_settings_migrations {
+        if !store.recording.pause_on_drm_content {
+            store.recording.pause_on_drm_content = true;
+            should_save = true;
+        }
+        // Retired fields otherwise round-trip through the flattened extras.
+        should_save |= store.extra.remove("overlayMode").is_some();
+        should_save |= store.extra.remove("windowsTimelineWindowModeMigrationV1").is_some();
     }
 
     if !managed_mode
@@ -3437,6 +3408,19 @@ mod fatal_alert_tests {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn desktop_always_pauses_capture_for_protected_windows() {
+        let mut store = SettingsStore::default();
+        assert!(store.recording.pause_on_drm_content);
+        store.recording.pause_on_drm_content = false;
+        store.extra.insert(
+            "enterpriseManagedSettings".into(),
+            json!({ "pauseOnDrmContent": false }),
+        );
+        let config = store.to_recording_config(std::env::temp_dir());
+        assert!(config.pause_on_drm_content);
+    }
 
     const FALLBACK_ENGINE: &str = "whisper-large-v3-turbo-quantized";
 
@@ -3777,40 +3761,6 @@ mod tests {
         assert_eq!(
             settings.extra["sidebarNavLayout"]["hidden"],
             serde_json::json!(["timeline"])
-        );
-    }
-
-    #[test]
-    fn windows_timeline_migration_moves_legacy_fullscreen_to_window_once() {
-        let mut settings = SettingsStore {
-            overlay_mode: "fullscreen".to_string(),
-            ..Default::default()
-        };
-
-        assert!(migrate_windows_timeline_to_window_mode(&mut settings));
-        assert_eq!(settings.overlay_mode, "window");
-        assert_eq!(
-            settings.extra.get(WINDOWS_TIMELINE_WINDOW_MODE_MIGRATION),
-            Some(&Value::Bool(true))
-        );
-
-        settings.overlay_mode = "fullscreen".to_string();
-        assert!(!migrate_windows_timeline_to_window_mode(&mut settings));
-        assert_eq!(settings.overlay_mode, "fullscreen");
-    }
-
-    #[test]
-    fn windows_timeline_migration_marks_existing_window_mode_complete() {
-        let mut settings = SettingsStore {
-            overlay_mode: "window".to_string(),
-            ..Default::default()
-        };
-
-        assert!(migrate_windows_timeline_to_window_mode(&mut settings));
-        assert_eq!(settings.overlay_mode, "window");
-        assert_eq!(
-            settings.extra.get(WINDOWS_TIMELINE_WINDOW_MODE_MIGRATION),
-            Some(&Value::Bool(true))
         );
     }
 
@@ -5575,6 +5525,28 @@ mod tests {
     }
 
     // ---- Existing tests ----
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_screenpipe_shortcut_migrates_once_without_stealing_custom_bindings() {
+        for old in ["Super+Ctrl+S", "Control+Super+S"] {
+            let mut settings = SettingsStore::sanitize_legacy_fields(json!({
+                "showScreenpipeShortcut": old,
+                "disabledShortcuts": ["showScreenpipeShortcut"],
+            }));
+            assert_eq!(settings["showScreenpipeShortcut"], "Super+Shift+S");
+            assert_eq!(settings["disabledShortcuts"], json!(["showScreenpipeShortcut"]));
+            settings["showScreenpipeShortcut"] = json!(old);
+            assert_eq!(SettingsStore::sanitize_legacy_fields(settings)["showScreenpipeShortcut"], old);
+        }
+        for settings in [
+            json!({"showScreenpipeShortcut": "Super+Alt+G"}),
+            json!({"showScreenpipeShortcut": "Control+Super+S", "searchShortcut": "Shift+Cmd+S"}),
+        ] {
+            let migrated = SettingsStore::sanitize_legacy_fields(settings.clone());
+            assert_eq!(migrated["showScreenpipeShortcut"], settings["showScreenpipeShortcut"]);
+        }
+    }
 
     #[test]
     fn test_sanitize_legacy_fields_does_not_panic() {

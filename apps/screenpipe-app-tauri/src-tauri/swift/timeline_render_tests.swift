@@ -399,6 +399,32 @@ private func testKeyboard() {
     expect(TimelineActionBridge.shared.drainEmitted().contains("close_window"),
            "escape with nothing to dismiss asks to close the window")
 
+    let previousFilterRequest = model.filterRequest
+    expect(handler.handle(TimelineKeyEvent(keyCode: 3, characters: "f")), "F opens filters")
+    expect(model.filterRequest == previousFilterRequest + 1, "F requests the facet panel")
+    expect(!handler.handle(TimelineKeyEvent(keyCode: 3, characters: "f", command: true)),
+           "Find is not intercepted by the filter shortcut")
+
+    let captions = model.showSubtitles
+    expect(handler.handle(TimelineKeyEvent(keyCode: 8, characters: "c")), "C is consumed")
+    expect(model.showSubtitles != captions, "C toggles captions")
+    expect(!handler.handle(TimelineKeyEvent(keyCode: 8, characters: "c", control: true)), "Control-C passes through")
+    let zoom = model.zoom.target
+    _ = handler.handle(TimelineKeyEvent(keyCode: 24, characters: "="))
+    expect(model.zoom.target > zoom, "equals zooms in")
+    _ = handler.handle(TimelineKeyEvent(keyCode: 27, characters: "-"))
+    expectEqual(model.zoom.target, zoom, "minus zooms back out")
+    _ = handler.handle(TimelineKeyEvent(keyCode: 15, characters: "r"))
+    expect(model.selection != nil, "R selects a range")
+    model.clearSelection()
+    _ = TimelineActionBridge.shared.drainEmitted()
+    _ = handler.handle(TimelineKeyEvent(keyCode: 44, characters: "/", command: true))
+    _ = handler.handle(TimelineKeyEvent(keyCode: 43, characters: ",", command: true))
+    _ = handler.handle(TimelineKeyEvent(keyCode: 2, characters: "d"))
+    let tools = TimelineActionBridge.shared.drainEmitted()
+    expect(tools.contains("open_settings") && tools.contains("open_shortcuts"), "settings and shortcut keys route separately")
+    expect(tools.contains { $0.hasPrefix("open_daily_summary:") }, "D opens the daily summary")
+
     // `/` opens search and clears filters, matching the webview.
     model.applyFilter(\.appName, "Slack")
     _ = TimelineActionBridge.shared.drainEmitted()
@@ -935,6 +961,114 @@ private func testTagToolbarRenders(shots: String) {
 }
 
 @MainActor
+private func testZoomRow(shots: String) {
+    let model = populatedModel()
+    for target in [TimelineGeometry.minZoom, 1, TimelineGeometry.maxZoom] {
+        model.zoom.target = target
+        let row = TimelineZoomRow(model: model).foregroundStyle(Color.white).background(TimelineTheme.charcoal)
+        guard let rep = render(row, size: CGSize(width: 118, height: 32)) else {
+            failures.append("could not render zoom row")
+            return
+        }
+        write(rep, to: shots, name: "zoom-\(Int(target * 100))")
+        // The symbols have different heights. Their centers must line up.
+        let scale = rep.pixelsWide / 118
+        func center(_ start: Int) -> CGFloat {
+            var rows = [Int]()
+            for y in 0..<rep.pixelsHigh {
+                if (start * scale..<(start + 32) * scale).contains(where: {
+                    (rep.colorAt(x: $0, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 0) > 0.2
+                }) { rows.append(y) }
+            }
+            guard let first = rows.first, let last = rows.last else { return -100 }
+            return CGFloat(first + last + 1) / CGFloat(2 * scale)
+        }
+        for start in [0, 43, 86] {
+            expect(abs(center(start) - 16) <= 2, "center the zoom controls at target \(target), x=\(start)")
+        }
+    }
+}
+
+@MainActor
+private func testPanelAppearance(shots: String) {
+    let previous = NSApp.appearance
+    defer { NSApp.appearance = previous }
+    let model = populatedModel()
+    for dark in [false, true] {
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let panel = TimelineMeetingBrowser(model: model, presented: .constant(true))
+        guard let rep = render(panel, size: CGSize(width: 470, height: 720)),
+              let pixel = rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB) else {
+            failures.append("could not inspect meeting panel appearance")
+            return
+        }
+        write(rep, to: shots, name: dark ? "meetings-dark" : "meetings-light")
+        expect(dark ? pixel.redComponent < 0.25 : pixel.redComponent > 0.85,
+               "meeting panel follows the app appearance over the dark canvas")
+    }
+}
+
+@MainActor
+private func testPopoverEditorRelease() {
+    // Exercise the real close notification without activating a desktop window.
+    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 380, height: 300),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    let host = NSHostingController(rootView: TimelineMeetingBrowser(
+        model: populatedModel(), presented: .constant(true)).endEditingBeforePopoverCloses())
+    let popover = NSPopover()
+    popover.contentViewController = host
+    window.contentViewController = host
+    host.view.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+    let field = NSTextField(frame: CGRect(x: 0, y: 0, width: 160, height: 24))
+    host.view.addSubview(field)
+    field.selectText(nil)
+    guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else {
+        failures.append("could not focus the popover field editor")
+        return
+    }
+    NotificationCenter.default.post(name: NSPopover.willCloseNotification, object: popover)
+    expect(window.firstResponder !== editor, "release the active field editor before the window is torn down")
+    window.makeFirstResponder(nil)
+}
+
+@MainActor
+private func testDiscoveryPanels(shots: String) {
+    let model = populatedModel()
+    let deadline = Date().addingTimeInterval(3)
+    while model.meetingDetectionPasses == 0 && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+    expect(!model.meetings.isEmpty, "fixture calls reach the meeting browser")
+    if let meeting = model.meetings.first { model.setIndex(meeting.frameIndexRange.upperBound) }
+    guard let calls = render(TimelineMeetingBrowser(model: model, presented: .constant(true)),
+                             size: CGSize(width: 470, height: 720)),
+          let filters = render(TimelineFilterPicker(model: model, presented: .constant(true)),
+                               size: CGSize(width: 380, height: 380)) else {
+        failures.append("timeline discovery panels did not render")
+        return
+    }
+    write(calls, to: shots, name: "meetings")
+    if var call = model.meetings.first {
+        model.filters.appName = "Finder"
+        model.filters.meetingId = call.id
+        if let selected = render(TimelineFilterPicker(model: model, presented: .constant(true)),
+                                 size: CGSize(width: 380, height: 380)) {
+            write(selected, to: shots, name: "filters-selected")
+        }
+        call.speakers = ["Ada", "Sam", "Jo"]
+        let title = TimelineFilterPicker.meetingLabel(call)
+        expect(title.contains("Ada, Sam +1"), "long meeting rosters collapse")
+        expect(title.contains("\(call.durationMinutes) \(uiText("min"))"), "meeting length in filter")
+        call.speakers = []
+        expect(!TimelineFilterPicker.meetingLabel(call).hasSuffix(" · "), "anonymous meeting label")
+    }
+    write(filters, to: shots, name: "filters")
+    expect(stats(calls).nonBackgroundRatio > 0.01, "meeting actions are visible")
+    expect(stats(filters).nonBackgroundRatio > 0.01, "filter controls are visible")
+}
+
+@MainActor
 private func testTranscriptPanel(shots: String) {
     let model = populatedModel()
     // Park the playhead on the audio run so the panel has something to show.
@@ -974,6 +1108,14 @@ private func testTranscriptPanel(shots: String) {
 
 @MainActor
 private func testHoverPreviewAndPopover(shots: String) {
+    let host = NSRect(x: 100, y: 50, width: 900, height: 600)
+    let corners = TimelineWindowController.outerCorners
+    expectEqual(corners(host, host, true).rawValue.nonzeroBitCount, 4, "full canvas")
+    expect(corners(host.insetBy(dx: 10, dy: 10), host, true).isEmpty, "interior canvas stays flush")
+    let lowerLeft = NSRect(origin: host.origin, size: CGSize(width: 300, height: 200))
+    expectEqual(corners(lowerLeft, host, true), .layerMinXMaxYCorner, "flipped bottom left")
+    expectEqual(corners(lowerLeft, host, false), .layerMinXMinYCorner, "bottom left")
+
     let model = populatedModel()
 
     // The preview renders before a thumbnail arrives; it must not be blank
@@ -1111,6 +1253,17 @@ private func testScrubberLayoutMatchesHitTest() {
     model.containerWidth = 1200
     let layout = ScrubberLayout(geometry: model.geometry, viewport: model.viewport)
 
+    let horizontal: NSCursor
+    if #available(macOS 15, *) { horizontal = .columnResize } else { horizontal = .resizeLeftRight }
+    expect(ScrubberCursor.resolve(frame: 0, overBadge: false, dragging: false) === horizontal,
+           "the scrubber advertises horizontal movement")
+    expect(ScrubberCursor.resolve(frame: 0, overBadge: true, dragging: false) === NSCursor.pointingHand,
+           "app badges remain clickable")
+    expect(ScrubberCursor.resolve(frame: 0, overBadge: true, dragging: true) === horizontal,
+           "dragging across a badge keeps the horizontal cursor")
+    expect(ScrubberCursor.resolve(frame: nil, overBadge: false, dragging: false) === NSCursor.arrow,
+           "blank space uses the default cursor")
+
     // Every drawn slot must hit-test back to the frame that drew it, or clicks
     // land on a neighbour.
     for index in stride(from: model.viewport.start, to: model.viewport.end, by: 7) {
@@ -1150,6 +1303,10 @@ struct TimelineRenderTests {
 
         MainActor.assumeIsolated {
             let groups: [(String, () -> Void)] = [
+                ("zoom row", { testZoomRow(shots: shots) }),
+                ("panel appearance", { testPanelAppearance(shots: shots) }),
+                ("popover editor release", testPopoverEditorRelease),
+                ("discovery panels", { testDiscoveryPanels(shots: shots) }),
                 ("states render", { testStatesRender(shots: shots) }),
                 ("frame image fits embedded viewport", testFrameImageFitsEmbeddedViewport),
                 ("scrubber renders", { testScrubberRenders(shots: shots) }),

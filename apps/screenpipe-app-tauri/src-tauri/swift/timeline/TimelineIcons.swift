@@ -94,6 +94,16 @@ final class TimelineIconStore: ObservableObject {
         return image
     }
 
+    // A filter menu can include hundreds of domains. Reuse scrubber icons
+    // without initiating a remote lookup for every option.
+    func filterIcon(for value: String, isDomain: Bool) -> NSImage? {
+        let key = (isDomain ? "site:" : "app:") + value.lowercased()
+        if let image = icons[key] { return image }
+        guard !isDomain, let image = localAppIcon(named: value) else { return nil }
+        icons[key] = image
+        return image
+    }
+
     // MARK: Favicons
 
     func favicon(for domain: String) -> NSImage? {

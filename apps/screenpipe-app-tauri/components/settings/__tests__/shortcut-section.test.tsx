@@ -66,7 +66,7 @@ describe("ShortcutSection experimental rollout", () => {
     expect(screen.getByText("Keyboard shortcuts and hotkeys")).toBeVisible();
     expect(screen.queryByText("In app")).toBeNull();
     expect(screen.queryByText("Next chat tab")).toBeNull();
-    expect(screen.getByText("Toggle screenpipe overlay")).toBeVisible();
+    expect(screen.getByText("Open screenpipe")).toBeVisible();
   });
 
   it("shows in-app navigation commands for experimental users", () => {

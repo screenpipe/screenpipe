@@ -31,6 +31,7 @@ export const audioSearchIndex: SettingsField[] = [
   { label: msg("Capture audio", {}), keywords: ["continuous", "meetings only"] },
   { label: msg("Transcription engine", {}), keywords: ["whisper", "cloud", "stt"] },
   { label: msg("Max batch duration (seconds)", {}), keywords: ["batch", "timeout", "openai", "retranscription"], conditional: true },
+  { label: msg("Recognize meeting speakers", {}), keywords: ["voice", "match", "calendar"], conditional: true },
   { label: msg("Live meeting notes", {}), keywords: ["captions", "meeting", "live"], conditional: true },
   { label: msg("Append typed text to note", {}), keywords: ["note", "append"], conditional: true },
   { label: msg("Automatic meeting detection", {}), keywords: ["zoom", "teams", "meet"], conditional: true },
@@ -1764,7 +1765,12 @@ function HighFpsCard({
 
 type RecordingSettingsSection = "audio" | "screen";
 
-export function RecordingSettings({ section }: { section: RecordingSettingsSection }) {
+export function RecordingSettings({ section, overview, detail, onDetail }: {
+  detail?: "screen" | "audio" | "languages";
+  onDetail?: (page: "languages" | "exclusions") => void;
+  section: RecordingSettingsSection;
+  overview?: (change: (update: Partial<Pick<SettingsStore, "disableAudio" | "disableVision">>) => void, pending: boolean) => React.ReactNode;
+}) {
   const uiLanguage = useLocale();
 
   const uiMessages = useMessages();
@@ -2237,6 +2243,8 @@ export function RecordingSettings({ section }: { section: RecordingSettingsSecti
   });
 
   useEffect(() => {
+    // Opening the overview must never reconcile the user's device list.
+    if (overview && !detail) return;
     const loadDevices = async () => {
       try {
         // Fetch monitors using Tauri command
@@ -2244,7 +2252,7 @@ export function RecordingSettings({ section }: { section: RecordingSettingsSecti
         if (monitorResult.status === "error") {
           throw new Error(`Failed to fetch monitors: ${monitorResult.error}`);
         }
-        const monitors = monitorResult.data;
+        const monitors = monitorResult.data ?? [];
         console.log("monitors", monitors);
         setAvailableMonitors(monitors);
 
@@ -2253,9 +2261,11 @@ export function RecordingSettings({ section }: { section: RecordingSettingsSecti
         if (audioResult.status === "error") {
           throw new Error(`Failed to fetch audio devices: ${audioResult.error}`);
         }
-        const audioDevices = audioResult.data;
+        const audioDevices = audioResult.data ?? [];
         setAvailableAudioDevices(audioDevices);
+        if (!monitors.length || !audioResult.data) return;
 
+        if (overview) return;
         // Update monitors — match by stable ID, with backward compat for old numeric IDs
         // and fuzzy fallback when only position changed (name+resolution still match)
         const availableStableIds = monitors.map((m) => m.stableId);
@@ -2333,7 +2343,7 @@ export function RecordingSettings({ section }: { section: RecordingSettingsSecti
 
     loadDevices();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [detail]);
 
   // Enhanced validation for specific fields
   const validateDeepgramApiKey = useCallback((apiKey: string): FieldValidationResult => {
@@ -2726,6 +2736,77 @@ Your screen is a pipe. Everything you see, hear, and type flows through it. Scre
       : [...cur, term];
     handleSettingsChange({ ignoredMeetingApps: next }, true);
   };
+
+  // Keep the summary and its capture pages on the same settings write queue.
+  // The advanced screens below still own per-device tuning and diagnostics.
+  const selectClass = "max-w-[56%] rounded-md border border-border bg-muted px-2 py-1 text-sm text-foreground";
+  const line = "flex min-h-12 w-full items-center justify-between gap-3 border-b border-border/70 text-sm font-medium";
+  if (overview) return <>
+    {!detail ? overview(handleSettingsChange, hasUnsavedChanges) : (
+      <div ref={sectionRootRef} data-testid={`section-settings-${detail}`}>
+        {detail === "screen" && <>
+          <label className={line}>{ui("Screen recording")}
+            <ManagedSwitch settingKey="disableVision" checked={!settings.disableVision}
+              onCheckedChange={enabled => handleSettingsChange({ disableVision: !enabled })}/>
+          </label>
+          <label className={line}>{ui("Record")}
+            <select className={selectClass} value={settings.useAllMonitors ? "all" : settings.monitorIds.length === 1 ? settings.monitorIds[0] : "custom"}
+              onChange={event => {
+                const value = event.target.value;
+                handleSettingsChange(value === "all" ? { useAllMonitors: true } : { useAllMonitors: false, monitorIds: [value] });
+              }}>
+              <option value="all">{ui("All displays")}</option>
+              <option value="default">{ui("Main display")}</option>
+              {settings.monitorIds.length !== 1 && <option disabled value="custom">{ui("Selected displays")}</option>}
+              {availableMonitors.map(m => <option key={m.stableId} value={m.stableId}>{m.name} · {m.width} × {m.height}</option>)}
+            </select>
+          </label>
+          {onDetail && <button className={line} onClick={() => onDetail("exclusions")}>{ui("Exclusions")}<span className="text-muted-foreground">{ui("Apps & websites")} ›</span></button>}
+          <p className="my-4 text-sm text-muted-foreground">{ui("Changes apply to new recordings. Your existing timeline stays available.")}</p>
+        </>}
+        {detail === "audio" && <>
+          <label className={line}>{ui("Audio recording")}
+            <ManagedSwitch settingKey="disableAudio" checked={!settings.disableAudio}
+              onCheckedChange={enabled => handleDisableAudioChange(!enabled)}/>
+          </label>
+          <label className={line}>{ui("System default devices")}
+            <ManagedSwitch settingKey="useSystemDefaultAudio" checked={settings.useSystemDefaultAudio ?? true}
+              onCheckedChange={enabled => handleSettingsChange({ useSystemDefaultAudio: enabled })}/>
+          </label>
+          {!settings.useSystemDefaultAudio && ["input", "output"].map(kind => {
+            const devices = availableAudioDevices.filter(d => getAudioDeviceType(d.name) === kind);
+            return <div key={kind}>
+              <h3 className="mt-4 text-xs text-muted-foreground">{kind === "input" ? ui("Microphone") : ui("System audio")}</h3>
+              {!devices.length && <p className="py-2 text-sm">{ui("No devices available")}</p>}
+              {devices.map(device => <label key={device.name} className={line}>
+                {getAudioDeviceDisplayName(device.name)}
+                <Switch checked={settings.audioDevices.includes(device.name)}
+                  onCheckedChange={() => handleAudioDeviceChange(device.name)}/>
+              </label>)}
+            </div>;
+          })}
+          <button className={line} onClick={() => onDetail?.("languages")}>{ui("Languages")}<span className="text-muted-foreground">{languageTriggerLabel} ›</span></button>
+        </>}
+        {detail === "languages" && <>
+          <label className={line}>{ui("Spoken language")}
+            <select className={selectClass} value={settings.languages.length > 1 ? "multiple" : settings.languages[0] ?? ""}
+              onChange={e => handleSettingsChange({ languages: e.target.value ? [e.target.value] : [] })}>
+              <option value="">{ui("Automatic")}</option>
+              {settings.languages.length > 1 && <option disabled value="multiple">{languageTriggerLabel}</option>}
+              {supportedLanguageOptions.map(language => <option key={language.code} value={language.code}>{language.name}</option>)}
+            </select>
+          </label>
+          <p className="mt-4 text-sm text-muted-foreground">{ui("Use Automatic if you switch languages. Choose a language to improve transcription when you usually speak just one.")}</p>
+        </>}
+      </div>
+    )}
+    {hasUnsavedChanges && (
+      <Button className="sticky bottom-2 w-full" disabled={isUpdating || Object.keys(validationErrors).length > 0}
+        onClick={handleUpdate} data-testid="recording-settings-apply-restart">
+        {ui("Apply and restart recording")}
+      </Button>
+    )}
+  </>;
 
   return (
     <div
@@ -3315,6 +3396,26 @@ Your screen is a pipe. Everything you see, hear, and type flows through it. Scre
                     preference is preserved.
                   </p>
                 )}
+              </div>
+            )}
+            {isMacOS && (
+              <div className="mt-2.5 pt-2.5 border-t border-border/50 flex items-center justify-between gap-4">
+                <label htmlFor="matchMeetingVoices" className="text-xs">
+                  {ui("Recognize meeting speakers")}
+                  <span className="block text-muted-foreground mt-1">
+                    {settings.user?.email || settings.matchMeetingVoices
+                      ? ui("Match voices from recent one-on-ones to calendar guests on this Mac. Turn off to clear matches.")
+                      : ui("Sign in to match your email to calendar invitations.")}
+                  </span>
+                </label>
+                <Switch
+                  id="matchMeetingVoices"
+                  checked={settings.matchMeetingVoices ?? false}
+                  disabled={!settings.matchMeetingVoices && !settings.user?.email}
+                  onCheckedChange={(checked) =>
+                    handleSettingsChange({ matchMeetingVoices: checked }, false)
+                  }
+                />
               </div>
             )}
           </CardContent>

@@ -9,9 +9,7 @@ import {
   TimerReset,
   Plus,
   MonitorPlay,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Search,
+  Ellipsis, Settings, Star,
   Plug,
   CalendarClock,
   ListTree,
@@ -32,40 +30,28 @@ import {
 } from "@/lib/chat-storage";
 import { cn } from "@/lib/utils";
 import {
-  readLastSettingsSection,
   resolveSettingsSection,
 } from "@/lib/settings-sections";
-import {
-  DEFAULT_SIDEBAR_NAV_LAYOUT,
-  moveSidebarNavItem,
-  normalizeSidebarNavLayout,
-  resolveHiddenSidebarNavIds,
-  resolveVisibleSidebarNavIds,
-  setSidebarNavItemHidden,
-  shiftSidebarNavItem,
-  isSidebarNavLayoutDefault,
-  type SidebarNavId,
-} from "@/lib/utils/sidebar-nav-layout";
-import {
-  SidebarCustomizationMenu,
-  SidebarNavList,
-} from "@/components/sidebar-nav-list";
+import type { SidebarNavId } from "@/lib/utils/sidebar-nav-layout";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { CommandPalette } from "@/components/command-palette";
 import { useToast } from "@/components/ui/use-toast";
 import { ToastAction } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
-import { AppSidebar, useSidebarContext } from "@/components/app-sidebar";
+import { useSidebarContext } from "@/components/app-sidebar";
 import { AnnualPlanBanner } from "@/components/annual-plan-banner";
 import { UpdateBanner } from "@/components/update-banner";
 import { usePlatform } from "@/lib/hooks/use-platform";
 import { useIsFullscreen } from "@/lib/hooks/use-is-fullscreen";
 import { FeedbackSection } from "@/components/settings/feedback-section";
 import { PipeStoreView } from "@/components/pipe-store";
-import { ConnectionsSection } from "@/components/settings/connections-section";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { DesktopHome } from "@/components/rewind/desktop-home";
+import { SearchModal } from "@/components/rewind/search-modal";
 import { MeetingNotesSection } from "@/components/meeting-notes";
 import { StandaloneChat } from "@/components/standalone-chat";
 import { MemoryStatusNotice } from "@/components/memory-status-notice";
-import { ChatSidebar } from "@/components/chat-sidebar";
+
 import { ChatHistoryView } from "@/components/chat/chat-history-view";
 import { mountPiEventRouter } from "@/lib/stores/pi-event-router";
 import { mountPipeRunRecorder } from "@/lib/events/pipe-run-recorder";
@@ -74,6 +60,8 @@ import { useRecordingStorage } from "@/lib/hooks/use-recording-storage";
 import { RecordingStatus, type RecordingDevice } from "@/components/recording-status";
 import { getRecordingAttention } from "@/lib/recording-attention";
 import { StarredTimeline } from "@/components/starred-sessions/starred-timeline";
+import { StarredSessionsDialog } from "@/components/starred-sessions/session-history";
+import { TimelineSettings } from "@/components/rewind/timeline/settings-overlay";
 import Timeline from "@/components/rewind/timeline";
 import {
   NativeTimeline,
@@ -85,8 +73,6 @@ import { listen } from "@tauri-apps/api/event";
 import { useSettings } from "@/lib/hooks/use-settings";
 import { useHealthCheck } from "@/lib/hooks/use-health-check";
 import { storeUpdatesEnabled, useStorePipeUpdates } from "@/lib/hooks/use-store-pipe-updates";
-import { useRunningPipes } from "@/lib/hooks/use-running-pipes";
-import { isLocalWorkflowTask } from "@/lib/workflows/task-names";
 import { commands } from "@/lib/utils/tauri";
 import { getE2eSeedFlags } from "@/lib/e2e/native";
 import { shouldAcceptTitleSource } from "@/lib/utils/chat-title";
@@ -97,7 +83,6 @@ import {
 } from "@/lib/chat-utils";
 import { useManagedPolicy } from "@/lib/hooks/use-managed-policy";
 import { useTauriEvent } from "@/lib/hooks/use-tauri-event";
-import { PipeActivityIndicator } from "@/components/pipe-activity-indicator";
 import FirstRunGuide from "@/components/onboarding/first-run-guide";
 import {
   consumeFirstRunGuidePending,
@@ -153,12 +138,16 @@ const TRIAL_ACTIVATION_ALLOWED_SECTIONS = new Set<MainSection>([
   "timeline",
   "connections",
 ]);
-type ConnectionFocusRequest = {
-  id: string | null;
-  category: string | null;
-  scopeVariant: string | null;
-  requestId: number;
-};
+
+function connectionSettingsUrl(focus: URLSearchParams | Record<string, unknown>, from?: string) {
+  const params = new URLSearchParams({ section: "connections" });
+  if (from) params.set("from", from);
+  for (const key of ["connectionId", "category", "scopeVariant"]) {
+    const value = focus instanceof URLSearchParams ? focus.get(key) : focus[key];
+    if (typeof value === "string" && value) params.set(key, value);
+  }
+  return `/settings?${params}`;
+}
 
 // All valid URL sections for the home page
 const ALL_SECTIONS = [
@@ -208,6 +197,8 @@ function HomeContent() {
   );
   const { isMac } = usePlatform();
   const experimentalFeaturesEnabled = useExperimentalFeaturesEnabled();
+  const [starredOpen, setStarredOpen] = useState(false);
+  const [timelineSettings, setTimelineSettings] = useState<URLSearchParams>();
   const [shortcutGuideOpen, setShortcutGuideOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   // In fullscreen, macOS hides the traffic lights — collapse the
@@ -215,7 +206,7 @@ function HomeContent() {
   const isFullscreen = useIsFullscreen();
   const reserveTrafficLights = isMac && !isFullscreen;
   const [activeSection, setActiveSection] = useQueryState("section", {
-    defaultValue: "home",
+    defaultValue: "timeline",
     // Sidebar sections are navigation, not disposable filter state. Keeping
     // each user-visible section in browser history lets the native trackpad
     // gesture preview and restore the UI the user actually came from.
@@ -228,6 +219,11 @@ function HomeContent() {
     },
     serialize: (value) => value,
   });
+  const [homeOpen, setHomeOpen] = useState(() => {
+    const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+    return activeSection === "timeline" && !["timestamp", "frameId", "starred", "meetingId", "reviewRequest"].some(key => params.has(key));
+  });
+  const [homeMeeting, setHomeMeeting] = useState<number | null>(null);
   const [activityReturnVisible, setActivityReturnVisible] = useState(false);
   const previousSectionRef = useRef(activeSection);
   const returnToActivity = useCallback(() => {
@@ -245,14 +241,6 @@ function HomeContent() {
       setActivityReturnVisible(false);
     }
   }, [activeSection, activityReturnVisible]);
-  const [connectionFocusRequest, setConnectionFocusRequest] = useState<ConnectionFocusRequest | null>(null);
-  const [connectionCategory, setConnectionCategory] = useQueryState("category");
-  useEffect(() => {
-    if (activeSection === "connections" && connectionCategory === "Calendar") {
-      setConnectionFocusRequest({ id: null, category: "Calendar", scopeVariant: null, requestId: Date.now() });
-      void setConnectionCategory(null, { history: "replace" });
-    }
-  }, [activeSection, connectionCategory, setConnectionCategory]);
 
   useEffect(() => {
     if (!trialActivationLocked) return;
@@ -370,8 +358,6 @@ function HomeContent() {
   const workflowsAvailable = workflowsRolloutEnabled && isManagedDeploymentResolved && !trialActivationLocked;
   const workflowsActive = workflowsAvailable && requestedMode === "workflows";
   useEffect(() => { if (workflowsActive) setWorkflowsVisited(true); }, [workflowsActive]);
-  const runningPipes = useRunningPipes();
-  const runningPipeCount = runningPipes.filter(pipe => !isLocalWorkflowTask(pipe.pipeName)).length;
   const selectChatConversation = useCallback((id: string) => {
     setActiveSection("home");
     useChatStore.getState().actions.setCurrent(id);
@@ -412,9 +398,13 @@ function HomeContent() {
 
   // Redirect settings sections to the standalone settings page
   useEffect(() => {
+    if (activeSection === "connections") {
+      window.location.replace(connectionSettingsUrl(new URLSearchParams(window.location.search)));
+      return;
+    }
     const settingsSection = resolveSettingsSection(activeSection);
     if (settingsSection) {
-      router.push(`/settings?section=${settingsSection}`);
+      router.replace(settingsSection === "general" ? "/settings" : `/settings?section=${settingsSection}`);
     }
   }, [activeSection, router]);
 
@@ -562,77 +552,39 @@ function HomeContent() {
     }
   }, [activeSection]);
 
-  // Sidebar collapse state (persisted in localStorage)
   const [showRecordingControls, setShowRecordingControls] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [teamPromoDismissed, setTeamPromoDismissed] = useState(false);
-
+  const [menuOpen, setMenuOpen] = useState(false);
+  const toggleSidebar = useCallback(() => setMenuOpen(open => !open), []);
+  const handleMeetingFocusModeChange = useCallback((focused: boolean) => {
+    if (focused) setMenuOpen(false);
+  }, []);
   useEffect(() => {
-    const stored = localStorage.getItem("sidebar-collapsed");
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("recordingControls") === "1") {
+    if (new URLSearchParams(location.search).get("recordingControls") === "1") {
+      setMenuOpen(true);
       setShowRecordingControls(true);
-    } else if (stored === "true") setSidebarCollapsed(true);
-    if (localStorage.getItem("team-promo-dismissed") === "true") setTeamPromoDismissed(true);
+    }
+    const show = () => setMenuOpen(true);
+    window.addEventListener("desktop-menu", show);
+    return () => window.removeEventListener("desktop-menu", show);
   }, []);
 
-  const toggleSidebar = useCallback(() => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev;
-      localStorage.setItem("sidebar-collapsed", String(next));
-      return next;
-    });
-  }, []);
-
-  // Ephemeral collapse for focused workflows (e.g. taking notes during
-  // a meeting). Captures the user's prior sidebar state on enter and
-  // restores it on exit — never persisted to localStorage.
-  //
-  // Stable identity (no deps) so this callback doesn't re-fire the
-  // child's notify-effect every time `sidebarCollapsed` flips. The prior
-  // version had `[sidebarCollapsed]` in its deps, which meant: user
-  // hits Cmd+B in focused-meeting mode → setSidebarCollapsed(false) →
-  // callback recreated → child's "notify on selectedId/onFocusModeChange"
-  // effect re-ran with selectedId still set → setSidebarCollapsed(true).
-  // Net effect: the sidebar slammed shut every time the user tried to
-  // open it during a meeting.
-  const sidebarPrevCollapsedRef = useRef<boolean | null>(null);
-  // Assigned during render (not in an effect): read only from the meeting
-  // focus-mode handler below, never during render.
-  const sidebarCollapsedRef = useRef(sidebarCollapsed);
-  sidebarCollapsedRef.current = sidebarCollapsed;
-  const handleMeetingFocusModeChange = useCallback(
-    (focused: boolean) => {
-      if (focused) {
-        if (sidebarPrevCollapsedRef.current === null) {
-          sidebarPrevCollapsedRef.current = sidebarCollapsedRef.current;
-        }
-        setSidebarCollapsed(true);
-      } else if (sidebarPrevCollapsedRef.current !== null) {
-        const prev = sidebarPrevCollapsedRef.current;
-        sidebarPrevCollapsedRef.current = null;
-        setSidebarCollapsed(prev);
-      }
-    },
-    [],
-  );
-
-  // Cmd+B / Ctrl+B to toggle sidebar
+  // The timeline uses the former navigation shortcut for Starred moments.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (workflowsActive) return;
+      if (workflowsActive || timelineSettings) return;
       if (!matchesInAppShortcut(e, "toggle_sidebar", isMac)) return;
       e.preventDefault();
-      toggleSidebar();
+      if (activeSection === "timeline") openNavigationSection("starred");
+      else toggleSidebar();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [isMac, toggleSidebar, workflowsActive]);
+  }, [activeSection, isMac, toggleSidebar, trialActivationLocked, timelineSettings, workflowsActive]);
 
   // Cmd+N / Ctrl+N to start a new chat (matches the "New chat" sidebar button)
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (workflowsActive) return;
+      if (workflowsActive || timelineSettings) return;
       if (!matchesInAppShortcut(e, "new_chat", isMac)) return;
       e.preventDefault();
       setActiveSection("home");
@@ -644,16 +596,20 @@ function HomeContent() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [isMac, setActiveSection, startNewChat, workflowsActive]);
+  }, [isMac, setActiveSection, startNewChat, timelineSettings, workflowsActive]);
 
   // Own portal-only shortcut surfaces in the hydrated Home shell. Static
   // WKWebView exports can otherwise defer a closed dialog subtree long enough
   // for its first keyboard event to be missed.
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (workflowsActive) return;
+      if (workflowsActive || timelineSettings) return;
       if (matchesInAppShortcut(event, "command_menu", isMac)) {
         event.preventDefault();
+        if (activeSection === "timeline" && !trialActivationLocked && !starredOpen && homeMeeting === null) {
+          setHomeOpen(true);
+          return;
+        }
         if (!commandPaletteOpen) commandPaletteAnalytics.opened("keyboard");
         setCommandPaletteOpen(!commandPaletteOpen);
         return;
@@ -668,7 +624,7 @@ function HomeContent() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [commandPaletteOpen, experimentalFeaturesEnabled, isMac, workflowsActive]);
+  }, [activeSection, trialActivationLocked, starredOpen, homeMeeting, commandPaletteOpen, experimentalFeaturesEnabled, isMac, timelineSettings, workflowsActive]);
   // Fetch actual recording devices. Audio comes from /audio/device/status so
   // user-paused devices stay visible and can be resumed from the same control.
   interface AudioDeviceStatus {
@@ -1052,40 +1008,34 @@ function HomeContent() {
     setActiveSection("home");
   });
 
-  // No explicit section means "just open Settings" — reopen wherever the user
-  // last was. This entry point defaulted to `general` (auto-start, auto-update,
-  // reset onboarding), which is how that page collected 2,628 of its 3,223
-  // views as forced landings while ranking 9th of 16 on deliberate clicks.
-  const openSettings = useCallback((section: string = readLastSettingsSection()) => {
+  const openSettings = useCallback((section: string = "overview", focus: URLSearchParams | Record<string, unknown> = {}) => {
+    setMenuOpen(false);
+    if (activeSection === "timeline" && !workflowsActive) {
+      setHomeOpen(false);
+      setTimelineSettings(section === "connections"
+        ? new URL(connectionSettingsUrl(focus), window.location.origin).searchParams
+        : new URLSearchParams({ section }));
+      return;
+    }
     const chatId = activeSection === "home" ? useChatStore.getState().currentId : null;
     const fromParam = chatId ? `home:${chatId}` : activeSection;
-    router.push(`/settings?section=${section}&from=${fromParam}`);
-  }, [router, activeSection]);
-  const clearConnectionFocusRequest = useCallback(() => {
-    setConnectionFocusRequest(null);
-  }, []);
+    if (section === "connections") {
+      router.push(connectionSettingsUrl(focus, fromParam));
+      return;
+    }
+    router.push(`/settings?section=${section === "general" ? "overview" : section}&from=${encodeURIComponent(fromParam)}`);
+  }, [router, activeSection, workflowsActive]);
 
   // Listen for open-settings events from child components (e.g. connections strip)
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail;
-      const section = detail?.section ?? readLastSettingsSection();
-      // connections is a top-level main-sidebar section now, not in settings
-      if (section === "connections") {
-        setConnectionFocusRequest({
-          id: typeof detail?.connectionId === "string" ? detail.connectionId : null,
-          category: typeof detail?.category === "string" ? detail.category : null,
-          scopeVariant: typeof detail?.scopeVariant === "string" ? detail.scopeVariant : null,
-          requestId: Date.now(),
-        });
-        setActiveSection("connections");
-        return;
-      }
-      openSettings(section);
+      const section = detail?.section ?? "overview";
+      openSettings(section, detail);
     };
     window.addEventListener("open-settings", handler);
     return () => window.removeEventListener("open-settings", handler);
-  }, [openSettings, setActiveSection]);
+  }, [openSettings]);
 
   // "Try in Chat" from connections page — switch to chat view so the
   // pre-filled prompt (set by standalone-chat.tsx) becomes visible.
@@ -1094,6 +1044,16 @@ function HomeContent() {
     window.addEventListener("try-in-chat", handler);
     return () => window.removeEventListener("try-in-chat", handler);
   }, [setActiveSection]);
+
+  function openNavigationSection(id: string) {
+    setMenuOpen(false);
+    if (!trialActivationLocked && id === "recall") setHomeOpen(true);
+    if (!trialActivationLocked && id === "starred") {
+      setHomeOpen(false);
+      setStarredOpen(true);
+      return;
+    }
+  }
 
   const renderMainSection = () => {
     if (isSectionHidden(activeSection) && activeSection !== "help") {
@@ -1119,14 +1079,16 @@ function HomeContent() {
         // webview one stays as the fallback for hosts without it.
         return (
           <div className="flex h-full min-h-0 flex-col">
-            <StarredTimeline showStrip />
+
             <div className="min-h-0 flex-1">
               <NativeTimeline
+                transparentHost={isMac}
                 waitingForRecorder={waitingForRecorder}
                 fallback={
-                  <Timeline embedded onDismiss={() => { void setActiveSection("home"); }} />
+                  <Timeline embedded onOpenStarred={trialActivationLocked ? undefined : () => openNavigationSection("starred")} onDismiss={() => { void setActiveSection("home"); }} />
                 }
                 showActivityReturn={activityReturnVisible}
+                navigationSections={navigationSections}
               />
             </div>
             {trialActivationLocked &&
@@ -1149,15 +1111,7 @@ function HomeContent() {
       case "pipes":
         return <PipeStoreView />;
       case "connections":
-        return (
-          <ConnectionsSection
-            focusConnectionId={connectionFocusRequest?.id ?? null}
-            focusCategory={connectionFocusRequest?.category ?? null}
-            focusScopeVariant={connectionFocusRequest?.scopeVariant ?? null}
-            focusRequestId={connectionFocusRequest?.requestId ?? 0}
-            onFocusRequestConsumed={clearConnectionFocusRequest}
-          />
-        );
+        return null; // Legacy links redirect to Settings above.
       case "meetings":
         return (
           <MeetingNotesSection
@@ -1206,21 +1160,11 @@ function HomeContent() {
     connections: { label: ui("Connections"), icon: <Plug className="h-3.5 w-3.5" /> },
   };
 
-  const sidebarLayout = normalizeSidebarNavLayout(settings.sidebarNavLayout);
   const availableSidebarIds = (Object.keys(SIDEBAR_SECTION_DEFS) as SidebarNavId[])
     .filter((id) => !isSectionHidden(id))
     // Timeline can be turned off in Display settings — when it is, drop it from
     // the sidebar entirely (the "Timeline Disabled" placeholder was poor UX).
     .filter((id) => !(id === "timeline" && (settings.disableTimeline ?? false)));
-
-  const visibleSidebarIds = resolveVisibleSidebarNavIds(sidebarLayout, availableSidebarIds);
-  const hiddenSidebarIds = resolveHiddenSidebarNavIds(sidebarLayout, availableSidebarIds);
-
-  // Meetings is a sidebar row like any other. Hidden means "not a row", which
-  // is exactly when the compact chrome-strip icon takes over — so the two can
-  // never both render, and neither survives policy hiding the section.
-  const meetingsInSidebar = visibleSidebarIds.includes("meetings");
-  const meetingsInToolbar = false;
 
   // Chat and Workflows share the same recorder state, events and controls.
   const recordingStorage = useRecordingStorage(isCapturePaused);
@@ -1262,6 +1206,51 @@ function HomeContent() {
   };
   const captureFault = recordingAttention === "screen-permission" ||
     recordingAttention === "screen-stalled" || recordingAttention === "audio-stalled";
+  const availableHome = activeSection === "timeline" && !workflowsActive && !trialActivationLocked &&
+    isSettingsLoaded && isManagedDeploymentResolved && !settings.disableTimeline && !isSectionHidden("timeline");
+  const needsSetup = allCaptureDisabled || !!recordingAttention || !recordingDevices.some(device => device.active);
+  const dismissHome = () => setHomeOpen(false);
+  useEffect(() => {
+    if (activeSection !== "timeline" || workflowsActive || starredOpen || timelineSettings) dismissHome();
+  }, [activeSection, workflowsActive, starredOpen, timelineSettings]);
+  useTauriEvent("navigate-to-timestamp", dismissHome);
+  useTauriEvent("navigate-to-frame", dismissHome);
+  const homeContent = availableHome && homeOpen && !timelineSettings && !starredOpen && (
+    <Dialog open onOpenChange={open => { if (!open) dismissHome(); }}>
+      <DialogContent hideCloseButton aria-describedby={undefined} overlayClassName="!bg-black/20 !backdrop-blur-none"
+        className="block p-0 w-[min(680px,94vw)] max-w-none overflow-hidden rounded-2xl"
+        onEscapeKeyDown={event => event.preventDefault()}>
+        <DialogTitle className="sr-only">{ui("Home")}</DialogTitle>
+        <SearchModal isOpen onClose={dismissHome}
+          onNavigateToTimestamp={async (timestamp, frame, terms, results, query) => {
+            await commands.searchNavigateToTimeline(timestamp, frame ?? null, terms ?? null, results ?? null, query ?? null, "home");
+            dismissHome();
+          }}
+          home={<DesktopHome
+            ready={!waitingForRecorder}
+            meetingsEnabled={!isSectionHidden("meetings")}
+            onMeeting={id => { dismissHome(); setHomeMeeting(id ?? 0); }}
+            onStar={timestamp => {
+              dismissHome();
+              if (timestamp) void emit("navigate-to-timestamp", timestamp);
+              else openNavigationSection("starred");
+            }}
+            onSummary={() => {
+              dismissHome();
+              const now = new Date();
+              const date = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+              void emit("timeline-open-daily-summary", { date, windowLabel: "home" });
+            }}
+            onSettings={() => openSettings()}
+            recording={!needsSetup && !isCapturePaused}
+            status={isCapturePaused ? ui("Paused") : waitingForRecorder ? ui("Connecting…") : needsSetup ? ui("Check recording") : ui("Recording")}
+            recordingAction={isCapturePaused ? ui("Resume") : needsSetup ? ui("Settings") : ui("Pause")}
+            onRecordingAction={isCapturePaused ? resumeRecording : needsSetup ? async () => openRecordingSettings() : pauseRecording}
+          />}
+        />
+      </DialogContent>
+    </Dialog>
+  );
   const memoryNoticeState = recordingStorage.warning && !allCaptureDisabled
     ? "low-storage"
     : captureFault && (isCapturePaused || allCaptureDisabled) ? undefined : recordingAttention;
@@ -1277,70 +1266,14 @@ function HomeContent() {
     />
   );
 
-  const persistSidebarLayout = (next: ReturnType<typeof normalizeSidebarNavLayout>) => {
-    void updateSettings({ sidebarNavLayout: next });
-  };
-  // Hiding a row is the one edit that removes something from view, so it is the
-  // one that gets an undo. None of the products with this feature offer one —
-  // it is cheap here because the previous layout is right there.
-  const hideSidebarNavItem = (id: SidebarNavId) => {
-    const label = SIDEBAR_SECTION_DEFS[id].label;
-    const previous = sidebarLayout;
-    persistSidebarLayout(
-      setSidebarNavItemHidden(sidebarLayout, availableSidebarIds, id, true),
-    );
-    toast({
-      title: ui("{value1} hidden", { value1: label }),
-      description:
-        id === "meetings"
-          ? ui("Still one click away from the icon in the top bar.")
-          : ui("Use sidebar options in the top bar to bring it back."),
-      action: (
-        <ToastAction
-          altText={`Show ${label} in the sidebar again`}
-          onClick={() => persistSidebarLayout(previous)}
-        >
-          Undo
-        </ToastAction>
-      ),
-    });
-  };
-
-  const mainSections = visibleSidebarIds.map((id) => ({
-    id,
-    label: SIDEBAR_SECTION_DEFS[id].label,
-    icon: SIDEBAR_SECTION_DEFS[id].icon,
-    disabled:
-      trialActivationLocked &&
-      !TRIAL_ACTIVATION_ALLOWED_SECTIONS.has(id as MainSection),
-    trailing:
-      id === "pipes" && runningPipeCount > 0 ? (
-        <PipeActivityIndicator
-          kind="running"
-          label={runningPipeCount}
-          className="ml-auto shrink-0"
-          labelClassName="text-muted-foreground/60"
-          ariaLabel={ui("{value1} running scheduled task{value2}", { value1: runningPipeCount, value2: runningPipeCount === 1 ? "" : "s" })}
-        />
-      ) : id === "meetings" && meetingState.active ? (
-        // Same live-recording dot the chrome-strip placement shows, so moving
-        // Meetings into the sidebar loses no signal.
-        <>
-          <span
-            aria-hidden="true"
-            className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-red-500"
-          />
-          <span className="sr-only">Meeting recording active</span>
-        </>
-      ) : undefined,
-  }));
+  const navigationSections = trialActivationLocked ? [] : ["starred", "settings"];
 
   // Listen for navigation events from other windows (e.g. tray, Rust-side links)
   useTauriEvent<{ url: string }>("navigate", (event) => {
     const url = new URL(event.payload.url, window.location.origin);
     const section = url.searchParams.get("section");
     if (url.searchParams.get("recordingControls") === "1") {
-      setSidebarCollapsed(false);
+      setMenuOpen(true);
       setShowRecordingControls(true);
       void refreshRecordingDevices();
     }
@@ -1357,6 +1290,10 @@ function HomeContent() {
       if (destination) rememberWorkflowReview({ key: url.searchParams.get("reviewRequest")!, ...destination });
     }
     if (!section) return;
+    if (section === "connections") {
+      openSettings(section, url.searchParams);
+      return;
+    }
     const settingsSection = resolveSettingsSection(section);
     if (settingsSection) {
       openSettings(settingsSection);
@@ -1413,8 +1350,7 @@ function HomeContent() {
 
   // The outer flex row (sidebar shell + content column) lives in the shared
   // (main)/layout.tsx so the sidebar width survives navigation to /settings.
-  // This page contributes overlays, the floating top-left strip, the sidebar
-  // content (portaled into the shell by AppSidebar) and the content column.
+  // The navigation popover never reserves space alongside the timeline.
   return (
     <>
       <ExperimentalShortcutGuide
@@ -1425,9 +1361,25 @@ function HomeContent() {
           and global shortcuts already own. Each row prints its shortcut, so
           palette use teaches the direct key. Home window only: the settings
           page binds its own ⌘K for search focus while mounted. */}
+      {homeContent}
+      {availableHome && homeMeeting !== null && !isSectionHidden("meetings") && (
+        <Dialog open onOpenChange={open => { if (!open) setHomeMeeting(null); }}>
+          <DialogContent aria-describedby={undefined} className="flex flex-col w-[94vw] max-w-5xl h-[86vh] rounded-2xl overflow-hidden">
+            <DialogTitle>{ui("Meetings")}</DialogTitle>
+            <div className="min-h-0 flex-1 overflow-auto">
+              <MeetingNotesSection initialMeetingId={homeMeeting || undefined}
+                meetingState={meetingState} meetingLoading={meetingLoading} onToggleMeeting={toggleMeeting}
+                captureDevices={recordingDevices} onCaptureDevicesRefresh={refreshRecordingDevices} />
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+      {timelineSettings && <TimelineSettings key={timelineSettings.toString()} initial={timelineSettings} close={() => setTimelineSettings(undefined)} />}
+      {starredOpen && <StarredSessionsDialog onDismiss={() => setStarredOpen(false)} />}
       <StarredTimeline />
       {/* Routes actions the native timeline window cannot perform itself. */}
       <NativeTimelineBridge
+        onOpenSection={openNavigationSection}
         onReturnToActivity={returnToActivity}
         onToggleSidebar={toggleSidebar}
       />
@@ -1468,7 +1420,8 @@ function HomeContent() {
             );
           },
           goToSection: (id) => {
-            void setActiveSection(id);
+            if (id === "connections") openSettings(id);
+            else void setActiveSection(id);
           },
           toggleSidebar,
           openShortcutGuide: () => setShortcutGuideOpen(true),
@@ -1481,258 +1434,53 @@ function HomeContent() {
         }}
       />
 
-          {/* Sidebar */}
-          <TooltipProvider delayDuration={400}>
-          {/* Top-left chrome strip — pinned next to the macOS traffic
-              lights: sidebar toggle, search, meetings and recording-status dot.
-              No wordmark, no header row (Claude / Codex style). When
-              the sidebar is collapsed it is hidden entirely and the
-              strip floats over the content, reduced to the sidebar
-              toggle. The persistent main shell owns dragging in blank parts
-              of this top band and excludes these controls. Fixed
-              positioning anchors the strip to the viewport so it isn't
-              clipped by AppSidebar's overflow. The notification bell
-              lives in the Pipes view header (pipe-store.tsx) since
-              notifications are pipe output. */}
-          <div
-            className={cn(
-              // top-0.5 + items-center puts each icon's center at y≈15px,
-              // matching the vertical center of the macOS traffic lights
-              // (which sit at y≈14).
-              "fixed top-1 z-[46] flex items-center gap-1.5",
-              workflowsActive && "hidden",
-              reserveTrafficLights ? "left-[78px]" : "left-2"
-            )}
-          >
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  onClick={toggleSidebar}
-                  aria-label={sidebarCollapsed ? ui("Expand sidebar") : ui("Collapse sidebar")}
-                  data-announcement-anchor="top-sidebar-toggle"
-                  className={cn(
-                    "p-1 rounded-md transition-colors",
-                    sidebarCollapsed && activeSection === "timeline"
-                      ? "backdrop-blur-sm bg-background/80 shadow-sm text-muted-foreground hover:text-foreground hover:bg-background"
-                      : isTranslucent ? "vibrant-nav-item" : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
-                  )}
-                >
-                  {sidebarCollapsed
-                    ? <PanelLeftOpen className="h-3.5 w-3.5" />
-                    : <PanelLeftClose className="h-3.5 w-3.5" />}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="text-xs">
-                <span className="flex items-center gap-2">
-                  {sidebarCollapsed ? ui("Expand sidebar") : ui("Collapse sidebar")}
-                  <ShortcutKeycap>
-                    {inAppShortcutLabel("toggle_sidebar", isMac)}
-                  </ShortcutKeycap>
-                </span>
-              </TooltipContent>
-            </Tooltip>
-
-            {!trialActivationLocked && !sidebarCollapsed && experimentalFeaturesEnabled && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    onClick={() => {
-                      void commands.showWindow({ Search: { query: null } });
-                    }}
-                    aria-label={ui("Search")}
-                    data-announcement-anchor="top-search"
-                    className={cn(
-                      "p-1 rounded-md transition-colors",
-                      isTranslucent ? "vibrant-nav-item" : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
-                    )}
-                  >
-                    <Search className="h-3.5 w-3.5" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="text-xs">
-                  <span className="flex items-center gap-2">
-                    Search
-                    {!settings.disabledShortcuts.includes("searchShortcut") &&
-                    settings.searchShortcut ? (
-                    <ShortcutKeycap>
-                      {formatShortcutDisplay(settings.searchShortcut, isMac)}
-                    </ShortcutKeycap>
-                    ) : null}
-                  </span>
-                </TooltipContent>
-              </Tooltip>
-            )}
-
-            {!trialActivationLocked && !sidebarCollapsed && (
-              <SidebarCustomizationMenu
-                hiddenItems={hiddenSidebarIds.map((id) => ({
-                  id,
-                  label: SIDEBAR_SECTION_DEFS[id].label,
-                }))}
-                isTranslucent={isTranslucent}
-                canReset={!isSidebarNavLayoutDefault(sidebarLayout)}
-                onSetHidden={(id, hidden) => {
-                  persistSidebarLayout(
-                    setSidebarNavItemHidden(
-                      sidebarLayout,
-                      availableSidebarIds,
-                      id,
-                      hidden,
-                    ),
-                  );
-                }}
-                onReset={() => persistSidebarLayout(DEFAULT_SIDEBAR_NAV_LAYOUT)}
-              />
-            )}
-
-            {!sidebarCollapsed && meetingsInToolbar && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    onClick={() => setActiveSection("meetings")}
-                    aria-label={meetingState.active ? ui("Meetings — recording") : ui("Meetings")}
-                    aria-current={activeSection === "meetings" ? "page" : undefined}
-                    disabled={trialActivationLocked}
-                    data-testid="nav-meetings"
-                    data-announcement-anchor="top-meetings"
-                    className={cn(
-                      "relative p-1 rounded-md transition-colors",
-                      trialActivationLocked && "cursor-not-allowed",
-                      activeSection === "meetings"
-                        ? isTranslucent
-                          ? "vibrant-nav-active"
-                          : "bg-muted text-foreground"
-                        : isTranslucent
-                          ? "vibrant-nav-item"
-                          : "text-muted-foreground hover:text-foreground hover:bg-muted/50",
-                    )}
-                  >
-                    <CalendarClock className="h-3.5 w-3.5" />
-                    {meetingState.active && (
-                      <>
-                        <span
-                          aria-hidden="true"
-                          className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-red-500 ring-2 ring-background"
-                        />
-                        <span className="sr-only">Meeting recording active</span>
-                      </>
-                    )}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="text-xs">
-                  {meetingState.active ? ui("Meetings — recording") : ui("Meetings")}
-                </TooltipContent>
-              </Tooltip>
-            )}
-
-            {!sidebarCollapsed && (
-              <RecordingStatus {...recordingStatusProps} openRequested={showRecordingControls && !workflowsActive} isTranslucent={isTranslucent} />
-            )}
-          </div>
-
-          {/* Collapsed = hidden. No icon-rail fallback — the floating
-              sidebar toggle above is the entire collapsed chrome,
-              Claude-style. */}
-          {!workflowsActive && !sidebarCollapsed && (
-          <AppSidebar className="pl-1">
-            {/* Navigation.
-                Outer flex column has no overflow — the chat-list section
-                inside owns its own scroll, otherwise the team promo +
-                bottom items would be pushed below the fold by long
-                conversation lists. */}
-            <div className="pt-2 pr-2 pb-2 flex-1 flex flex-col min-h-0">
-              {workflowsAvailable && <div className="mb-3 px-1"><ProductSwitcher mode="screenpipe" onChange={changeMode} /></div>}
-              {/* Main sections. Order and visibility are the user's — drag a
-                  row or right-click it; enterprise policy still decides
-                  eligibility. */}
-              <SidebarNavList
-                items={mainSections}
-                activeId={activeSection}
-                isTranslucent={isTranslucent}
-                canReset={!isSidebarNavLayoutDefault(sidebarLayout)}
-                onSelect={(id) => {
-                  if (
-                    trialActivationLocked &&
-                    !TRIAL_ACTIVATION_ALLOWED_SECTIONS.has(id as MainSection)
-                  ) {
-                    return;
-                  }
-                  setActiveSection(id);
-                  // The "home" slot is the New Chat affordance — clicking it
-                  // (from any view) always spawns a new chat session.
-                  if (id === "home" && !trialActivationLocked) startNewChat();
-                }}
-                onMove={(id, toIndex) =>
-                  persistSidebarLayout(
-                    moveSidebarNavItem(sidebarLayout, availableSidebarIds, id, toIndex),
-                  )
-                }
-                onShift={(id, direction) =>
-                  persistSidebarLayout(
-                    shiftSidebarNavItem(sidebarLayout, availableSidebarIds, id, direction),
-                  )
-                }
-                onSetHidden={(id, hidden) => {
-                  if (hidden) {
-                    hideSidebarNavItem(id);
-                    return;
-                  }
-                  persistSidebarLayout(
-                    setSidebarNavItemHidden(sidebarLayout, availableSidebarIds, id, false),
-                  );
-                }}
-                onReset={() => persistSidebarLayout({ ...DEFAULT_SIDEBAR_NAV_LAYOUT })}
-              />
-
-
-              {/* Embedded chat list — sits below the nav, scrolls within
-                  its own viewport so the team promo + bottom items stay
-                  pinned. */}
-              <div
-                className={cn(
-                  // pb-6 keeps a clear gap between the recents list
-                  // and the team / settings / help row — pb-3 was
-                  // too tight; the list ran almost flush against the
-                  // bottom nav.
-                  "flex-1 min-h-0 flex flex-col mt-2 -mx-2 border-t pt-2 pb-6",
-                  isTranslucent ? "vibrant-sidebar-border" : "border-border/50"
-                )}
-              >
-                <ChatSidebar
-                  allowedConversationId={
-                    trialActivationLocked ? firstRunLearning.chatId : undefined
-                  }
-                  onViewAll={
-                    trialActivationLocked
-                      ? undefined
-                      : () => setActiveSection("history")
-                  }
-                />
-              </div>
-
-              <div
-                className={cn(trialActivationLocked && "pointer-events-none")}
-                aria-disabled={trialActivationLocked || undefined}
-                inert={trialActivationLocked || undefined}
-              >
-                <PlanExpirationNotice
-                  user={settings.user as AppUser | null}
-                  onClick={() => openSettings("account")}
-                />
-
-                <UpdateBanner variant="sidebar" className="mb-2" />
-
-                {/* Remote announcements and surveys use this non-blocking slot
-                    when their payload selects surface=sidebar. */}
-                <div id="announcement-sidebar-slot" />
-              </div>
-
-              <SidebarFooter teamToken={settings.user?.token} teamEntry={teamEntry} onTeam={openTeam} onSettings={() => openSettings()} onHelp={() => { void setActiveSection("help"); }}
-                isTranslucent={isTranslucent} hideHelp={isSectionHidden("help")} helpActive={activeSection === "help"} trialActivationLocked={trialActivationLocked} />
+      {!workflowsActive && (
+        <TooltipProvider delayDuration={400}>
+        <Popover open={menuOpen} onOpenChange={setMenuOpen}>
+          <PopoverTrigger asChild>
+            <button type="button" data-testid="desktop-menu" aria-label={ui("Navigation")}
+              className={cn("fixed top-1 z-[46] grid size-8 place-items-center rounded-lg hover:bg-foreground/10",
+                reserveTrafficLights ? "left-[78px]" : "left-2",
+                activeSection === "timeline" && "invisible pointer-events-none")}>
+              <Ellipsis className="size-4" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="start"
+            collisionPadding={12}
+            onCloseAutoFocus={event => {
+              if (activeSection !== "timeline") return;
+              const tools = document.querySelector<HTMLButtonElement>('[data-testid="timeline-tools"]');
+              if (!tools) return;
+              event.preventDefault();
+              tools.focus({ preventScroll: true });
+            }}
+            className="z-[210] max-h-[85vh] w-60 overflow-y-auto rounded-lg p-2 text-sm [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:gap-3 [&>button]:rounded-md [&>button]:px-3 [&>button]:py-2 [&>button:hover]:bg-muted">
+            {workflowsAvailable && <ProductSwitcher mode="screenpipe" onChange={mode => { setMenuOpen(false); changeMode(mode); }} />}
+            <div className="flex items-center justify-between border-b px-3 py-2">
+              {ui("Recording")}
+              <RecordingStatus {...recordingStatusProps} openRequested={showRecordingControls} isTranslucent={false} />
             </div>
-          </AppSidebar>
-          )}
-          </TooltipProvider>
+            {activeSection !== "timeline" && availableSidebarIds.includes("timeline") && !trialActivationLocked && (
+              <button data-testid="nav-timeline" onClick={() => {
+                setMenuOpen(false);
+                void setActiveSection("timeline");
+              }}><MonitorPlay className="size-4" />{ui("Timeline")}</button>
+            )}
+            {!trialActivationLocked && <>
+              {!settings.disableTimeline && !isSectionHidden("timeline") && <button onClick={() => {
+                setMenuOpen(false);
+                window.dispatchEvent(new Event("open-starred-sessions"));
+              }}><Star className="size-4" />{ui("Starred moments")}</button>}
+              <button data-testid="nav-settings" onClick={() => openSettings()}><Settings className="size-4" />{ui("Settings")}</button>
+              <PlanExpirationNotice user={settings.user as AppUser | null} onClick={() => openSettings("account")} />
+              <UpdateBanner variant="sidebar" />
+              <div id="announcement-sidebar-slot" />
+            </>}
+          </PopoverContent>
+        </Popover>
+        </TooltipProvider>
+      )}
 
           {/* Content.
               min-w-0 matters: without it this flex item refuses to shrink
@@ -1740,8 +1488,8 @@ function HomeContent() {
               nowrap, so that's the FULL untruncated text width), and in a
               narrow window with the sidebar open the whole pane gets
               clipped at the right window edge instead of truncating. */}
-          <div className={cn("flex-1 min-w-0 flex flex-col h-full bg-background min-h-0 relative", workflowsActive && "hidden", isTranslucent ? "rounded-none" : "rounded-tr-lg")} data-testid="home-page">
-            <AnnualPlanBanner />
+          <div className={cn("flex-1 min-w-0 flex flex-col h-full min-h-0 relative", activeSection === "timeline" && isMac ? "bg-transparent" : "bg-background", workflowsActive && "hidden", isTranslucent ? "rounded-none" : "rounded-tr-lg")} data-testid="home-page">
+            {activeSection !== "timeline" && <AnnualPlanBanner />}
             {/* ALWAYS-MOUNTED chat layer.
                 Hidden via CSS (display:none) when the user is on a non-chat
                 section, so the StandaloneChat component never unmounts. This
@@ -1750,12 +1498,7 @@ function HomeContent() {
                 state survives navigation to Timeline / Pipes / Settings.
                 Without this trick, switching tabs killed any in-flight
                 Pi response and lost the partial token stream.
-                The ChatSidebar (recents + live status) is part of the same
-                layer so it's mounted with the chat. The pi-event-router (see
-                the useEffect above) updates sidebar activity independently
-                of the chat panel, so background sessions keep pulsing in the
-                sidebar even on non-chat views — though the sidebar itself is
-                only visible when the user navigates back to the chat. */}
+*/}
             {trialActivationContent ?? (
               <div
                 className={cn(
@@ -1765,9 +1508,9 @@ function HomeContent() {
               >
                 <StandaloneChat
                   className="h-full"
-                  hideInlineHistory
+                  hideInlineHistory={false}
                   chatShortcutsEnabled={!workflowsActive && activeSection === "home"}
-                  sidebarCollapsed={sidebarCollapsed}
+                  sidebarCollapsed
                   firstRunLearningEnabled={!workflowsActive && activeSection === "home"}
                   statusNotice={activeSection === "home" ? memoryStatusNotice : undefined}
                 />

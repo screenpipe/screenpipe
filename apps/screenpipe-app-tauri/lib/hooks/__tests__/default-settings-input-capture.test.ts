@@ -7,6 +7,15 @@ import { applyManagedOverrides } from "@/lib/hooks/managed-settings";
 import catalog from "../../../src-tauri/src/enterprise/managed-settings.json";
 
 describe("input capture defaults", () => {
+  it("keeps protected-window pausing on even with a cached enterprise opt-out", () => {
+    for (const enterprise of [false, true]) {
+      const defaults = createDefaultSettingsObject(enterprise);
+      expect(defaults.pauseOnDrmContent).toBe(true);
+      expect(applyManagedOverrides(defaults, { pauseOnDrmContent: false }).pauseOnDrmContent).toBe(true);
+    }
+    expect(catalog.some((setting) => setting.deviceKey === "pauseOnDrmContent")).toBe(false);
+  });
+
   it("enables enterprise capture without changing subsequent consumer defaults", () => {
     const enterprise = createDefaultSettingsObject(true);
     const consumer = createDefaultSettingsObject(false);

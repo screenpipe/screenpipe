@@ -392,7 +392,7 @@ export const CurrentFrameTimeline: FC<CurrentFrameTimelineProps> = ({
 	// coordinates from containerRef + renderedImageInfo.
 	const liveTextWindowLabel = embedded
 		? "home"
-		: settings?.overlayMode === "window" ? "main-window" : "main";
+		: "main-window";
 
 	const { nativeLiveTextActive } = useLiveText({
 		debouncedFrame,
@@ -468,7 +468,7 @@ export const CurrentFrameTimeline: FC<CurrentFrameTimelineProps> = ({
 			<div className="absolute inset-0 overflow-hidden bg-black text-white">
 				<div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(255,255,255,0.08),transparent_46%)]" />
 				<div className="absolute inset-0 flex items-center justify-center p-6">
-					<div className="w-full max-w-md border border-white/10 bg-black/60 px-6 py-6 shadow-2xl backdrop-blur-xl">
+					<div className="w-full max-w-md rounded-panel border border-white/10 bg-black/60 px-6 py-6 shadow-2xl backdrop-blur-xl">
 						<div className="flex items-start gap-4">
 							<div className="shrink-0 border border-white/20 bg-white/10 p-3">
 								<ImageOff className="h-6 w-6 text-white/75" />
@@ -546,7 +546,7 @@ export const CurrentFrameTimeline: FC<CurrentFrameTimelineProps> = ({
 			{contextMenuOpen && contextMenuPositionRef.current && debouncedFrame?.frameId && (
 				<div
 					id="frame-context-menu"
-					className="fixed z-[9999] isolate bg-white/70 dark:bg-black/50 backdrop-blur-xl py-0 text-sm min-w-[200px] rounded-none overflow-hidden shadow-none border-0 outline-none ring-0 *:outline-none"
+					className="fixed z-[9999] isolate bg-white/70 dark:bg-black/50 backdrop-blur-xl py-0 text-sm min-w-[200px] rounded-panel overflow-hidden shadow-xl border border-border/60 outline-none ring-0 *:outline-none"
 					style={{
 						left: contextMenuPositionRef.current.x,
 						top: contextMenuPositionRef.current.y,

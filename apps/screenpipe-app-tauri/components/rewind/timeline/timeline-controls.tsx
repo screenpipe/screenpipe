@@ -4,8 +4,10 @@
 
 "use client";
 
+import { activateTimelineTool, toolShortcut } from "./tool-shortcuts";
+import { commands } from "@/lib/utils/tauri";
 import { Button } from "@/components/ui/button";
-import { ChevronLeft, ChevronRight, ChevronDown, RefreshCw, CalendarIcon, Search, Play, Pause, Loader2, Mic, Volume2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, ImageIcon, BookOpen, Captions, Keyboard, Star, Ellipsis, X, Minimize2, Settings, MessageCircle, Clock, CalendarIcon, Search, Play, Pause, Loader2, Mic, Volume2 } from "lucide-react";
 import {
 	format,
 	isAfter,
@@ -25,6 +27,7 @@ import {
 	PopoverContent,
 	PopoverTrigger,
 } from "@/components/ui/popover";
+import { MeetingPicker, type MeetingPickerProps } from "./meeting-picker";
 import { TimelineDailySummary } from "./daily-summary";
 import { useGT } from "gt-react";
 import { useUiLocale } from "@/lib/i18n/provider";
@@ -75,9 +78,17 @@ interface TimelineControlsProps {
 	currentTime?: Date | null;
 	onDateChange: (date: Date) => Promise<any>;
 	onJumpToday: () => void;
+	captionsVisible?: boolean;
+  onToggleCaptions?: () => void;
+  onCopyFrame?: (image: boolean) => void;
+  zoomRef?: (node: HTMLDivElement | null) => void;
+  frameRef?: (node: HTMLDivElement | null) => void;
+  toolsRef?: (node: HTMLDivElement | null) => void;
+	meetingPicker?: MeetingPickerProps;
 	onSearchClick?: () => void;
 	onChatClick?: () => void;
 	embedded?: boolean;
+	onOpenStarred?: () => void;
 	className?: string;
 	isPlaying?: boolean;
 	playbackSpeed?: number;
@@ -97,9 +108,13 @@ export function TimelineControls({
 	currentTime,
 	onDateChange,
 	onJumpToday,
+  captionsVisible, onToggleCaptions, onCopyFrame,
+	toolsRef, zoomRef, frameRef,
+	meetingPicker,
 	onSearchClick,
 	onChatClick,
 	embedded,
+	onOpenStarred,
 	className,
 	isPlaying,
 	playbackSpeed,
@@ -115,6 +130,32 @@ export function TimelineControls({
   const ui = useGT();
 	const { isMac } = usePlatform();
 	const { settings } = useSettings();
+	const [summaryRequest, setSummaryRequest] = useState<number>();
+  const showSetting = (section: string) => {
+    setToolsOpen(false);
+    window.dispatchEvent(new CustomEvent("open-settings", { detail: { section } }));
+  };
+  const [toolsOpen, setToolsOpen] = useState(false);
+  useEffect(() => {
+    const openFilters = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey
+        || event.key.toLowerCase() !== "f" || document.querySelector('[aria-modal="true"]')) return;
+      if (event.target instanceof HTMLElement && (event.target.isContentEditable ||
+        event.target.closest("input,textarea,select"))) return;
+      if (!toolsOpen && document.querySelector('[role="dialog"]:not([data-state="closed"])')) return;
+      event.preventDefault();
+      setToolsOpen(true);
+      requestAnimationFrame(() => {
+        const filters = document.querySelector<HTMLDetailsElement>("[data-timeline-filters]");
+        if (filters) {
+          filters.open = !filters.open;
+          filters.querySelector("summary")?.focus();
+        }
+      });
+    };
+    window.addEventListener("keydown", openFilters);
+    return () => window.removeEventListener("keydown", openFilters);
+  }, [toolsOpen]);
 	const [calendarOpen, setCalendarOpen] = useState(false);
 	const calendarBounds = useMemo(
 		() =>
@@ -150,14 +191,7 @@ export function TimelineControls({
 		[settings.searchShortcut, settings.disabledShortcuts, isMac]
 	);
 
-	const chatShortcutDisplay = useMemo(
-		() => {
-			if (settings.disabledShortcuts.includes("showChatShortcut")) return "";
-			if (!settings.showChatShortcut) return "";
-			return formatShortcutDisplay(settings.showChatShortcut, isMac);
-		},
-		[settings.showChatShortcut, settings.disabledShortcuts, isMac]
-	);
+
 
 	const jumpDay = async (days: number) => {
 		const { start, end: today } = timelineCalendarBounds(
@@ -206,13 +240,14 @@ export function TimelineControls({
 
 
 			{/* Center section - Timeline controls */}
-			<div className={`flex items-center gap-2 ${embedded ? "mt-1" : "mt-8"}`}>
-				<div className="flex items-center h-10 bg-background border border-border px-1">
+			<div className={`dark flex max-w-full items-center justify-center rounded-panel border border-white/15 bg-popover/90 p-1 text-foreground shadow-lg backdrop-blur-xl [&_button:hover]:bg-white/10 [&_button[aria-expanded=true]]:bg-white/10 [&>button]:border-l [&>button]:border-white/10 [&>button]:rounded-md [&>button]:px-2.5 ${embedded ? "mt-1" : "mt-8"}`}>
+				<div className="flex items-center h-8">
 					<Button
 						variant="ghost"
 						size="icon"
+						aria-label={ui("Previous day")}
 						onClick={() => jumpDay(-1)}
-						className="h-8 w-8 text-foreground hover:bg-foreground hover:text-background transition-colors duration-150"
+						className="h-8 w-8 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
 						disabled={isAtEarliestDate || isNavigating}
 					>
 						<ChevronLeft className="h-4 w-4" />
@@ -222,7 +257,7 @@ export function TimelineControls({
 						<PopoverTrigger asChild>
 							<button
 								type="button"
-								className="px-3 h-8 text-sm font-mono text-foreground min-w-[100px] text-center hover:bg-foreground hover:text-background transition-colors duration-150 flex items-center justify-center gap-2"
+								className="px-2 h-8 text-xs font-medium text-foreground text-center rounded-md hover:bg-foreground/10 transition-colors duration-150 flex items-center justify-center gap-2"
 							>
 								{isNavigating ? (
 									<Loader2 className="h-3 w-3 animate-spin" />
@@ -234,7 +269,7 @@ export function TimelineControls({
 								    is redundant. Prefer the date of the frame under the playhead;
 								    fall back to currentDate during the brief load window. */}
 								<span>{new Intl.DateTimeFormat(uiLocale, {"month":"short","day":"numeric"}).format(currentTime ?? currentDate)}</span>
-								<ChevronDown className="h-3 w-3 opacity-60" />
+
 							</button>
 						</PopoverTrigger>
 						<PopoverContent
@@ -281,56 +316,73 @@ export function TimelineControls({
 					<Button
 						variant="ghost"
 						size="icon"
+						aria-label={ui("Next day")}
 						onClick={() => jumpDay(1)}
-						className="h-8 w-8 text-foreground hover:bg-foreground hover:text-background transition-colors duration-150"
+						className="h-8 w-8 text-foreground rounded-md hover:bg-foreground/10 transition-colors duration-150"
 						disabled={isAtToday || isNavigating}
 					>
 						<ChevronRight className="h-4 w-4" />
 					</Button>
 
-					<Button
-						variant="ghost"
-						size="icon"
-						onClick={onJumpToday}
-						className="h-8 w-8 text-foreground hover:bg-foreground hover:text-background transition-colors duration-150"
-						title={ui("Jump to now")}
+        </div>
+
+				{onSearchClick && (
+					<button
+						type="button"
+						onClick={onSearchClick}
+						aria-label={ui("Search")}
+            title={searchShortcutDisplay || ui("Search")}
+						className="flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium hover:bg-foreground/10"
 					>
-						<RefreshCw className="h-4 w-4" />
-					</Button>
-				</div>
+						<Search className="h-4 w-4" />
 
-				<TimelineDailySummary currentDate={currentDate} embedded={embedded} />
+					</button>
+				)}
 
-				{hasAudioNearby && onTogglePlayPause && (
-					<div className="flex items-center h-10 bg-background border border-border px-1 gap-0.5">
-						<Button
-							variant="ghost"
-							size="icon"
-							onClick={onTogglePlayPause}
-							className="h-8 w-8 text-foreground hover:bg-foreground hover:text-background transition-colors duration-150"
-							title={isPlaying ? ui("Pause (Space)") : ui("Play (Space)")}
-						>
-							{isPlaying ? (
-								<Pause className="h-4 w-4" />
-							) : (
-								<Play className="h-4 w-4" />
-							)}
-						</Button>
-						{onCycleSpeed && (
-							<button
-								type="button"
-								onClick={onCycleSpeed}
-								className="px-2 h-8 text-xs font-mono text-foreground hover:bg-foreground hover:text-background transition-colors duration-150 min-w-[36px] text-center"
-								title={ui("Playback speed")}
-							>
-								{playbackSpeed ?? 1}x
-							</button>
-						)}
+				{meetingPicker && <MeetingPicker {...meetingPicker} day={currentTime ?? currentDate}
+					onDayChange={jumpDay} atStart={isAtEarliestDate || isNavigating}
+					atEnd={isAtToday || isNavigating} />}
+
+        <TimelineDailySummary currentDate={currentDate} embedded={embedded} hideTrigger openRequest={summaryRequest} />
+        <Popover open={toolsOpen} onOpenChange={setToolsOpen}>
+          <PopoverTrigger asChild>
+            <button data-testid="timeline-tools" type="button" aria-label={ui("Timeline tools")} title={ui("Timeline tools")} className="grid h-8 place-items-center">
+              <Ellipsis className="size-4"/>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="end" collisionPadding={10}
+            onKeyDownCapture={e => {
+              activateTimelineTool(e.currentTarget, e.nativeEvent, isMac);
+              if (e.nativeEvent.cancelBubble) e.stopPropagation();
+            }} onWheel={e => e.stopPropagation()}
+            className="z-[200] flex max-h-[var(--radix-popover-content-available-height)] w-[min(312px,calc(100vw-20px))] flex-col gap-1 overflow-auto rounded-lg p-2.5 text-[13px] shadow-xl [&:has(details[open])>:not([data-filter-host])]:hidden [&>button]:flex [&>button]:h-8 [&>button]:items-center [&>button]:gap-2.5 [&>button]:rounded-md [&>button]:px-2 [&>button:hover]:bg-accent [&_button[title]]:grid [&_button[title]]:size-8 [&_button[title]]:place-items-center [&_button[title]]:rounded-md [&_button[title]:enabled:hover]:bg-foreground/10">
+            <div className="flex items-center gap-0.5">
+              <strong className="mr-auto px-2 text-sm font-semibold">{ui("Timeline")}</strong>
+              {onOpenStarred && <button data-testid="timeline-starred" {...toolShortcut(ui("Starred sessions"), "Mod+B", isMac)}
+                aria-label={ui("Starred sessions")} onClick={() => {
+                  setToolsOpen(false);
+                  onOpenStarred();
+                }}><Star className="size-4"/></button>}
+              <button {...toolShortcut(ui("Keyboard shortcuts"), "Mod+/", isMac)} aria-label={ui("Keyboard shortcuts")} onClick={() => showSetting("shortcuts")}><Keyboard className="size-4"/></button>
+              <button data-testid="timeline-settings" {...toolShortcut(ui("Settings"), "Mod+,", isMac)} aria-label={ui("Settings")} onClick={() => showSetting("general")}><Settings className="size-4"/></button>
+              <button title={ui("Close timeline tools") + " (Esc)"} aria-label={ui("Close timeline tools")} onClick={() => setToolsOpen(false)}><X className="size-4"/></button>
+            </div>
+            <div className="flex items-center gap-0.5 rounded-lg bg-foreground/5 p-1">
+              {hasAudioNearby && onTogglePlayPause && <>
+                <button onClick={onTogglePlayPause} aria-label={isPlaying ? ui("Pause") : ui("Play")} {...toolShortcut(isPlaying ? ui("Pause") : ui("Play"), "Space")}>
+                  {isPlaying ? <Pause className="size-3.5 fill-current"/> : <Play className="size-3.5 fill-current"/>}
+                </button>
+                {onCycleSpeed && <button {...toolShortcut(ui("Playback speed"), "S", isMac)} aria-label={ui("Playback speed")} onClick={onCycleSpeed} className="text-xs tabular-nums">{playbackSpeed ?? 1}x</button>}
+              </>}
+              <button className="ml-auto first:ml-0" {...toolShortcut(ui("Jump to now"), "N", isMac)} aria-label={ui("Jump to now")} onClick={() => { onJumpToday(); setToolsOpen(false); }}><Clock className="size-4"/></button>
+              {onToggleCaptions && <button {...toolShortcut(captionsVisible ? ui("Hide captions") : ui("Show captions"), "C")} aria-label={captionsVisible ? ui("Hide captions") : ui("Show captions")} aria-pressed={captionsVisible} className="aria-pressed:bg-foreground/10" onClick={onToggleCaptions}><Captions className="size-4"/></button>}
+              <div ref={zoomRef} className="ml-auto w-[124px] min-w-0 border-l pl-1.5 empty:hidden"/>
+            </div>
 						{/* Device mute dots — shown during playback when 2+ devices */}
 						{isPlaying && activeDevices && activeDevices.length >= 2 && onToggleDeviceMute && (
 							<>
-								<div className="w-px h-5 bg-border mx-0.5" />
-								<div className="flex items-center gap-1 px-1">
+
+								<div className="flex items-center gap-1 overflow-x-auto px-1">
 									{activeDevices.map((device) => {
 										const isMuted = mutedDevices?.has(device.name) ?? false;
 										return (
@@ -361,46 +413,27 @@ export function TimelineControls({
 								</div>
 							</>
 						)}
-					</div>
-				)}
+            <div className="flex items-center gap-1 border-b pb-1.5">
+              <span className="mr-auto px-2 text-muted-foreground">{ui("Frame")}</span>
+              {onCopyFrame && <>
+                <button {...toolShortcut(ui("Copy frame text"), "Mod+C", isMac)} aria-label={ui("Copy frame text")} onClick={() => { onCopyFrame(false); setToolsOpen(false); }}><Copy className="size-4"/></button>
+                <button {...toolShortcut(ui("Copy frame image"), "Mod+Shift+C", isMac)} aria-label={ui("Copy frame image")} onClick={() => { onCopyFrame(true); setToolsOpen(false); }}><ImageIcon className="size-4"/></button>
+              </>}
+              <div ref={frameRef} className="contents"/>
+            </div>
+            <div data-filter-host="" ref={toolsRef} />
+            <button data-tool-key="D" onClick={() => { setToolsOpen(false); setSummaryRequest(Date.now()); }}><BookOpen className="size-4"/>{ui("Daily summary")}<kbd aria-hidden className="ml-auto text-xs text-muted-foreground">D</kbd></button>
+              {onChatClick && <button className="flex items-center gap-2" onClick={onChatClick}><MessageCircle className="size-4"/>{ui("Chat")}</button>}
+          </PopoverContent>
+        </Popover>
+        {!embedded && <>
+          <button type="button" aria-label={ui("Switch to window")} className="grid h-8 place-items-center" onClick={async () => {
+            await commands.showWindow({ Home: { page: "timeline" } });
+            await commands.closeWindow("Main");
+          }}><Minimize2 className="size-4"/></button>
+          <button type="button" aria-label={ui("Hide timeline")} className="grid h-8 place-items-center" onClick={() => commands.closeWindow("Main")}><X className="size-4"/></button>
+        </>}
 
-				{onSearchClick && (
-					embedded ? (
-						<Button
-							variant="ghost"
-							size="icon"
-							onClick={onSearchClick}
-							className="h-10 w-10 bg-background border border-border text-foreground hover:bg-foreground hover:text-background transition-colors duration-150"
-							title={ui("Search")}
-						>
-							<Search className="h-4 w-4" />
-						</Button>
-					) : (
-						<button
-							type="button"
-							onClick={onSearchClick}
-							className="flex items-center h-10 gap-1.5 bg-background border border-border px-4 font-mono hover:bg-foreground hover:text-background transition-colors duration-150 cursor-pointer group"
-						>
-							{searchShortcutDisplay ? (
-								<span className="text-xs text-muted-foreground group-hover:text-background">{searchShortcutDisplay}</span>
-							) : null}
-							<span className="text-xs text-foreground group-hover:text-background">Search</span>
-						</button>
-					)
-				)}
-
-				{onChatClick && (
-					<button
-						type="button"
-						onClick={onChatClick}
-						className="flex items-center h-10 gap-1.5 bg-background border border-border px-4 font-mono hover:bg-foreground hover:text-background transition-colors duration-150 cursor-pointer group"
-					>
-						{chatShortcutDisplay ? (
-							<span className="text-xs text-muted-foreground group-hover:text-background">{chatShortcutDisplay}</span>
-						) : null}
-						<span className="text-xs text-foreground group-hover:text-background">Chat</span>
-					</button>
-				)}
 			</div>
 
 

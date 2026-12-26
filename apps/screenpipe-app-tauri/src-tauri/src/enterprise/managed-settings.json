@@ -45,7 +45,6 @@
   {"policyKey": "includedUrls", "deviceKey": "includedUrls", "apply": "engine", "kind": "domain-rule-array", "defaultValue": []},
   {"policyKey": "ignoreIncognitoWindows", "deviceKey": "ignoreIncognitoWindows", "apply": "engine", "kind": "boolean", "defaultValue": true},
   {"policyKey": "enhancedIncognitoDetection", "deviceKey": "enhancedIncognitoDetection", "apply": "engine", "kind": "boolean", "defaultValue": false},
-  {"policyKey": "pauseOnDrmContent", "deviceKey": "pauseOnDrmContent", "apply": "engine", "kind": "boolean", "defaultValue": false},
   {"policyKey": "usePiiRemoval", "deviceKey": "usePiiRemoval", "apply": "engine", "kind": "boolean", "defaultValue": true},
   {"policyKey": "requirePiiCompletion", "deviceKey": "requirePiiCompletion", "apply": "engine", "kind": "boolean", "defaultValue": false},
   {"policyKey": "asyncPiiRedaction", "deviceKey": "asyncPiiRedaction", "apply": "engine", "kind": "boolean", "defaultValue": true},

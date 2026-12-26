@@ -136,9 +136,9 @@ export function MeetingJoinNotification(props: Props) {
       }}>
     <section aria-label={joinChoices ? ui("Meeting starting") : ui("Meeting detected")} aria-busy={pending}
       style={{ position: "relative", zIndex: 3, boxSizing: "border-box", width: MEETING_JOIN_CARD_WIDTH, height: MEETING_JOIN_CARD_HEIGHT,
-        background: "#000", color: "#f2f2f2", border: "1px solid #6b6b6b", borderRadius: 8,
+        background: "#19191c", color: "#f5f5f5", border: "1px solid #424247", borderRadius: 8,
         padding: 14, display: "flex", flexDirection: "column", gap: 8,
-        fontFamily: '"IBM Plex Mono", monospace' }}>
+        fontFamily: '"Space Grotesk", system-ui, sans-serif' }}>
       <style>{`
         .meeting-join-action, .meeting-join-dismiss { transition: background-color 150ms ease, color 150ms ease; }
         .meeting-join-action:hover:not(:disabled) { background: #d9d9d9 !important; }
@@ -159,10 +159,10 @@ export function MeetingJoinNotification(props: Props) {
         }
       `}</style>
       <div style={{ display: "flex", alignItems: "flex-start", gap: 10, minWidth: 0, paddingRight: optionsOpen ? RECORDING_OPTIONS_WIDTH + 8 : 0 }}>
-        <Video size={20} fill="currentColor" aria-hidden="true" style={{ color: "#bfbfbf", marginTop: 3, flexShrink: 0 }} />
+        <Video size={18} strokeWidth={1.8} aria-hidden="true" style={{ color: "#bfbfbf", marginTop: 3, flexShrink: 0 }} />
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 14, fontWeight: 600, lineHeight: "18px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{props.title}</div>
-          <div style={{ color: "#999", fontSize: 12, lineHeight: "14px", marginTop: 4,
+          <div style={{ color: "#c5c5cc", fontSize: 12, lineHeight: "14px", marginTop: 4,
             display: "-webkit-box", WebkitLineClamp: optionsOpen ? 1 : 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{props.body}</div>
         </div>
         {!optionsOpen && <button type="button" aria-label={ui("Dismiss notification")} onClick={props.onDismiss}
@@ -243,7 +243,7 @@ export function MeetingJoinNotification(props: Props) {
             transform: `translateY(${y}px) scaleX(${widthScale})`,
             boxSizing: "border-box", height: OVERLAP_ROW_HEIGHT - 6,
             border: "1px solid #555", borderRadius: 8, background: "#171717",
-            color: "#f2f2f2", fontFamily: '"IBM Plex Mono", monospace',
+            color: "#f2f2f2", fontFamily: '"Space Grotesk", system-ui, sans-serif',
           }}>
             <div className="meeting-overlap-content" style={{ opacity: stackExpanded ? 1 : 0, display: "flex",
               alignItems: "center", gap: 10, padding: "0 12px", height: "100%" }}>

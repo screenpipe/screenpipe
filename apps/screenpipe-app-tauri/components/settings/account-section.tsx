@@ -17,22 +17,19 @@ export const searchIndex: SettingsField[] = [
   // doesn't contain the field.
   ...accountSessionSearchIndex,
   { label: msg("Screenpipe Business", {}), keywords: ["subscription", "billing", "plan", "pro", "business", "max", "ultra", "upgrade", "manage"] },
-  { label: msg("Data sync", {}), keywords: ["allow data sync", "sync this device", "cloud", "account", "upload"] },
+  { label: msg("Data sync", {}), keywords: ["allow data sync", "sync this device", "cloud", "account", "upload", "local", "memories", "scheduled tasks", "connected accounts"] },
   { label: msg("AI connections", {}), keywords: ["codex", "claude", "connect"] },
   { label: msg("Device name", {}), keywords: ["data sync", "hostname", "computer"] },
-  { label: msg("Tasks and memories", {}), keywords: ["scheduled sync", "pipe sync", "memories sync", "facts"] },
-  { label: msg("Connected accounts", {}), keywords: ["connection sync", "sync", "slack", "notion"] },
   { label: msg("Restart remote sync", {}), keywords: ["reset sync", "older key", "new device", "decryption"] },
 ];
 import { SwitchToPersonalAccount } from "@/components/switch-to-personal-account";
-import { AccountDataSyncCard, SyncPreferenceRow } from "./account-data-sync-card";
+import { AccountDataSyncCard } from "./account-data-sync-card";
 import { Button } from "@/components/ui/button";
 import { useSettings } from "@/lib/hooks/use-settings";
 import {
   UserCog,
   ExternalLinkIcon,
   Sparkles,
-  Lock,
   ShieldCheck,
 } from "lucide-react";
 import { toast } from "@/components/ui/use-toast";
@@ -49,8 +46,6 @@ import {
 import { useManagedPolicy } from "@/lib/hooks/use-managed-policy";
 import { Card } from "../ui/card";
 import { Input } from "@/components/ui/input";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Label } from "@/components/ui/label";
 import { onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { syncFetchOrThrow } from "@/lib/sync-fetch";
 import { useTauriEvent } from "@/lib/hooks/use-tauri-event";
@@ -278,11 +273,32 @@ export function AccountSection() {
     hasExistingStripeSubscriptionPlan(subscriptionPlan) &&
     !hasExpiringProfilePlan;
 
+  const { isManagedDeployment } = useManagedPolicy();
+  const businessTeam = appUser?.business_team === true ||
+    getEnterpriseAccount(appUser)?.team_id?.startsWith("recording-beta:") === true;
+  const canEnableCloud = !isManagedDeployment && !businessTeam &&
+    isSignedInBusinessSubscriber && canUseDataSync(appUser);
+  const anySync = !!(settings.dataSyncEnabled || settings.pipeSyncEnabled ||
+    settings.memoriesSyncEnabled || settings.connectionsSyncEnabled);
+  const cloud = !!(settings.dataSyncEnabled && settings.dataSyncAccountId === appUser?.id && appUser?.id &&
+    settings.pipeSyncEnabled &&
+    settings.memoriesSyncEnabled && settings.connectionsSyncEnabled);
+  const [retryCloud, setRetryCloud] = useState(false);
   const setDataSyncEnabled = async (checked: boolean) => {
-    if (dataSyncSaving) return false;
+    if (dataSyncSaving || (checked && !canEnableCloud)) return false;
     setDataSyncSaving(true);
     setDataSyncError(null);
+    const preferences = {
+      pipeSyncEnabled: checked,
+      memoriesSyncEnabled: checked,
+      connectionsSyncEnabled: checked,
+    };
     try {
+      // A legacy preferences-only setup has no history upload to revoke.
+      if (!checked && !settings.dataSyncEnabled) {
+        await updateSettings({ ...preferences, dataSyncEnabled: false, dataSyncAccountId: "" });
+        return true;
+      }
       const token = await commands.getCloudToken();
       if (!token) throw new Error("sign in again to change data sync");
       const accountId = settings.user?.id;
@@ -335,13 +351,15 @@ export function AccountSection() {
       }
 
       await updateSettings({
+        ...preferences,
         dataSyncEnabled: checked,
         dataSyncDeviceName: deviceName,
         dataSyncAccountId: checked ? accountId! : "",
-        ...(checked ? { dataSyncEnabledAt: new Date().toISOString() } : {}),
+        ...(checked && (!settings.dataSyncEnabled || settings.dataSyncAccountId !== accountId || !settings.dataSyncEnabledAt) ? { dataSyncEnabledAt: new Date().toISOString() } : {}),
       });
       return true;
     } catch (error) {
+      setRetryCloud(checked);
       setDataSyncError("Could not update syncing on this device. Try again.");
       toast({
         title: ui("Data sync was not changed"),
@@ -706,11 +724,6 @@ export function AccountSection() {
     focusUpgradeCard(source);
   });
 
-  // Consumer build collapses org/license-derived team/enterprise → "Business";
-  // only the enterprise build shows the real org label. Mirrors plan_display_name
-  // in src-tauri/src/tray.rs.
-  const { isManagedDeployment } = useManagedPolicy();
-
   const reportSyncFailure = (error: unknown) => {
     if (isLegacySyncKeyMismatch(error)) {
       setShowSyncKeyRecovery(true);
@@ -722,32 +735,14 @@ export function AccountSection() {
     });
   };
 
-  const businessTeam = appUser?.business_team === true ||
-    getEnterpriseAccount(appUser)?.team_id?.startsWith("recording-beta:") === true;
-  const hasActivePreferencesSync = !!(settings.pipeSyncEnabled ||
-    settings.memoriesSyncEnabled || settings.connectionsSyncEnabled);
-  // Keep an off switch for personal sync a user already enabled.
-  const showPreferenceSync = !isManagedDeployment && isSignedInBusinessSubscriber &&
-    (!businessTeam || hasActivePreferencesSync);
-  const showHistorySync = canUseDataSync(appUser) && (!businessTeam || !!settings.dataSyncEnabled);
-  const tasksEnabled = !!settings.pipeSyncEnabled;
-  const memoriesEnabled = !!settings.memoriesSyncEnabled;
-
-  const updateSyncPreferences = async (updates: Partial<Pick<typeof settings,
-    "pipeSyncEnabled" | "memoriesSyncEnabled" | "connectionsSyncEnabled"
-  >>) => {
+  const syncNow = async () => {
+    if (!cloud || !canEnableCloud) return;
     try {
-      await updateSettings(updates);
-    } catch (error) {
-      reportSyncFailure(error);
-    }
-  };
-
-  const syncPreferenceNow = async (category: "pipes" | "memories" | "connections", title: string) => {
-    try {
-      await syncFetchOrThrow(`/sync/${category}/pull`, { method: "POST" });
-      await syncFetchOrThrow(`/sync/${category}/push`, { method: "POST" });
-      toast({ title });
+      for (const category of ["pipes", "memories", "connections"]) {
+        await syncFetchOrThrow(`/sync/${category}/pull`, { method: "POST" });
+        await syncFetchOrThrow(`/sync/${category}/push`, { method: "POST" });
+      }
+      toast({ title: ui("Tasks, memories and connections synced") });
     } catch (error) {
       reportSyncFailure(error);
     }
@@ -935,13 +930,24 @@ export function AccountSection() {
         </>
       )}
 
-      {(showPreferenceSync || showHistorySync) && (
+      {!isManagedDeployment && (!businessTeam || anySync) && (
         <AccountDataSyncCard
-          history={showHistorySync ? {
-            enabled: settings.dataSyncEnabled ?? false,
+          history={{
+            mode: cloud ? "cloud" : anySync ? "partial" : "local",
+            historyEnabled: !!settings.dataSyncEnabled,
+            canEnableCloud,
+            onUpgrade: businessTeam || isSignedInBusinessSubscriber ? undefined : () => {
+              posthog.capture("desktop_upgrade_entry_clicked", {
+                source: "locked-data-sync",
+                target_plan: "business",
+              });
+              focusUpgradeCard("locked-data-sync");
+            },
+            onSync: syncNow,
+            isServerDown,
             saving: dataSyncSaving,
             error: dataSyncError,
-            onRetry: () => void setDataSyncEnabled(!settings.dataSyncEnabled),
+            onRetry: () => void setDataSyncEnabled(retryCloud),
             onEnabledChange: setDataSyncEnabled,
             deviceName: settings.dataSyncDeviceName ?? "",
             onDeviceNameChange: (name) => void updateSettings({ dataSyncDeviceName: name }),
@@ -955,104 +961,10 @@ export function AccountSection() {
               const { installCloudMcp } = await import("@/lib/ai-tools-mcp");
               await installCloudMcp(client);
             },
-          } : undefined}
+          }}
         >
-          {showPreferenceSync && (
-            <>
-              <div className="space-y-2 border-t pt-4">
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <Label htmlFor="tasks-memories-sync" className="font-sans">
-                      {ui("Tasks and memories")}
-                    </Label>
-                    <p id="tasks-memories-sync-description" className="text-xs text-muted-foreground">
-                      {ui("Sync scheduled tasks, saved facts, preferences, and decisions across devices.")}
-                    </p>
-                  </div>
-                  <Checkbox
-                    id="tasks-memories-sync"
-                    className="mr-3 mt-1"
-                    aria-describedby="tasks-memories-sync-description"
-                    checked={tasksEnabled === memoriesEnabled ? tasksEnabled : "indeterminate"}
-                    onCheckedChange={(checked) => {
-                      const enabled = checked === true;
-                      void updateSyncPreferences({
-                        pipeSyncEnabled: enabled,
-                        memoriesSyncEnabled: enabled,
-                      });
-                    }}
-                  />
-                </div>
-                <details className="text-xs">
-                  <summary className="w-fit cursor-pointer text-muted-foreground">
-                    {ui("Manage tasks and memories separately")}
-                  </summary>
-                  <div className="mt-3 space-y-3 border-l pl-3">
-                    <SyncPreferenceRow
-                      id="pipe-sync-toggle"
-                      label={ui("Scheduled tasks")}
-                      enabled={tasksEnabled}
-                      onEnabledChange={(checked) => updateSyncPreferences({ pipeSyncEnabled: checked })}
-                      onSync={() => syncPreferenceNow("pipes", ui("Scheduled tasks synced"))}
-                      isServerDown={isServerDown}
-                    />
-                    <SyncPreferenceRow
-                      id="memories-sync-toggle"
-                      label={ui("Memories")}
-                      enabled={memoriesEnabled}
-                      onEnabledChange={(checked) => updateSyncPreferences({ memoriesSyncEnabled: checked })}
-                      onSync={() => syncPreferenceNow("memories", ui("Memories synced"))}
-                      isServerDown={isServerDown}
-                    />
-                  </div>
-                </details>
-              </div>
-              <div className="border-t pt-4">
-                <SyncPreferenceRow
-                  id="connections-sync-toggle"
-                  label={ui("Connected accounts")}
-                  description={ui("Sync accounts like Slack and Notion across devices. Credentials are end-to-end encrypted.")}
-                  enabled={!!settings.connectionsSyncEnabled}
-                  onEnabledChange={(checked) => updateSyncPreferences({ connectionsSyncEnabled: checked })}
-                  onSync={() => syncPreferenceNow("connections", ui("Connections synced"))}
-                  isServerDown={isServerDown}
-                />
-              </div>
-              <SyncKeyRecovery
-                visible={showSyncKeyRecovery}
-                onRecovered={() => setShowSyncKeyRecovery(false)}
-              />
-            </>
-          )}
+          <SyncKeyRecovery visible={showSyncKeyRecovery} onRecovered={() => setShowSyncKeyRecovery(false)} />
         </AccountDataSyncCard>
-      )}
-      {!businessTeam && !isManagedDeployment && !showPreferenceSync && !showHistorySync && (
-        <Card className="p-4" data-testid="account-data-sync-locked">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <p className="text-sm font-medium">{ui("Data sync")}</p>
-              <p className="text-xs text-muted-foreground">
-                {ui("Sync device history, scheduled tasks, memories, and connected accounts across devices.")}
-              </p>
-            </div>
-            <button
-              type="button"
-              aria-label={ui("Explore Business for data sync")}
-              data-testid="locked-data-sync-upgrade-button"
-              onClick={() => {
-                posthog.capture("desktop_upgrade_entry_clicked", {
-                  source: "locked-data-sync",
-                  target_plan: "business",
-                });
-                focusUpgradeCard("locked-data-sync");
-              }}
-              className="flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary transition-colors hover:bg-primary/20"
-            >
-              <Lock className="h-3 w-3" aria-hidden="true" />
-              {ui("Business")}
-            </button>
-          </div>
-        </Card>
       )}
     </div>
   );

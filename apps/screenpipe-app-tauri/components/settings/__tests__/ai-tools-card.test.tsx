@@ -122,7 +122,7 @@ describe("AiToolsCard", () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     render(<AiToolsCard />);
-    fireEvent.click(await screen.findByRole("button", { name: /manage/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /AI apps/i }));
     expect(screen.queryByRole("button", { name: /connect all/i })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Set up" }));
     expect(libMocks.buildPerplexitySetupCommand).not.toHaveBeenCalled();
@@ -140,7 +140,7 @@ describe("AiToolsCard", () => {
     libMocks.isLocalJsonMcpInstalled.mockResolvedValue(true);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
     render(<AiToolsCard />);
-    fireEvent.click(await screen.findByRole("button", { name: /manage/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /AI apps/i }));
     fireEvent.click(screen.getByRole("button", { name: "Set up" }));
     fireEvent.click(screen.getByRole("button", { name: "Copy setup command" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not copy");
@@ -169,7 +169,7 @@ describe("AiToolsCard", () => {
     libMocks.isVscodeMcpInstalled.mockResolvedValue(true);
     render(<AiToolsCard />);
     expect(await screen.findByText("All 1 connected")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /manage/i }));
+    fireEvent.click(screen.getByRole("button", { name: /AI apps/i }));
     expect(await screen.findByText("VS Code")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /remove/i }));
     await waitFor(() => expect(libMocks.disconnectAiToolTargets).toHaveBeenCalledWith(["vscode"]));
@@ -180,7 +180,7 @@ describe("AiToolsCard", () => {
     grokMocks.isGrokBotConnected.mockResolvedValue(true);
     render(<AiToolsCard />);
     expect(await screen.findByText("All 1 connected")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Manage" }));
+    fireEvent.click(screen.getByRole("button", { name: /AI apps/i }));
     expect(await screen.findByText("Grok Bot")).toBeVisible();
     expect(libMocks.connectAiToolTargets).not.toHaveBeenCalled();
   });
@@ -192,7 +192,7 @@ describe("AiToolsCard", () => {
     grokMocks.isGrokBotConnected.mockImplementationOnce(() => new Promise(() => {}));
     render(<AiToolsCard />);
     expect(await screen.findByText("1 of 2 connected")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Manage" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /AI apps/i })).toBeEnabled();
   });
 
   it("includes Grok Bot in connect-all", async () => {
@@ -244,7 +244,7 @@ describe("AiToolsCard", () => {
     libMocks.disconnectAiTool.mockResolvedValue(undefined);
 
     render(<AiToolsCard />);
-    fireEvent.click(await screen.findByRole("button", { name: /manage/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /AI apps/i }));
 
     const disconnectAll = await screen.findByText("Disconnect all…");
     fireEvent.click(disconnectAll);
@@ -281,7 +281,7 @@ describe("AiToolsCard", () => {
     skillsMocks.areExternalAgentSkillsInstalled.mockResolvedValue(true);
 
     render(<AiToolsCard />);
-    fireEvent.click(await screen.findByRole("button", { name: /manage/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /AI apps/i }));
     fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
 
     await waitFor(() => {
@@ -309,7 +309,7 @@ describe("AiToolsCard", () => {
     libMocks.isRunnerMcpInstalled.mockResolvedValue(true);
 
     render(<AiToolsCard />);
-    fireEvent.click(await screen.findByRole("button", { name: /manage/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /AI apps/i }));
 
     expect(await screen.findByText(/enable Settings > Workspace > Local MCP Servers/i)).toBeTruthy();
   });

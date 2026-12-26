@@ -12,7 +12,6 @@ import { commands } from "@/lib/utils/tauri";
 import {
 	clearRecentChatsCache,
 	invalidateConversationListCache,
-	prefetchRecentChats,
 } from "@/lib/chat-storage";
 import {
 	RECENT_CHAT_SEARCH_HANDOFF_EVENT,
@@ -44,24 +43,13 @@ export default function SearchPage() {
 		}
 	}, []);
 
-	// Warm the recent-chats cache while the webview is still hidden. Listing
-	// conversations parses every chat file off disk, so doing it on the open path
-	// makes the empty state flash "type to search" before the list appears.
-	useEffect(() => {
-		void prefetchRecentChats().catch(() => {});
-	}, []);
-
-	// The cache is what the recents strip paints on open, so a chat deleted or
-	// renamed in another window would otherwise show a stale row for the frame
-	// before the refresh lands. These events are broadcast app-wide; drop the
-	// cached list (and the directory listing behind it) and re-warm it here.
+	// Invalidate on changes. Chat history loads only on an explicit search.
 	useEffect(() => {
 		const unlistenPromises = ["chat-deleted", "chat-renamed", "chat-visibility-changed"].map(
 			(event) =>
 				listen(event, () => {
 					clearRecentChatsCache();
 					invalidateConversationListCache();
-					void prefetchRecentChats().catch(() => {});
 				}),
 		);
 		return () => {

@@ -169,6 +169,7 @@ export function AppSidebarLayout({ children }: { children: React.ReactNode }) {
         // Own dragging at the persistent shell instead of with page-local
         // overlays. Capture phase reaches the shell before stacked child chrome
         // can stop propagation, while the predicate keeps controls untouched.
+        data-main-shell
         data-testid="main-window-drag-surface"
         onMouseDownCapture={(event) => {
           if (

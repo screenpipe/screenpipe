@@ -79,7 +79,7 @@ function PermissionRow({
     <button
       onClick={interactive ? onGrant : undefined}
       disabled={!interactive}
-      className={`w-full flex items-center gap-3 px-4 py-3 border origin-center transition-all duration-[250ms] ease-out group disabled:cursor-default ${
+      className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg border origin-center transition-all duration-[250ms] ease-out group disabled:cursor-default ${
         WHEEL_DIM[Math.min(distance, 2)]
       } ${
         interactive
@@ -110,9 +110,9 @@ function PermissionRow({
       </div>
 
       <div className="flex flex-col items-start min-w-0 text-left">
-        <span className="font-mono text-xs font-medium">{title}</span>
+        <span className="text-sm font-medium">{title}</span>
         <span
-          className={`font-mono text-[10px] text-muted-foreground leading-tight text-left ${
+          className={`text-xs text-muted-foreground leading-tight text-left ${
             interactive ? "group-hover:text-background/50" : ""
           }`}
         >
@@ -122,11 +122,11 @@ function PermissionRow({
 
       <div className="ml-auto shrink-0">
         {granted ? (
-          <span className="font-mono text-[10px] text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             Granted
           </span>
         ) : interactive ? (
-          <span className="font-mono text-[10px] text-muted-foreground group-hover:text-background/70">
+          <span className="text-xs text-muted-foreground group-hover:text-background/70">
             Grant →
           </span>
         ) : null}
@@ -407,14 +407,11 @@ export default function PermissionsStep({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4 }}
     >
-      {/* Branding */}
-      <div className="flex flex-col items-center mb-6">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img className="w-12 h-12 mb-2" src="/128x128.png" alt={ui("Screenpipe")} />
-        <h1 className="font-mono text-base font-bold text-foreground">
-          Unlock the full experience
+      <div className="mb-6 flex flex-col items-center text-center">
+        <h1 className="text-2xl tracking-tight font-semibold text-foreground">
+          Choose what to capture
         </h1>
-        <p className="font-mono text-[10px] text-muted-foreground mt-1 text-center max-w-xs">
+        <p className="text-xs text-muted-foreground mt-1 text-center max-w-xs">
           Three permissions turn on recording.
         </p>
       </div>
@@ -425,7 +422,7 @@ export default function PermissionsStep({
           data-testid="screen-recording-restart-prompt"
         >
           <h2 className="font-mono text-sm font-semibold">Restart required</h2>
-          <p className="mt-1 font-mono text-xs text-muted-foreground">
+          <p className="mt-1 text-sm text-muted-foreground">
             Screenpipe won&apos;t work until you restart.
           </p>
           <button

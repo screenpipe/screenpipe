@@ -653,7 +653,7 @@ pub(crate) async fn get_meeting_transcript_handler(
     })?;
     require_meeting_history_access(&state, &meeting)?;
 
-    let segments = state
+    let mut segments = state
         .db
         .list_meeting_transcript_segments(id)
         .await
@@ -664,6 +664,9 @@ pub(crate) async fn get_meeting_transcript_handler(
             )
         })?;
 
+    state
+        .meeting_voices
+        .apply(&meeting, &mut segments, &state.history_access);
     Ok(JsonResponse(segments))
 }
 

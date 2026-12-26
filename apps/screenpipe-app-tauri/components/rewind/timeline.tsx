@@ -107,8 +107,9 @@ const easeOutCubic = (x: number): number => {
 	return 1 - Math.pow(1 - x, 3);
 };
 
-export default function Timeline({ embedded = false, onDismiss }: {
+export default function Timeline({ embedded = false, onDismiss, onOpenStarred }: {
 	embedded?: boolean;
+	onOpenStarred?: () => void;
 	onDismiss?: () => void;
 }) {
   const uiLocale = useUiLocale();
@@ -131,6 +132,10 @@ export default function Timeline({ embedded = false, onDismiss }: {
 
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const navBarRef = useRef<HTMLDivElement | null>(null);
+	const [captionsVisible, setCaptionsVisible] = useState(true);
+  const [zoomHost, setZoomHost] = useState<HTMLDivElement | null>(null);
+  const [frameHost, setFrameHost] = useState<HTMLDivElement | null>(null);
+  const [toolsHost, setToolsHost] = useState<HTMLDivElement | null>(null);
 	const filtersRef = useRef<HTMLDivElement | null>(null);
 	const scrubberRef = useRef<HTMLDivElement | null>(null);
 	// Stable guardRefs object for Live Text click guards — refs are stable, so useMemo with empty deps is fine
@@ -266,6 +271,7 @@ export default function Timeline({ embedded = false, onDismiss }: {
 		selectedTag,
 		selectedMeeting,
 		matchingIndices,
+		momentCount,
 		resetFilters,
 		allDeviceIds,
 		frameMatchesDevice,
@@ -502,68 +508,6 @@ export default function Timeline({ embedded = false, onDismiss }: {
 		document.addEventListener("visibilitychange", handleVisibilityChange);
 		return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
 	}, [pausePlayback]);
-
-	// Hide timeline when mouse moves to a different screen (skip in embedded mode)
-	useEffect(() => {
-		if (embedded) return;
-		// Window mode is a small movable window; cursor is often "outside" vs fullscreen
-		// monitor bounds, which incorrectly fired closeWindow and unregistered Escape.
-		if (settings?.overlayMode === "window") return;
-		let initialScreenBounds: { x: number; y: number; width: number; height: number } | null = null;
-		let checkInterval: ReturnType<typeof setInterval> | null = null;
-
-		const initScreenBounds = async () => {
-			try {
-				const { currentMonitor, cursorPosition } = await import("@tauri-apps/api/window");
-				const { getCurrentWindow } = await import("@tauri-apps/api/window");
-
-				const window = getCurrentWindow();
-				const monitor = await currentMonitor();
-
-				if (monitor) {
-					initialScreenBounds = {
-						x: monitor.position.x,
-						y: monitor.position.y,
-						width: monitor.size.width,
-						height: monitor.size.height,
-					};
-
-					// Check cursor position periodically
-					let alreadyHidden = false;
-					checkInterval = setInterval(async () => {
-						if (!initialScreenBounds || alreadyHidden) return;
-
-						try {
-							const cursor = await cursorPosition();
-							const isOutside =
-								cursor.x < initialScreenBounds.x ||
-								cursor.x >= initialScreenBounds.x + initialScreenBounds.width ||
-								cursor.y < initialScreenBounds.y ||
-								cursor.y >= initialScreenBounds.y + initialScreenBounds.height;
-
-							if (isOutside) {
-								alreadyHidden = true;
-								pausePlayback();
-								commands.closeWindow("Main");
-							}
-						} catch (e) {
-							// Ignore errors (window might be closing)
-						}
-					}, 500); // Check every 500ms
-				}
-			} catch (e) {
-				console.warn("Failed to init screen bounds check:", e);
-			}
-		};
-
-		initScreenBounds();
-
-		return () => {
-			if (checkInterval) {
-				clearInterval(checkInterval);
-			}
-		};
-	}, [embedded, settings?.overlayMode]);
 
 	// Helper to navigate to a timestamp
 	const navigateToTimestamp = useCallback(async (targetTimestamp: string) => {
@@ -1407,22 +1351,43 @@ export default function Timeline({ embedded = false, onDismiss }: {
 				{/* Top Controls */}
 				<div ref={navBarRef} className={`absolute top-0 left-0 right-0 z-40 px-4 pb-4 ${embedded ? "pt-2" : "pt-[calc(env(safe-area-inset-top)+16px)]"}`}>
 					<TimelineControls
+						onOpenStarred={onOpenStarred}
+            toolsRef={setToolsHost}
+            zoomRef={setZoomHost}
+            frameRef={setFrameHost}
+            captionsVisible={captionsVisible}
+            onToggleCaptions={() => setCaptionsVisible(value => !value)}
+            onCopyFrame={visualFrame ? async image => {
+              const device = visualFrame.devices[0];
+              const text = device?.metadata.text || device?.metadata.ocr_text;
+              if (!device || (!image && !text)) {
+                toast({ title: ui("No frame text available") });
+                return;
+              }
+              try {
+                if (image) await commands.copyFrameToClipboard(Number(device.frame_id));
+                else await commands.copyTextToClipboard(text!);
+                toast({ title: image ? ui("Copied image") : ui("Copied text") });
+              } catch {
+                toast({ title: ui("Copy failed"), variant: "destructive" });
+              }
+            } : undefined}
 						currentDate={currentDate}
 						currentTime={currentFrame ? new Date(currentFrame.timestamp) : null}
 						startAndEndDates={startAndEndDates}
 						historyAccessRestricted={historyAccessRestricted}
 						onDateChange={handleDateChange}
 						onJumpToday={handleJumpToday}
-						// Embedded timeline no longer renders a search button
-						// here — the AppSidebar's top bar (next to the macOS
-						// traffic lights) owns search now and emits an
-						// `open-search` event that the listener below picks
-						// up. Standalone timeline window keeps its button.
-						onSearchClick={
-							embedded
-								? undefined
-								: () => commands.showWindow({ Search: { query: null } })
-						}
+						onSearchClick={() => openSearch(true)}
+						meetingPicker={{
+							meetings,
+							selectedMeeting,
+							onMeetingChange: handleMeetingChange,
+							onTranscript: id => {
+								handleMeetingChange(id);
+								setShowAudioTranscript(true);
+							},
+						}}
 						onChatClick={embedded ? undefined : () => commands.showWindow("Chat")}
 						embedded={embedded}
 						isPlaying={isPlaying}
@@ -1475,16 +1440,16 @@ export default function Timeline({ embedded = false, onDismiss }: {
 					);
 				})()}
 
-				{/* Subtitle bar — below nav bar, always visible when audio exists nearby */}
-				<div className={`absolute ${embedded ? "top-16" : "top-[calc(env(safe-area-inset-top)+96px)]"} left-4 right-4 z-[35]`}>
-					<SubtitleBar
+				{/* Keep speech above the time strip and away from the toolbar */}
+				<div className={`absolute bottom-28 left-1/2 w-[min(580px,90%)] -translate-x-1/2 z-[35]`}>
+					{captionsVisible && <SubtitleBar
 						frames={frames}
 						currentIndex={currentIndex}
 						isPlaying={isPlaying}
 						onClick={() => setShowAudioTranscript(true)}
 						transcriptionPaused={health?.audio_pipeline?.transcription_paused && !!health?.audio_pipeline?.meeting_app}
 						meetingApp={health?.audio_pipeline?.meeting_app}
-					/>
+					/>}
 				</div>
 
 				{/* Loading/Error States - Progressive loading: only block when no frames yet */}
@@ -1651,6 +1616,10 @@ export default function Timeline({ embedded = false, onDismiss }: {
 				<div className="absolute bottom-0 left-0 right-0 z-40 pointer-events-auto">
 					{frames.length > 0 ? (
 						<TimelineSlider
+              toolsHost={toolsHost}
+              zoomHost={zoomHost}
+              frameHost={frameHost}
+              momentCount={momentCount}
 							frames={frames}
 							currentIndex={currentIndex}
 							onFrameChange={(index) => {
@@ -1688,6 +1657,7 @@ export default function Timeline({ embedded = false, onDismiss }: {
 							meetings={meetings}
 							selectedMeeting={selectedMeeting}
 							onMeetingChange={handleMeetingChange}
+							onClearFilters={resetFilters}
 							onRefresh={handleRefresh}
 							filtersRef={filtersRef}
 							scrubberRef={scrubberRef}

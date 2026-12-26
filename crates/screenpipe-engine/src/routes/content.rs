@@ -22,9 +22,6 @@ use tracing::error;
 use crate::{
     server::AppState,
     video::{finish_ffmpeg_process, start_ffmpeg_process, write_frame_to_ffmpeg, MAX_FPS},
-    video_utils::{
-        merge_videos, validate_media, MergeVideosRequest, MergeVideosResponse, ValidateMediaParams,
-    },
 };
 use axum::extract::Path;
 use screenpipe_screen::OcrEngine;
@@ -899,39 +896,6 @@ pub(crate) async fn execute_raw_sql(
                 JsonResponse(json!({"error": e.to_string()})),
             ))
         }
-    }
-}
-
-#[oasgen]
-pub(crate) async fn merge_frames_handler(
-    State(state): State<Arc<AppState>>,
-    JsonResponse(payload): JsonResponse<MergeVideosRequest>,
-) -> Result<JsonResponse<MergeVideosResponse>, (StatusCode, JsonResponse<Value>)> {
-    let output_dir = state.screenpipe_dir.join("videos");
-
-    match merge_videos(payload, output_dir).await {
-        Ok(response) => Ok(JsonResponse(response)),
-        Err(e) => {
-            error!("Failed to merge frames: {}", e);
-            Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                JsonResponse(json!({"error": e.to_string()})),
-            ))
-        }
-    }
-}
-
-#[oasgen]
-pub(crate) async fn validate_media_handler(
-    State(_state): State<Arc<AppState>>,
-    Query(params): Query<ValidateMediaParams>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    match validate_media(&params.file_path).await {
-        Ok(_) => Ok(Json(json!({"status": "valid media file"}))),
-        Err(e) => Err((
-            StatusCode::EXPECTATION_FAILED,
-            Json(json!({"status": e.to_string()})),
-        )),
     }
 }
 

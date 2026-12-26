@@ -23,8 +23,14 @@ try {
     }));
     localStorage.setItem('screenpipe_e2e_enterprise_heartbeat_status', '200');
   });
+  // The storage prompt can arrive after Home mounts on a cold CI build.
+  const deferMigration = page.getByRole('button', { name: 'Do later', exact: true });
+  async function openNavigation() {
+    await page.getByTestId('timeline-tools').click();
+    await page.getByTestId('timeline-navigation').click();
+  }
   async function authenticate(path = '/home') {
-    await page.goto(base + path, { waitUntil: 'domcontentloaded', timeout: 120_000 });
+    await page.goto(base + path, { waitUntil: 'load', timeout: 120_000 });
     await page.getByRole('heading', { name: 'Enterprise access', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
     assert.equal(await page.getByRole('group', { name: 'Switch workspace', exact: true }).count(), 0,
@@ -39,7 +45,19 @@ try {
       }));
       window.dispatchEvent(new Event('screenpipe-e2e-seed-account-user'));
     });
-    await page.getByRole('button', { name: 'Do later', exact: true }).click({ timeout: 5000 }).catch(() => {});
+    const workspace = page.getByRole('group', { name: 'Switch workspace', exact: true });
+    const ready = path.includes('mode=workflows')
+      ? page.getByRole('button', { name: 'Keep local processing', exact: true })
+      : page.getByTestId("timeline-tools");
+    // A modal hides the workspace from accessibility queries. Handle it
+    // before waiting for the workspace to become visible.
+    await ready.or(deferMigration).first().waitFor({ timeout: 60_000 });
+    if (await deferMigration.isVisible()) await deferMigration.click();
+    await ready.waitFor();
+    if (!path.includes('mode=workflows')) {
+      await openNavigation();
+      await workspace.waitFor();
+    }
   }
   const capture = name => page.screenshot({ path: `${out}/${name}.png`, animations: 'disabled', style: 'nextjs-portal { display: none; }' });
   await authenticate();
@@ -55,6 +73,7 @@ try {
   await page.locator('article').filter({ has: page.getByRole('heading', { name: 'Research synthesis', exact: true }) }).getByRole('button').click();
   await page.getByRole('heading', { name: 'Collect sources', exact: true }).waitFor();
   await page.getByRole('group', {name: 'Switch workspace', exact: true}).getByRole('button', {name: 'Memory', exact: true}).click();
+  await openNavigation();
   await page.getByRole('group', { name: 'Switch workspace', exact: true }).waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Collect sources', exact: true }).isVisible(), false);
   await authenticate('/home?mode=workflows&cloudWorkflowState=error');

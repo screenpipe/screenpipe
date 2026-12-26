@@ -241,6 +241,8 @@ final class TimelineViewModel: ObservableObject {
         }
     }
     @Published var filters = TimelineFilters()
+    @Published var navigationSections: [String] = []
+    @Published var filterRequest = 0
     @Published var selection: TimelineSelection?
     /// True while `POST /data/delete-range` is in flight for the selection.
     @Published private(set) var isDeletingSelection = false
@@ -251,6 +253,9 @@ final class TimelineViewModel: ObservableObject {
     @Published private(set) var isLoading = true
     @Published private(set) var isNavigating = false
     @Published private(set) var isResolvingExternalNavigation = false
+    @Published var showMeetings = false
+    var meetingDrafts: [Int64: (original: String?, text: String)] = [:]
+    weak var transcriptRegion: NSView?
     @Published var showAudioTranscript = false
     @Published var showSubtitles = true
     @Published var activePopoverGroupIndex: Int?
@@ -263,7 +268,7 @@ final class TimelineViewModel: ObservableObject {
     @Published private(set) var mutedDevices: Set<String> = []
 
     private(set) var config: TimelineAPIConfig
-    private var rest: TimelineRESTClient
+    private(set) var rest: TimelineRESTClient
     private var stream: FrameStreamClient
     private var images: FrameImageLoader
 
@@ -279,6 +284,7 @@ final class TimelineViewModel: ObservableObject {
     private var flushTimer: Timer?
     private var healthTimer: Timer?
     private var zoomTimer: Timer?
+    private var lastZoomTick: TimeInterval = 0
     private var playbackTimer: Timer?
     /// Meeting detection is derived from transcript-bearing frames and can be
     /// coalesced independently of the 500 ms frame-paint flush. Initial day
@@ -320,6 +326,11 @@ final class TimelineViewModel: ObservableObject {
     /// non-activating panel and Home can remain key behind it.
     func setActionWindowLabel(_ label: String?) {
         actionWindowLabel = label
+    }
+
+    func openRecall() {
+        pause()
+        emitAction(actionWindowLabel == "home" ? "open_section:recall" : "open_search")
     }
 
     func emitAction(_ action: String) {
@@ -417,6 +428,8 @@ final class TimelineViewModel: ObservableObject {
         let shouldRestart = isStarted
         stop()
         apiGeneration &+= 1
+        meetingDrafts.removeAll()
+        showAudioTranscript = false
         config = updated
         historyAccessRestricted = updated.historyAccessRestricted
         if !TimelineDateNavigation.isCalendarDateAllowed(
@@ -483,6 +496,7 @@ final class TimelineViewModel: ObservableObject {
     /// thread continuously and rebuild SwiftUI bodies for no visible change.
     private func startZoomTimerIfNeeded() {
         guard zoomTimer == nil, zoom.zoom != zoom.target else { return }
+        lastZoomTick = ProcessInfo.processInfo.systemUptime
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -491,7 +505,9 @@ final class TimelineViewModel: ObservableObject {
                     self.zoomTimer = nil
                     return
                 }
-                self.zoom.step()
+                let now = ProcessInfo.processInfo.systemUptime
+                self.zoom.step(elapsed: now - self.lastZoomTick)
+                self.lastZoomTick = now
                 if self.zoom.zoom == self.zoom.target {
                     self.zoomTimer?.invalidate()
                     self.zoomTimer = nil
@@ -963,6 +979,42 @@ final class TimelineViewModel: ObservableObject {
         return TimelineSubtitles.lines(candidates: candidates, currentTime: now)
     }
 
+    @Published private(set) var retranscribingID: Int64?
+    @Published var retranscriptionMessage: String?
+
+    func retranscribe(_ record: TimelineMeetingRecord) {
+        guard record.meeting_end != nil, retranscribingID == nil else { return }
+        retranscribingID = record.id
+        retranscriptionMessage = nil
+        let generation = apiGeneration
+        Task {
+            defer { retranscribingID = nil }
+            do {
+                let changed = try await rest.retranscribeMeeting(record.id)
+                guard apiGeneration == generation else { return }
+                guard changed else {
+                    retranscriptionMessage = uiText("No transcript changes. Check that the meeting audio is available.")
+                    return
+                }
+                let drafts = meetingDrafts
+                let visible = showAudioTranscript
+                if let time = currentTimestamp {
+                    pendingSearchNavigation = (frameId: nil, timestamp: time)
+                }
+                // Detection IDs contain chunk IDs which may change after replacement.
+                filters.meetingId = nil
+                updateAPIConfig(config, forceReload: true)
+                meetingDrafts = drafts
+                showAudioTranscript = visible
+                retranscriptionMessage = uiText("Transcript refreshed")
+            } catch {
+                if apiGeneration == generation {
+                    retranscriptionMessage = uiText("Couldn’t retranscribe. Check the saved audio and transcription settings.")
+                }
+            }
+        }
+    }
+
     func reassignSpeaker(_ line: SubtitleLine, to rawName: String) async throws {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
@@ -1156,6 +1208,16 @@ final class TimelineViewModel: ObservableObject {
         // pending request; moving further backward stays guarded to avoid a
         // queue of overlapping historical requests.
         changeDate(to: target, supersedePendingNavigation: delta > 0)
+    }
+
+    func selectDefaultRange() {
+        let anchor = currentIndex
+        extendSelection(anchor: anchor, to: anchor > 0 ? max(0, anchor - 5) : min(5, frames.count - 1))
+    }
+
+    func openDailySummary() {
+        let date = currentTimestamp ?? currentDate
+        emitAction("open_daily_summary:\(TimelineDateNavigation.dayKey(date))")
     }
 
     func jumpToNow() {
