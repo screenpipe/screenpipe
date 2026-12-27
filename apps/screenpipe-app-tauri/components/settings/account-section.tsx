@@ -25,6 +25,7 @@ export const searchIndex: SettingsField[] = [
 import { SwitchToPersonalAccount } from "@/components/switch-to-personal-account";
 import { AccountDataSyncCard } from "./account-data-sync-card";
 import { Button } from "@/components/ui/button";
+import { dataMode } from "./recording-modes";
 import { useSettings } from "@/lib/hooks/use-settings";
 import {
   UserCog,
@@ -278,11 +279,9 @@ export function AccountSection() {
     getEnterpriseAccount(appUser)?.team_id?.startsWith("recording-beta:") === true;
   const canEnableCloud = !isManagedDeployment && !businessTeam &&
     isSignedInBusinessSubscriber && canUseDataSync(appUser);
-  const anySync = !!(settings.dataSyncEnabled || settings.pipeSyncEnabled ||
-    settings.memoriesSyncEnabled || settings.connectionsSyncEnabled);
-  const cloud = !!(settings.dataSyncEnabled && settings.dataSyncAccountId === appUser?.id && appUser?.id &&
-    settings.pipeSyncEnabled &&
-    settings.memoriesSyncEnabled && settings.connectionsSyncEnabled);
+  const mode = dataMode(settings);
+  const anySync = mode !== "local";
+  const cloud = mode === "cloud";
   const [retryCloud, setRetryCloud] = useState(false);
   const setDataSyncEnabled = async (checked: boolean) => {
     if (dataSyncSaving || (checked && !canEnableCloud)) return false;
@@ -933,7 +932,7 @@ export function AccountSection() {
       {!isManagedDeployment && (!businessTeam || anySync) && (
         <AccountDataSyncCard
           history={{
-            mode: cloud ? "cloud" : anySync ? "partial" : "local",
+            mode,
             historyEnabled: !!settings.dataSyncEnabled,
             canEnableCloud,
             onUpgrade: businessTeam || isSignedInBusinessSubscriber ? undefined : () => {

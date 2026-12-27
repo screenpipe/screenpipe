@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Download, ExternalLink, Check, Loader2, Copy, Terminal, LogIn, LogOut, RotateCw, Send, X, HelpCircle, Search, Calendar as CalendarIcon, Eye, EyeOff, FolderOpen, Plus, AlertCircle, MessageSquare, Inbox, ChevronRight, ChevronDown } from "lucide-react";
+import { Download, ExternalLink, Check, Loader2, Copy, Terminal, LogIn, LogOut, RotateCw, Send, X, HelpCircle, Calendar as CalendarIcon, Eye, EyeOff, FolderOpen, Plus, AlertCircle, MessageSquare, Inbox, ChevronRight } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { commands } from "@/lib/utils/tauri";
 import { useSettings } from "@/lib/hooks/use-settings";
@@ -27,13 +27,9 @@ import {
   connectionResponseState,
   visibleConnectionCredentials,
 } from "@/lib/utils/connection-credentials";
-import { searchInputBehaviorProps } from "@/lib/search-input-behavior";
 import {
   CONNECTION_CATEGORY_BY_ID,
   CONNECTION_HARDCODED_DESCRIPTIONS,
-  compareConnectionTiles,
-  connectionMatchesSearch,
-  getSuggestedConnectionsForDevice,
   normalizeConnectionCategory,
   type ConnectionSuggestionTile,
 } from "@/lib/constants/connections";
@@ -78,7 +74,7 @@ import {
   type ConnectAllToolId,
   type FriendlyToolError,
 } from "@/lib/ai-tools-mcp";
-import { AiToolsCard } from "./ai-tools-card";
+import { desktopConnectionGroups } from "./desktop-connection-groups";
 import { GrokBotPanel } from "./grokbot-panel";
 import { CloudAiPanel, CLOUD_AI_CONNECTIONS } from "./cloud-ai-panel";
 import { isGrokBotDetected, isGrokBotConnected } from "@/lib/grokbot-connection";
@@ -795,13 +791,7 @@ export function IntegrationIcon({
 
 type ConnectionTile = ConnectionSuggestionTile & { icon: string };
 
-type ConnectionSort = "suggested" | "alphabetical";
-
-const ALL_CONNECTION_CATEGORIES = "All";
 const CLOUD_AI_CONNECTION_IDS = new Set<string>(CLOUD_AI_CONNECTIONS.map(({ id }) => id));
-const SETTINGS_CONNECTION_IDS = new Set(["custom-mcp", "skills", "pi-extensions"]);
-
-
 // Per-connection quickstart prompts shown when "Try in Chat" is clicked.
 export const TRY_IN_CHAT_PROMPTS: Record<string, string> = {
   slack: "Summarize recent Slack discussions",
@@ -835,15 +825,6 @@ export const TRY_IN_CHAT_PROMPTS: Record<string, string> = {
   otter: "Search my meeting recordings",
   "voice-memos": "What did I record in Voice Memos recently?",
 };
-
-function tryInChat(tile: ConnectionTile) {
-  const prompt = TRY_IN_CHAT_PROMPTS[tile.id] ?? `What can you tell me about my ${tile.name} data?`;
-  window.dispatchEvent(
-    new CustomEvent("try-in-chat", {
-      detail: { connectionId: tile.id, connectionName: tile.name, prompt },
-    }),
-  );
-}
 
 // Horizontal list row with description — used in the browse section
 export function ListRow({ tile, selected, onClick, onTryInChat }: {
@@ -3666,10 +3647,6 @@ export function ConnectionsSection({
   onConnectionClose,
 }: ConnectionsSectionProps = {}) {
   const ui = useGT();
-  const [search, setSearch] = useState("");
-  const [connectedOnly, setConnectedOnly] = useState(false);
-  const [categoryFilter, setCategoryFilter] = useState(ALL_CONNECTION_CATEGORIES);
-
   const [selected, setSelected] = useState<string | null>(null);
   const [requestedScopeVariant, setRequestedScopeVariant] = useState<{
     connectionId: string;
@@ -3703,13 +3680,6 @@ export function ConnectionsSection({
         ? { connectionId: focusConnectionId, scopeVariant: focusScopeVariant }
         : null,
     );
-    setConnectedOnly(false);
-    setCategoryFilter(
-      focusCategory
-        ? normalizeConnectionCategory(focusCategory)
-        : ALL_CONNECTION_CATEGORIES,
-    );
-    setSearch("");
     onFocusRequestConsumed?.();
   }, [focusCategory, focusConnectionId, focusRequestId, focusScopeVariant, onFocusRequestConsumed]);
 
@@ -4026,71 +3996,7 @@ export function ConnectionsSection({
     }));
   }, [os, claudeInstalled, cursorInstalled, codexInstalled, grokInstalled, grokBotConnected, chatgptConnected, browserUrlConnected, browserUrlDetected, integrations, appleCalendarConnected, googleCalendarConnected, googleDocsConnected, customMcpConnected, customMcpServerCount, krispConnected, plaudConnected, mcpProviderConnected, excalidrawConnected, importedSkillsCount, detectedConnectionIds, composioConnected]);
 
-  const isDefaultView = !connectedOnly && !search.trim() && categoryFilter === ALL_CONNECTION_CATEGORIES;
-
-  const suggested = useMemo(() => {
-    if (!isDefaultView) return [];
-    return getSuggestedConnectionsForDevice(allTiles.filter(({ id }) => !CLOUD_AI_CONNECTION_IDS.has(id)), 6);
-  }, [allTiles, isDefaultView]);
-
-  const connectedTiles = useMemo(() => {
-    if (!isDefaultView) return [];
-    return allTiles
-      .filter((tile) => tile.connected && !SETTINGS_CONNECTION_IDS.has(tile.id))
-      .sort(compareConnectionTiles);
-  }, [allTiles, isDefaultView]);
-
-  // Flat search results (used when search is active or category is programmatically focused)
-  const filtered = useMemo(() => {
-    let tiles = connectedOnly ? allTiles.filter(tile => tile.connected && !SETTINGS_CONNECTION_IDS.has(tile.id)) : allTiles;
-    if (categoryFilter !== ALL_CONNECTION_CATEGORIES) {
-      tiles = tiles.filter((tile) => normalizeConnectionCategory(tile.category) === categoryFilter);
-    }
-    const q = search.toLowerCase().trim();
-    if (q) {
-      tiles = tiles.filter((tile) => connectionMatchesSearch(tile, q));
-    }
-    return [...tiles].sort(compareConnectionTiles);
-  }, [allTiles, categoryFilter, search, connectedOnly]);
-
-  // Category order for grouped view. Keep in sync with the labels in
-  // CONNECTION_CATEGORY_BY_ID (lib/constants/connections.ts). Unknown
-  // categories sort after these, alphabetically.
-  const CATEGORY_ORDER = ["Desktop", "AI", "Agent", "Automation", "Meetings", "Calendar", "Communication", "Notes", "Documents", "Project Management", "CRM", "Support", "Finance", "Developer", "Wearables", "Notifications", "System", "Other"];
-
-  // Grouped tiles by category for the collapsed catalog. Connected, suggested,
-  // and advanced AI setup each have a clearer home above or below this list.
-  const groupedTiles = useMemo(() => {
-    if (!isDefaultView) return null;
-    const suggestedIds = new Set(suggested.map(t => t.id));
-    const connectedIds = new Set(connectedTiles.map(t => t.id));
-    const remaining = allTiles.filter(
-      (tile) =>
-        !suggestedIds.has(tile.id) &&
-        !connectedIds.has(tile.id) &&
-        !SETTINGS_CONNECTION_IDS.has(tile.id) &&
-        !CLOUD_AI_CONNECTION_IDS.has(tile.id),
-    );
-    const groups = new Map<string, ConnectionTile[]>();
-    for (const tile of remaining) {
-      const cat = normalizeConnectionCategory(tile.category);
-      if (!groups.has(cat)) groups.set(cat, []);
-      groups.get(cat)!.push(tile);
-    }
-    for (const tiles of groups.values()) {
-      tiles.sort(compareConnectionTiles);
-    }
-    return [...groups.entries()].sort(([a], [b]) => {
-      const ai = CATEGORY_ORDER.indexOf(a);
-      const bi = CATEGORY_ORDER.indexOf(b);
-      if (ai === -1 && bi === -1) return a.localeCompare(b);
-      if (ai === -1) return 1;
-      if (bi === -1) return -1;
-      return ai - bi;
-    });
-  }, [allTiles, connectedTiles, isDefaultView, suggested]);
-
-  const catalogTileCount = groupedTiles?.reduce((sum, [, tiles]) => sum + tiles.length, 0) ?? 0;
+  const groups = desktopConnectionGroups(allTiles, customMcpServerCount);
 
   const selectedIntegration = integrations.find(i => i.id === selected);
   const selectedScopeVariant =
@@ -4370,171 +4276,41 @@ export function ConnectionsSection({
 
   return (
     <div className="space-y-5">
-      {!panelOnly && <>
-      {/* Header: title + inline search */}
-      <div className="space-y-3">
-        {!hideTitle && <h1 className="text-2xl font-semibold tracking-tight">{ui("Connections")}</h1>}
-        <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-40 flex-1 max-[540px]:basis-full">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            {...searchInputBehaviorProps}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={ui("Find an app")}
-            className="pl-8 h-9 text-sm"
-          />
-        </div>
-        <select aria-label={ui("App category")} value={categoryFilter}
-          onChange={event => setCategoryFilter(event.target.value)}
-          className="h-9 max-w-44 rounded-md border bg-background px-2 text-xs">
-          <option value={ALL_CONNECTION_CATEGORIES}>{ui("All categories")}</option>
-          {CATEGORY_ORDER.filter(category => category === categoryFilter ||
-            allTiles.some(tile => normalizeConnectionCategory(tile.category) === category)
-          ).map(category => <option value={category} key={category}>{category}</option>)}
-        </select>
-        <button type="button" aria-pressed={connectedOnly} onClick={() => setConnectedOnly(value => !value)}
-          className="h-9 rounded-md border px-3 text-xs hover:bg-muted aria-pressed:bg-foreground aria-pressed:text-background">
-          {ui("Connected only")}
-        </button>
-        </div>
-      </div>
-
-      {isDefaultView ? (
-        <>
-          <div className="divide-y divide-border/70">
-            <ConnectionSettingsRow icon="pi-extensions" title={ui("AI tools")}
-              summary={ui("Choose what your AI can use")} onClick={() => setSelected("pi-extensions")} />
-            <AiToolsCard
-              onChanged={() => {
-                refreshStatus();
-                notifyConnectionsUpdated();
-              }}
-            />
-            <ConnectionSettingsRow icon="skills" title={ui("Skills")}
-              summary={importedSkillsCount ? ui("{value1, plural, one {# skill} other {# skills}} imported", { value1: importedSkillsCount }) : ui("No skills yet")}
-              onClick={() => setSelected("skills")} />
-            <ConnectionSettingsRow icon="custom-mcp" title={ui("Advanced connections")}
-              summary={customMcpServerCount ? ui("{value1} active", { value1: customMcpEnabledCount }) : ui("None added")}
-              onClick={() => setSelected("custom-mcp")} />
-          </div>
-
-          {suggested.length > 0 && (
-            <div className="space-y-2">
-              <h3 className="text-xs font-medium text-muted-foreground">Suggested</h3>
-              <div className="grid grid-cols-1 gap-0.5">
-                {suggested.map((tile) => (
-                  <ListRow
-                    key={tile.id}
-                    tile={tile}
-                    selected={selected === tile.id}
-                    onClick={() => setSelected(selected === tile.id ? null : tile.id)}
-                  />
+      {!panelOnly && (
+        <div data-testid="desktop-connections" className="space-y-4">
+          {!hideTitle && <h1 className="text-2xl font-semibold">{ui("Connections")}</h1>}
+          {[
+            { title: ui("AI assistants"), tiles: groups.assistants },
+            { title: ui("Calendars"), tiles: groups.calendars },
+            { title: ui("Export"), tiles: groups.exports },
+            { title: ui("Search synced history"), tiles: groups.cloud },
+          ].map(({ title, tiles }) => tiles.length > 0 && (
+            <section key={title}>
+              <h3 className="px-1 text-xs font-medium text-muted-foreground">{title}</h3>
+              <div className="divide-y divide-border">
+                {tiles.map(tile => (
+                  <ConnectionSettingsRow key={tile.id} icon={tile.icon} title={tile.name}
+                    summary={CLOUD_AI_CONNECTION_IDS.has(tile.id) ? ui("Set up")
+                      : tile.connected ? ui("Connected") : ui("Connect")}
+                    onClick={() => setSelected(tile.id)} />
                 ))}
               </div>
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <h3 className="text-xs font-medium text-muted-foreground">{ui("Cloud AI")}</h3>
-            <div className="grid grid-cols-1 gap-0.5">
-              {allTiles.filter(({ id }) => CLOUD_AI_CONNECTION_IDS.has(id)).map((tile) => (
-                <ListRow
-                  key={tile.id}
-                  tile={tile}
-                  selected={selected === tile.id}
-                  onClick={() => setSelected(selected === tile.id ? null : tile.id)}
-                />
-              ))}
-            </div>
-          </div>
-
-          {connectedTiles.length > 0 && (
-            <div className="space-y-2">
-              <h3 className="text-xs font-medium text-muted-foreground">Connected</h3>
-              <div className="grid grid-cols-1 gap-0.5">
-                {connectedTiles.map((tile) => (
-                  <ListRow
-                    key={tile.id}
-                    tile={tile}
-                    selected={selected === tile.id}
-                    onClick={() => setSelected(selected === tile.id ? null : tile.id)}
-                    onTryInChat={() => tryInChat(tile)}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-
-          <details className="group border-t border-border pt-4">
-            <summary className="flex cursor-pointer list-none items-center gap-3 select-none">
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-medium text-foreground">Browse all apps</h3>
-                <p className="text-xs text-muted-foreground">
-                  {integrationsLoaded ? `${catalogTileCount} more` : ui("Loading apps")}
-                </p>
-              </div>
-              <ChevronDown className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180" />
-            </summary>
-            <div className="mt-5 space-y-8">
-              {!integrationsLoaded ? (
-                <div className="grid grid-cols-1 gap-0.5">
-                  {Array.from({ length: 4 }).map((_, i) => (
-                    <div key={i} className="h-16 border border-border bg-muted animate-pulse" />
-                  ))}
-                </div>
-              ) : (
-                groupedTiles?.map(([category, tiles]) => (
-                  <div key={category} className="space-y-3">
-                    <div className="border-b border-border pb-2">
-                      <h3 className="text-sm font-semibold text-foreground">{category}</h3>
-                    </div>
-                    <div className="grid grid-cols-1 gap-0.5">
-                      {tiles.map((tile) => (
-                        <ListRow
-                          key={tile.id}
-                          tile={tile}
-                          selected={selected === tile.id}
-                          onClick={() => setSelected(selected === tile.id ? null : tile.id)}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </details>
-
-        </>
-      ) : !integrationsLoaded && filtered.length === 0 ? (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          Loading connections
-        </div>
-      ) : filtered.length > 0 ? (
-        <div className="grid grid-cols-1 gap-0.5">
-          {filtered.map((tile) => (
-            <ListRow
-              key={tile.id}
-              tile={tile}
-              selected={selected === tile.id}
-              onClick={() => setSelected(selected === tile.id ? null : tile.id)}
-              onTryInChat={tile.connected ? () => tryInChat(tile) : undefined}
-            />
+            </section>
           ))}
-        </div>
-      ) : (
-        <div className="space-y-2 py-8 text-center text-sm">
-          <p className="text-muted-foreground">{ui("No matching apps")}</p>
-          <button type="button" className="underline underline-offset-4" onClick={() => {
-            setConnectedOnly(false);
-            setCategoryFilter(ALL_CONNECTION_CATEGORIES);
-            setSearch("");
-          }}>{ui("Clear filters")}</button>
+          {groups.existing.length > 0 && (
+            <details className="border-t pt-3">
+              <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+                {ui("Manage existing connections")}
+              </summary>
+              {groups.existing.map(tile => (
+                <ConnectionSettingsRow key={tile.id} icon={tile.icon} title={tile.name}
+                  summary={ui("Manage")} onClick={() => setSelected(tile.id)} />
+              ))}
+            </details>
+          )}
         </div>
       )}
 
-      </>}
       <Dialog
         open={!!selected && !!selectedTile}
         onOpenChange={(open) => {

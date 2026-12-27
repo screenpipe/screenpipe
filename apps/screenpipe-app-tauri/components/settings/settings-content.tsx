@@ -5,9 +5,10 @@
 
 import * as Dialog from "@radix-ui/react-dialog";
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import { dataMode, transcriptionMode } from "./recording-modes";
 import { useGT } from "gt-react";
 import {
-  Power, Dock, Plug, Languages, Monitor, X,
+  Power, Dock, Plug, Languages, Monitor, X, Captions,
   Brain,
   Video,
   Keyboard,
@@ -153,7 +154,7 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
   }
   const uiMessages = useMessages();
   const gt = useGT();
-  const { isSectionHidden } = useManagedPolicy();
+  const { isSectionHidden, isSettingLocked } = useManagedPolicy();
   const showManagedAccountSession = isSectionHidden("account");
 
   const { isMac, isWindows, isLoading: isPlatformLoading } = usePlatform();
@@ -178,9 +179,9 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
     [isSectionHidden, showPermissions],
   );
 
-  type Detail = "screen" | "audio" | "languages" | "exclusions" | "retention";
+  type Detail = "screen" | "audio" | "transcription" | "languages" | "exclusions" | "retention";
   const [detail, setDetail] = useState<Detail>();
-  const titles = { screen: gt("Screen recording"), audio: gt("Audio recording"), languages: gt("Languages"),
+  const titles = { transcription: gt("Transcription model"), screen: gt("Screen recording"), audio: gt("Audio recording"), languages: gt("Languages"),
     exclusions: gt("Exclusions"), retention: gt("Storage & retention") };
   const root = section === "overview";
   const hidden = !root && isSettingsSectionHidden(section);
@@ -404,7 +405,7 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
   const icon = isWindows ? gt("Show on taskbar") : gt("Show in Dock");
   const heading = (label: string) => searchQuery.trim() ? null : <h3 className="mt-4 mb-1 [@media(max-height:740px)]:mt-2 text-xs font-medium text-muted-foreground">{label}</h3>;
   function row(Icon: React.ElementType, label: string, value?: string, action?: () => void, control?: React.ReactNode, test?: string) {
-    if (searchQuery.trim() && ![label, value, test, label === gt("Data mode") ? "cloud local sync" : ""]
+    if (searchQuery.trim() && ![label, value, test, label === gt("Data mode") ? "cloud local sync" : test === "settings-transcription-model" ? "local cloud whisper deepgram parakeet engine live" : ""]
       .join(" ").toLocaleLowerCase().includes(searchQuery.trim().toLocaleLowerCase())) return null;
     const content = <>
       <Icon className="size-4 shrink-0 text-muted-foreground" />
@@ -418,6 +419,16 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
       {control}
     </div>;
   }
+  const { mode, model } = transcriptionMode(settings);
+  const separateLiveCloud = (settings.meetingLiveTranscriptionEnabled ?? true) &&
+    ["screenpipe-cloud", "deepgram-live"].includes(settings.meetingLiveTranscriptionProvider ?? "");
+  const transcription = separateLiveCloud && mode !== "cloud"
+    ? mode === "local" ? gt("Local · Cloud live") : gt("Cloud live")
+    : mode === "off" ? gt("Off")
+    : mode === "local" ? gt("Local · {model}", { model })
+    : mode === "cloud" && model === "Deepgram" ? gt("Cloud · Deepgram")
+    : model;
+  const sync = dataMode(settings);
   const filterOverview = root && !detail;
   const compact = (change: (patch: { disableAudio?: boolean; disableVision?: boolean }) => void, pending: boolean) => <>
     {!isSettingsSectionHidden("recording") && heading(gt("Recording"))}
@@ -428,6 +439,7 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
       {row(Mic, gt("Audio recording"), settings.disableAudio ? gt("Off") : settings.useSystemDefaultAudio ? gt("System default") : settings.audioDevices?.join(", ") || gt("System default"),
         () => setDetail("audio"), <ManagedSwitch aria-label={gt("Audio recording")} settingKey="disableAudio"
           checked={!settings.disableAudio} disabled={disabled} onCheckedChange={on => change({ disableAudio: !on })}/>, "settings-nav-audio")}
+      {!isSettingLocked("audio_recording") && row(Captions, gt("Transcription model"), transcription, () => setDetail("transcription"), null, "settings-transcription-model")}
       {row(Languages, gt("Transcription language"), settings.languages?.join(", ") || gt("Automatic"), () => {
         setDetail("languages");
       }, null, "settings-languages")}
@@ -437,12 +449,12 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
       setDetail("exclusions");
     }, null, "settings-nav-privacy")}
     {!isSettingsSectionHidden("storage") && row(HardDrive, gt("Storage & retention"), preferenceValues.storage, () => setDetail("retention"), null, "settings-nav-storage")}
-    {!showManagedAccountSession && row(HardDrive, gt("Data mode"), undefined, () => {
+    {!showManagedAccountSession && row(HardDrive, gt("Data mode"), sync === "cloud" ? gt("Cloud") : sync === "partial" ? gt("Partial sync") : gt("Local"), () => {
       visit("account");
       scrollToSettingsField(gt("Data sync"));
     })}
     {!isSettingsSectionHidden("connections") && heading(gt("Integrations"))}
-    {!isSettingsSectionHidden("connections") && row(Plug, gt("Connections"), gt("AI assistants and apps"), () => visit("connections"), null, "settings-nav-connections")}
+    {!isSettingsSectionHidden("connections") && row(Plug, gt("Connections"), gt("AI assistants and calendars"), () => visit("connections"), null, "settings-nav-connections")}
     {heading(gt("Desktop"))}
     {!isSettingsSectionHidden("general") && row(Power, launch, undefined, undefined,
       <ManagedSwitch aria-label={launch} settingKey="autoStartEnabled" checked={!!settings.autoStartEnabled}

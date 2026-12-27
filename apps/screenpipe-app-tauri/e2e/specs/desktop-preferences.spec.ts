@@ -45,8 +45,8 @@ if (recording) {
     expect(await platform.getAttribute("aria-label")).toBe(label);
     expect(await platform.getAttribute("role")).toBe("switch");
     const panel = await $('[data-testid="settings-panel"]');
-    expect((await panel.$$("h3")).length).toBe(2);
-    expect((await panel.$$("[data-preference-row]")).length).toBe(11);
+    expect((await panel.$$("h3")).length).toBe(4);
+    expect((await panel.$$("[data-preference-row]")).length).toBe(12);
     expect(await $('[data-testid="settings-advanced"]').isExisting()).toBe(false);
     expect(await $('[data-testid="settings-nav-general"]').isExisting()).toBe(false);
     expect(await $('[data-testid="nav-timeline"]').isExisting()).toBe(false);
@@ -59,6 +59,10 @@ if (recording) {
     await $('[data-testid="section-settings-audio"]').waitForExist();
     await capture(1850);
     await click("settings-back");
+    await click("settings-transcription-model");
+    await $('[data-testid="section-settings-transcription"] [role="combobox"]').waitForDisplayed();
+    await click("settings-back");
+
     await click("settings-languages");
     await $('[data-testid="section-settings-languages"] select').waitForDisplayed();
     await capture(1750);
@@ -67,16 +71,12 @@ if (recording) {
     await click("settings-nav-connections");
     await panel.$("h2=Connections").waitForDisplayed();
     await capture(1800);
-    const filter = await $("button=Connected only");
-    await filter.waitForExist({ timeout: t(20_000) });
-    await filter.scrollIntoView({ block: "nearest" });
-    await capture(1400);
-    await filter.click();
-    await capture(1800);
-    expect(await filter.getAttribute("aria-pressed")).toBe("true");
-    await filter.click();
-    await capture(1300);
-    expect(await filter.getAttribute("aria-pressed")).toBe("false");
+    const connections = await $('[data-testid="desktop-connections"]');
+    await connections.waitForDisplayed();
+    expect(await connections.getText()).toContain("Google Calendar");
+    expect(await connections.getText()).toContain("AI assistants");
+    expect(await connections.$("button=Connected only").isExisting()).toBe(false);
+    expect(await connections.$("input").isExisting()).toBe(false);
     await click("settings-back");
     await $('[data-testid="settings-nav-connections"]').waitForExist();
     await click("settings-back-to-app");
@@ -86,13 +86,10 @@ if (recording) {
         detail: { section: "connections", category: "Calendar" },
       }));
     });
-    const category = await $('[data-testid="settings-panel"] select[aria-label="App category"]');
-    await browser.waitUntil(async () => (await category.getValue()) === "Calendar");
+    await $("span=Google Calendar").waitForDisplayed();
     await click("settings-back");
     await click("settings-nav-connections");
-    const reopened = await $('[data-testid="settings-panel"] select[aria-label="App category"]');
-    await reopened.waitForDisplayed();
-    expect(await reopened.getValue()).not.toBe("Calendar");
+    await $("span=Codex").waitForDisplayed();
     await click("settings-back-to-app");
     await $('[data-testid="desktop-menu"]').waitForExist();
     expect(await browser.execute(() => document.body.innerText.includes("Session expired"))).toBe(false);
