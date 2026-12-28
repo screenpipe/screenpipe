@@ -58,6 +58,8 @@ struct TrayMenuData {
     disable_timeline: bool,
     /// Both audio and vision are disabled in settings — nothing can record.
     all_capture_disabled: bool,
+    #[cfg(target_os = "windows")]
+    show_diagnostics: bool,
 }
 
 /// Gather all data needed by `create_dynamic_menu` on the current (non-main)
@@ -159,6 +161,8 @@ fn prefetch_tray_menu_data(app: &AppHandle) -> TrayMenuData {
         app_ui_hidden,
         disable_timeline,
         all_capture_disabled,
+        #[cfg(target_os = "windows")]
+        show_diagnostics: crate::feedback_upload::tray_diagnostics_allowed(app),
     }
 }
 
@@ -929,6 +933,8 @@ fn snapshot_menu_state(data: &TrayMenuData, effective_status: RecordingStatus) -
         subscription_plan: data.subscription_plan.clone(),
         hd: hd_menu_state(&hd),
         all_capture_disabled: data.all_capture_disabled,
+        #[cfg(target_os = "windows")]
+        show_diagnostics: data.show_diagnostics,
     }
 }
 
@@ -1089,6 +1095,8 @@ struct MenuState {
     hd: HdMenuState,
     /// Both audio and vision disabled in settings.
     all_capture_disabled: bool,
+    #[cfg(target_os = "windows")]
+    show_diagnostics: bool,
 }
 
 /// True when enterprise policy forbids the tray icon from existing at all.
@@ -1495,6 +1503,14 @@ fn recording_status_text(
     }
 }
 
+#[cfg(target_os = "windows")]
+const SEND_DIAGNOSTIC_LOGS: &str = "send_diagnostic_logs";
+
+#[cfg(target_os = "windows")]
+fn diagnostic_logs_item(app: &AppHandle) -> tauri::Result<MenuItem<Wry>> {
+    MenuItemBuilder::with_id(SEND_DIAGNOSTIC_LOGS, ui_text("Send diagnostic logs")).build(app)
+}
+
 fn create_dynamic_menu(
     app: &AppHandle,
     _state: &MenuState,
@@ -1503,8 +1519,7 @@ fn create_dynamic_menu(
 ) -> Result<tauri::menu::Menu<Wry>> {
     let mut menu_builder = MenuBuilder::new(app);
 
-    // During setup or summary-first activation, expose only the safe return
-    // path, Settings, version, and Quit. Product entry points stay unavailable.
+    // Keep recovery and diagnostics available while setup blocks app entry.
     if (!data.onboarding_completed || data.trial_activation_locked) && !data.app_ui_hidden {
         menu_builder = menu_builder
             .item(
@@ -1525,6 +1540,10 @@ fn create_dynamic_menu(
                 .item(&MenuItemBuilder::with_id("open_app", ui_text("Open first summary")).build(app)?)
                 .item(&MenuItemBuilder::with_id("settings", ui_text("Settings...")).build(app)?)
                 .item(&PredefinedMenuItem::separator(app)?);
+        }
+        #[cfg(target_os = "windows")]
+        if data.show_diagnostics {
+            menu_builder = menu_builder.item(&diagnostic_logs_item(app)?);
         }
         menu_builder =
             menu_builder.item(&MenuItemBuilder::with_id("quit", ui_text("Quit screenpipe")).build(app)?);
@@ -1803,6 +1822,10 @@ fn create_dynamic_menu(
                 .build(app)?,
         );
     }
+    #[cfg(target_os = "windows")]
+    if data.show_diagnostics {
+        menu_builder = menu_builder.item(&diagnostic_logs_item(app)?);
+    }
     menu_builder = menu_builder.item(
         &MenuItemBuilder::with_id("quit", ui_text("Quit screenpipe"))
             .accelerator("CmdOrCtrl+Q")
@@ -1861,13 +1884,16 @@ fn create_workflows_menu(app: &AppHandle, data: &TrayMenuData) -> Result<tauri::
                 .build(app)?,
         );
     }
-    menu = menu
-        .item(&MenuItemBuilder::with_id("feedback", ui_text("Help")).build(app)?)
-        .item(
-            &MenuItemBuilder::with_id("quit", ui_text("Quit Screenpipe"))
-                .accelerator("CmdOrCtrl+Q")
-                .build(app)?,
-        );
+    menu = menu.item(&MenuItemBuilder::with_id("feedback", ui_text("Help")).build(app)?);
+    #[cfg(target_os = "windows")]
+    if data.show_diagnostics {
+        menu = menu.item(&diagnostic_logs_item(app)?);
+    }
+    menu = menu.item(
+        &MenuItemBuilder::with_id("quit", ui_text("Quit Screenpipe"))
+            .accelerator("CmdOrCtrl+Q")
+            .build(app)?,
+    );
     menu.build().map_err(Into::into)
 }
 
@@ -2046,6 +2072,10 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     track_tray_menu_item_clicked(app_handle, event.id().as_ref());
 
     match event.id().as_ref() {
+        #[cfg(target_os = "windows")]
+        SEND_DIAGNOSTIC_LOGS => {
+            crate::feedback_upload::open_tray_diagnostics(app_handle.clone());
+        }
         "star_session" => {
             if crate::enterprise_policy::is_simplified_ui() {
                 let _ = crate::commands::starred_sessions::toggle(app_handle);

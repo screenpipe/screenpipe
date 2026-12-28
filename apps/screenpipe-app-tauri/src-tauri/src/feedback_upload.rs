@@ -830,6 +830,147 @@ pub async fn start_feedback_upload(
     Ok(job_id)
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn tray_diagnostics_allowed(app: &AppHandle) -> bool {
+    use crate::enterprise_policy::{is_app_ui_hidden, is_tray_hidden, is_tray_item_hidden};
+
+    // The manual upload endpoint has no workspace authorization. Managed
+    // devices use the authenticated support-log path with its own storage policy.
+    !is_app_ui_hidden()
+        && !is_tray_hidden()
+        && !is_tray_item_hidden("help")
+        && !crate::app_mode::is_managed(app)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn tray_diagnostic_request(
+    metadata: crate::diagnostic_logs::DiagnosticDeviceMetadata,
+) -> FeedbackUploadRequest {
+    let id = Uuid::new_v4().to_string();
+    FeedbackUploadRequest {
+        job_id: id.clone(),
+        identifier: id,
+        report_type: "machine".to_string(),
+        feedback_text: "Diagnostic logs sent from the Windows tray".to_string(),
+        settings_json: "{}".to_string(),
+        chat_history: String::new(),
+        console_log: String::new(),
+        analytics_id: None,
+        os: metadata.os.to_string(),
+        os_version: metadata.os_version,
+        app_version: metadata.app_version.to_string(),
+        screenshot_data_url: None,
+        video_data_url: None,
+        video_path: None,
+        video_ext: None,
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+async fn upload_tray_diagnostic_report(
+    client: &Client,
+    base_url: &str,
+    request: &FeedbackUploadRequest,
+    redacted_logs: String,
+) -> Result<String, String> {
+    let receipt = upload_report(client, base_url, request, redacted_logs, None, None).await?;
+    receipt
+        .support_id
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| "confirmation did not return a support reference".to_string())
+}
+
+#[cfg(target_os = "windows")]
+async fn tray_diagnostics_dialog(
+    app: &AppHandle,
+    title: String,
+    message: String,
+    buttons: tauri_plugin_dialog::MessageDialogButtons,
+) -> bool {
+    use tauri_plugin_dialog::DialogExt;
+
+    let (reply, answer) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(message)
+        .title(title)
+        .buttons(buttons)
+        .show(move |accepted| {
+            let _ = reply.send(accepted);
+        });
+    answer.await.unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn open_tray_diagnostics(app: AppHandle) {
+    use crate::localization::{ui_format, ui_text};
+    use tauri_plugin_dialog::MessageDialogButtons;
+
+    static ACTIVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    tauri::async_runtime::spawn(async move {
+        let Ok(_active) = ACTIVE.try_lock() else {
+            return;
+        };
+        if !tray_diagnostics_allowed(&app)
+            || !tray_diagnostics_dialog(
+                &app,
+                ui_text("Send diagnostic logs"),
+                ui_text("Send Screenpipe diagnostic logs to support? Logs are filtered on this device and may still contain names, file paths, or URLs."),
+                MessageDialogButtons::OkCancelCustom(ui_text("Send"), ui_text("Cancel")),
+            )
+            .await
+        {
+            return;
+        }
+
+        let request = tray_diagnostic_request(crate::diagnostic_logs::device_metadata());
+        let client = Client::new();
+        let base_url = crate::web_base::screenpipe_web_base();
+        while tray_diagnostics_allowed(&app) {
+            let _ = app
+                .notification()
+                .builder()
+                .title(ui_text("Sending diagnostic logs"))
+                .show();
+            let result = match crate::diagnostic_logs::collect_redacted(&app).await {
+                Ok(logs) if tray_diagnostics_allowed(&app) => {
+                    upload_tray_diagnostic_report(&client, &base_url, &request, logs).await
+                }
+                Ok(_) => return,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(reference) => {
+                    tray_diagnostics_dialog(
+                        &app,
+                        ui_text("Diagnostic logs sent"),
+                        ui_format(
+                            "Share this reference with support: {reference}",
+                            &[("reference", reference)],
+                        ),
+                        MessageDialogButtons::Ok,
+                    )
+                    .await;
+                    return;
+                }
+                Err(_) => {
+                    // Collection errors can contain local paths.
+                    warn!("tray diagnostics: report could not be sent");
+                    if !tray_diagnostics_dialog(
+                        &app,
+                        ui_text("Could not confirm diagnostic log delivery"),
+                        ui_text("Check your connection and try again."),
+                        MessageDialogButtons::OkCancelCustom(ui_text("Retry"), ui_text("Cancel")),
+                    )
+                    .await
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -854,6 +995,79 @@ mod tests {
             video_path: None,
             video_ext: None,
         }
+    }
+
+    #[tokio::test]
+    async fn tray_diagnostic_upload_retries_without_a_session_and_returns_a_support_reference() {
+        let server = MockServer::start().await;
+        let request = tray_diagnostic_request(crate::diagnostic_logs::DiagnosticDeviceMetadata {
+            os: "windows",
+            os_version: "11".into(),
+            app_version: "2.7.228",
+        });
+        validate_request(&request).unwrap();
+        let logs = crate::feedback_redact::redact_diagnostics_locally(
+            "Setup failed to enable recording. contact=fixture-person@example.com".into(),
+        )
+        .await
+        .unwrap();
+        assert!(logs.contains("Setup failed to enable recording"));
+        assert!(!logs.contains("fixture-person@example.com"));
+
+        let path_to_report = format!("logs/machine/{}/report.log", request.identifier);
+        Mock::given(method("POST"))
+            .and(path("/api/logs"))
+            .respond_with(ResponseTemplate::new(503))
+            .with_priority(1)
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/logs"))
+            .and(body_json(json!({
+                "identifier": request.identifier, "type": "machine", "video_ext": "mp4"
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {
+                "signedUrl": format!("{}/upload/log", server.uri()), "path": path_to_report,
+                "signedUrlScreenshot": format!("{}/upload/image", server.uri()),
+                "signedUrlVideo": format!("{}/upload/video", server.uri())
+            }})))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/upload/log"))
+            .and(body_bytes(logs.as_bytes()))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/logs/confirm"))
+            .and(body_json(json!({
+                "path": path_to_report, "identifier": request.identifier, "type": "machine",
+                "os": "windows", "os_version": "11", "app_version": "2.7.228",
+                "feedback_text": request.feedback_text
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"id": 42}})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = Client::new();
+        let url = server.uri();
+        assert!(
+            upload_tray_diagnostic_report(&client, &url, &request, logs.clone())
+                .await
+                .is_err()
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(
+            upload_tray_diagnostic_report(&client, &url, &request, logs)
+                .await
+                .unwrap(),
+            "42"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
     }
 
     #[cfg(target_os = "windows")]
