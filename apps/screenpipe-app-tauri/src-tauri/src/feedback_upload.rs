@@ -468,6 +468,7 @@ async fn put_bytes(
     content_type: &str,
     overall_budget: Duration,
     label: &'static str,
+    allowed: impl Fn() -> bool,
 ) -> Result<(), String> {
     const ATTEMPTS: usize = 3;
     let deadline = Instant::now() + overall_budget;
@@ -475,6 +476,9 @@ async fn put_bytes(
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(format!("{label} timed out"));
+        }
+        if !allowed() {
+            return Err("diagnostic upload blocked by policy".to_string());
         }
         let result = checked_response(
             client
@@ -548,6 +552,27 @@ async fn upload_report(
     screenshot: Option<AttachmentBytes>,
     video: Option<PreparedVideo>,
 ) -> Result<UploadReceipt, String> {
+    upload_report_with_log_policy(
+        client,
+        base_url,
+        request,
+        redacted_logs,
+        screenshot,
+        video,
+        || true,
+    )
+    .await
+}
+
+async fn upload_report_with_log_policy(
+    client: &Client,
+    base_url: &str,
+    request: &FeedbackUploadRequest,
+    redacted_logs: String,
+    screenshot: Option<AttachmentBytes>,
+    video: Option<PreparedVideo>,
+    logs_allowed: impl Fn() -> bool,
+) -> Result<UploadReceipt, String> {
     let requested_video_ext = video.as_ref().map(|video| video.extension).unwrap_or("mp4");
     let provision = ProvisionRequest {
         identifier: &request.identifier,
@@ -573,6 +598,7 @@ async fn upload_report(
         "text/plain",
         UPLOAD_TIMEOUT,
         "log upload",
+        logs_allowed,
     )
     .await?;
 
@@ -590,6 +616,7 @@ async fn upload_report(
                     screenshot.content_type,
                     UPLOAD_TIMEOUT,
                     "screenshot upload",
+                    || true,
                 )
                 .await?;
                 screenshot_uploaded = true;
@@ -618,6 +645,7 @@ async fn upload_report(
                 video.content_type,
                 VIDEO_UPLOAD_TIMEOUT,
                 "video upload",
+                || true,
             )
             .await?;
             video_uploaded = true;
@@ -872,8 +900,18 @@ async fn upload_tray_diagnostic_report(
     base_url: &str,
     request: &FeedbackUploadRequest,
     redacted_logs: String,
+    logs_allowed: impl Fn() -> bool,
 ) -> Result<String, String> {
-    let receipt = upload_report(client, base_url, request, redacted_logs, None, None).await?;
+    let receipt = upload_report_with_log_policy(
+        client,
+        base_url,
+        request,
+        redacted_logs,
+        None,
+        None,
+        logs_allowed,
+    )
+    .await?;
     receipt
         .support_id
         .filter(|id| !id.trim().is_empty())
@@ -933,7 +971,10 @@ pub(crate) fn open_tray_diagnostics(app: AppHandle) {
                 .show();
             let result = match crate::diagnostic_logs::collect_redacted(&app).await {
                 Ok(logs) if tray_diagnostics_allowed(&app) => {
-                    upload_tray_diagnostic_report(&client, &base_url, &request, logs).await
+                    upload_tray_diagnostic_report(&client, &base_url, &request, logs, || {
+                        tray_diagnostics_allowed(&app)
+                    })
+                    .await
                 }
                 Ok(_) => return,
                 Err(error) => Err(error),
@@ -953,6 +994,9 @@ pub(crate) fn open_tray_diagnostics(app: AppHandle) {
                     return;
                 }
                 Err(_) => {
+                    if !tray_diagnostics_allowed(&app) {
+                        return;
+                    }
                     // Collection errors can contain local paths.
                     warn!("tray diagnostics: report could not be sent");
                     if !tray_diagnostics_dialog(
@@ -998,7 +1042,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tray_diagnostic_upload_retries_without_a_session_and_returns_a_support_reference() {
+    async fn tray_diagnostic_upload_checks_policy_after_provision_and_returns_reference_on_retry() {
         let server = MockServer::start().await;
         let request = tray_diagnostic_request(crate::diagnostic_logs::DiagnosticDeviceMetadata {
             os: "windows",
@@ -1056,18 +1100,26 @@ mod tests {
         let client = Client::new();
         let url = server.uri();
         assert!(
-            upload_tray_diagnostic_report(&client, &url, &request, logs.clone())
+            upload_tray_diagnostic_report(&client, &url, &request, logs.clone(), || true)
                 .await
                 .is_err()
         );
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         assert_eq!(
-            upload_tray_diagnostic_report(&client, &url, &request, logs)
+            upload_tray_diagnostic_report(&client, &url, &request, logs.clone(), || false)
+                .await
+                .unwrap_err(),
+            "diagnostic upload blocked by policy"
+        );
+        // Provisioning succeeded and no diagnostic payload was sent.
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        assert_eq!(
+            upload_tray_diagnostic_report(&client, &url, &request, logs, || true)
                 .await
                 .unwrap(),
             "42"
         );
-        assert_eq!(server.received_requests().await.unwrap().len(), 4);
+        assert_eq!(server.received_requests().await.unwrap().len(), 5);
     }
 
     #[cfg(target_os = "windows")]
@@ -2487,6 +2539,7 @@ mod tests {
             "text/plain",
             Duration::from_millis(25),
             "test upload",
+            || true,
         )
         .await
         .unwrap_err();
