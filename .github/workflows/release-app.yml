@@ -1333,6 +1333,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI: true
+          # libsamplerate-sys expects build/<profile> on MSVC, as in the Windows CLI build.
+          CMAKE_GENERATOR: "Ninja Multi-Config"
+          CMAKE_CONFIGURATION_TYPES: "Debug;Release;RelWithDebInfo;MinSizeRel"
           # SSL.com EV code signing via CodeSignTool - same cert as enterprise build
           ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
           ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}

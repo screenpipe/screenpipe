@@ -469,6 +469,12 @@ test("hosted Windows releases give Cargo the physical short path while preservin
   expect(steps[setup].run).toContain('"CARGO_TARGET_DIR=$shortDir" | Out-File -FilePath $env:GITHUB_ENV');
 });
 
+test("Windows desktop builds keep the samplerate library in the MSVC profile directory", () => {
+  const build = app.jobs["publish-tauri"].steps.find((step: any) => step.name === "Build (Windows)");
+  expect(build.env.CMAKE_GENERATOR).toBe("Ninja Multi-Config");
+  expect(build.env.CMAKE_CONFIGURATION_TYPES.split(";")).toContain("MinSizeRel");
+});
+
 test("consumer and enterprise signing refresh trust before any Windows signing", () => {
   const actionPath = ".github/actions/refresh-windows-signing-trust";
   for (const job of [app.jobs["publish-tauri"], app.jobs["release-enterprise-windows"]]) {
