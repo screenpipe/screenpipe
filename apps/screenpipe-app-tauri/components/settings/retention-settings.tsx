@@ -112,14 +112,22 @@ export function RetentionSettings({
   const mode: RetentionMode =
     (settings.localRetentionMode as RetentionMode | undefined) ?? "media";
   const effective: EffectiveMode = enabled ? mode : "off";
+  const [unreachable, setUnreachable] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const drift = status && (status.enabled !== enabled ||
+    (enabled && (status.retention_days !== retentionDays || status.mode !== mode)));
+  const pollId = React.useRef(0);
   const fetchStatus = useCallback(async () => {
+    const id = ++pollId.current;
     try {
       const res = await localFetch("/retention/status");
-      if (res.ok) {
-        setStatus(await res.json());
-      }
+      if (!res.ok) throw new Error("status unavailable");
+      const next = await res.json();
+      if (id !== pollId.current) return;
+      setStatus(next);
+      setUnreachable(false);
     } catch {
-      // server not ready yet
+      if (id === pollId.current) setUnreachable(true);
     }
   }, []);
 
@@ -246,15 +254,32 @@ export function RetentionSettings({
     }
   };
 
+  const retrySavedSettings = async () => {
+    // Keep the existing destructive-mode confirmation for full deletion.
+    if (enabled && mode === "all") {
+      setPendingMode(mode);
+      return;
+    }
+    setRetrying(true);
+    try {
+      await applyConfig(enabled ? { enabled, mode, retention_days: retentionDays } : { enabled });
+    } catch (e: any) {
+      toast({ title: ui("Failed to update retention"), description: e.message, variant: "destructive" });
+    } finally {
+      await fetchStatus();
+      setRetrying(false);
+    }
+  };
+
   const handleRetentionChange = async (value: string) => {
     const days = parseInt(value, 10);
-    await updateSettings({ localRetentionDays: days });
-    if (enabled) {
-      try {
-        await applyConfig({ enabled: true, retention_days: days });
-      } catch {
-        // non-critical
-      }
+    try {
+      if (enabled) await applyConfig({ enabled, mode, retention_days: days });
+      await updateSettings({ localRetentionDays: days });
+    } catch (e: any) {
+      toast({ title: ui("Failed to update retention"), description: e.message, variant: "destructive" });
+    } finally {
+      await fetchStatus();
     }
   };
 
@@ -402,7 +427,9 @@ export function RetentionSettings({
 
           {/* Current state spelled out so "recommended" never reads as "active" */}
           <p className="text-xs text-muted-foreground pl-6">
-            {effective === "off"
+            {unreachable || drift
+              ? ui("Saved preference: {value1}", { value1: enabled ? mode + " (" + retentionDays + "d)" : "off" })
+              : effective === "off"
               ? ui("Currently: keeping everything forever.")
               : effective === "media"
                 ? ui("Currently: dropping video + audio older than {value1} days, text stays searchable.", { value1: retentionDays })
@@ -460,7 +487,7 @@ export function RetentionSettings({
             <Select
               value={retentionDays.toString()}
               onValueChange={handleRetentionChange}
-              disabled={effective === "off"}
+              disabled={effective === "off" || retrying || unreachable || !!drift}
             >
               <SelectTrigger className="w-[120px] h-8">
                 <SelectValue />
@@ -479,7 +506,7 @@ export function RetentionSettings({
                 size="sm"
                 className="h-8 text-xs"
                 onClick={handleRunNow}
-                disabled={running}
+                disabled={!status || running || retrying || unreachable || !!drift}
               >
                 {running ? (
                   <Loader2 className="h-3 w-3 mr-1.5 animate-spin" />
@@ -491,6 +518,24 @@ export function RetentionSettings({
             )}
           </div>
 
+          {(unreachable || drift) && (
+            <div role="alert" className="space-y-2 pl-6 text-xs text-destructive">
+              <p>
+                {unreachable
+                  ? ui("Cannot verify cleanup settings. Waiting for the recorder to reconnect.")
+                  : status?.enabled
+                    ? ui("Recorder is using {value1} cleanup after {value2} days. Saved settings differ.", {
+                        value1: status.mode ?? "media", value2: status.retention_days,
+                      })
+                    : ui("Automatic cleanup is off on the recorder. Your saved settings are not active.")}
+              </p>
+              {!unreachable && (
+                <Button variant="outline" size="sm" disabled={retrying} onClick={retrySavedSettings}>
+                  {ui("Retry saved settings")}
+                </Button>
+              )}
+            </div>
+          )}
           {effective !== "off" && <RetentionModePreview mode={effective} />}
 
           {effective !== "off" && status && (
