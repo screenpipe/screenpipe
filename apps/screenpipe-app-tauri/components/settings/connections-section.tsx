@@ -515,6 +515,7 @@ const INTEGRATION_ICONS: Record<string, React.ReactNode> = {
     "claude-code": <Terminal className="h-5 w-5" />,
     warp: <img src="/images/warp.png" alt="Warp" className="w-5 h-5 rounded" />,
     chatgpt: <img src="/images/openai.png" alt="ChatGPT" className="w-5 h-5 rounded" />,
+    hark: <img src="/images/hark.png" alt="" className="w-5 h-5 dark:invert" />,
     muse: <img src="/images/muse.svg" alt="" className="w-5 h-5" />,
     instinct: <img src="/images/instinct.png" alt="" className="w-5 h-5 rounded" />,
     telegram: (
@@ -754,6 +755,7 @@ export const INK_INTEGRATION_ICONS = new Set<string>([
   "apple-calendar",
   "ics-calendar",
   "email",
+  "hark",
   "imap",
   "notion",
   "krisp",
