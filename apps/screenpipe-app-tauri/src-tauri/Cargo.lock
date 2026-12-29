@@ -10323,8 +10323,10 @@ version = "0.1.0"
 dependencies = [
  "axum 0.7.9",
  "screenpipe-audio",
+ "screenpipe-core",
  "screenpipe-db",
  "screenpipe-engine",
+ "serde_json",
  "tempfile",
  "tokio",
  "tower 0.4.13",
