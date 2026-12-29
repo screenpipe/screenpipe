@@ -458,6 +458,17 @@ test("production packaging enables localization without changing development def
   }
 });
 
+test("hosted Windows releases give Cargo the physical short path while preserving the artifact junction", () => {
+  const steps = app.jobs["publish-tauri"].steps;
+  const setup = steps.findIndex((step: any) => step.name === "Shorten target dir to avoid MAX_PATH (Windows)");
+  const build = steps.findIndex((step: any) => step.name === "Build (Windows)");
+  expect(setup).toBeGreaterThan(-1);
+  expect(setup).toBeLessThan(build);
+  expect(steps[setup].if).toContain("runner.environment == 'github-hosted'");
+  expect(steps[setup].run).toContain("mklink /J");
+  expect(steps[setup].run).toContain('"CARGO_TARGET_DIR=$shortDir" | Out-File -FilePath $env:GITHUB_ENV');
+});
+
 test("consumer and enterprise signing refresh trust before any Windows signing", () => {
   const actionPath = ".github/actions/refresh-windows-signing-trust";
   for (const job of [app.jobs["publish-tauri"], app.jobs["release-enterprise-windows"]]) {
