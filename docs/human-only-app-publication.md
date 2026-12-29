@@ -51,6 +51,15 @@ upgrade from the current standard app and a clean install with workspace
 sign-in on the same installer. Use the internal dashboard to inspect staged
 files. The unified artifacts are not offered by the legacy pre-release updater.
 
+## Signed branch previews
+
+Repository admins can dispatch **Release App** from `main` with
+`preview_branch`, the branch head's full `commit_hash`, and the expected
+`version`. Use this for reviewed code from a trusted branch in this repository.
+The workflow signs the pinned commit on GitHub-hosted runners and uploads
+`screenpipe-preview-*` workflow artifacts. Preview builds skip release storage,
+Enterprise artifact staging, and debug symbol upload.
+
 ## Only a human may publish
 
 Public publication includes any of the following:

@@ -6,6 +6,7 @@
 # act -W .github/workflows/release-app.yml --container-architecture linux/amd64 -j publish-tauri -P macos-latest=-self-hosted
 
 name: Release App
+run-name: ${{ inputs.preview_branch != '' && format('Desktop preview for {0}', inputs.preview_branch) || 'Release App' }}
 
 on:
   workflow_dispatch:
@@ -13,6 +14,10 @@ on:
       commit_hash:
         description: "Commit hash to build from (optional)"
         required: false
+      preview_branch:
+        description: "Trusted repository branch to sign as GitHub Actions artifacts only (requires its exact commit_hash)"
+        required: false
+        type: string
       version:
         description: "Version expected at commit_hash"
         required: false
@@ -37,7 +42,7 @@ on:
         type: boolean
         default: false
 concurrency:
-  group: release-app-${{ github.event_name }}-${{ github.event.inputs.commit_hash || github.sha }}
+  group: ${{ inputs.preview_branch != '' && 'preview-app' || 'release-app' }}-${{ github.event_name }}-${{ inputs.commit_hash || github.sha }}
   # A recovery dispatch must not interrupt a build uploading the same release.
   cancel-in-progress: false
 
@@ -61,6 +66,7 @@ jobs:
       windows_runner: ${{ steps.check-runner.outputs.windows_runner }}
       windows_arm_runner: ${{ steps.check-runner.outputs.windows_arm_runner }}
       linux_runner: ${{ steps.check-runner.outputs.linux_runner }}
+      artifact_only: ${{ steps.resolve-release.outputs.artifact_only }}
       release_sha: ${{ steps.resolve-release.outputs.sha }}
       release_version: ${{ steps.resolve-release.outputs.version }}
       shared_native: ${{ steps.resolve-release.outputs.shared_native }}
@@ -73,9 +79,15 @@ jobs:
         id: resolve-release
         shell: bash
         env:
-          REQUESTED_SHA: ${{ github.event.inputs.commit_hash || github.sha }}
-          REQUESTED_VERSION: ${{ github.event.inputs.version }}
+          REQUESTED_SHA: ${{ inputs.commit_hash || github.sha }}
+          EXPLICIT_SHA: ${{ inputs.commit_hash }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+          PREVIEW_BRANCH: ${{ inputs.preview_branch }}
           ENTERPRISE_ONLY: ${{ inputs.enterprise_only }}
+          NATIVE_RUN_ID: ${{ inputs.native_run_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -84,12 +96,44 @@ jobs:
             exit 1
           fi
 
-          git fetch --no-tags origin main
-          RELEASE_SHA=$(git rev-parse "$REQUESTED_SHA^{commit}")
-          git merge-base --is-ancestor "$RELEASE_SHA" origin/main || {
-            echo "$RELEASE_SHA is not contained in origin/main" >&2
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "Dispatch Release App from main so the signing workflow is trusted." >&2
             exit 1
-          }
+          fi
+
+          artifact_only="$DRY_RUN"
+          if [[ -n "$PREVIEW_BRANCH" ]]; then
+            if [[ -z "$EXPLICIT_SHA" || "$PREVIEW_BRANCH" == main ||
+                  "$ENTERPRISE_ONLY" == true || -n "$NATIVE_RUN_ID" ]] ||
+                ! git check-ref-format "refs/heads/$PREVIEW_BRANCH"; then
+              echo "A preview needs a non-main repository branch and its full commit SHA, without Enterprise recovery inputs." >&2
+              exit 1
+            fi
+            # This mode executes explicitly authorized branch code with signing
+            # credentials. Restrict dispatches and reruns to repository admins.
+            for actor in "$GITHUB_ACTOR" "$TRIGGERING_ACTOR"; do
+              permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq .permission)
+              if [[ "$permission" != admin ]]; then
+                echo "Only repository admins may run branch signing previews." >&2
+                exit 1
+              fi
+            done
+            git fetch --no-tags origin "refs/heads/$PREVIEW_BRANCH"
+            RELEASE_SHA=$(git rev-parse FETCH_HEAD)
+            if [[ "$RELEASE_SHA" != "$(printf %s "$REQUESTED_SHA" | tr A-F a-f)" ]]; then
+              echo "The requested commit is no longer the head of the selected repository branch." >&2
+              exit 1
+            fi
+            artifact_only=true
+          else
+            git fetch --no-tags origin main
+            RELEASE_SHA=$(git rev-parse "$REQUESTED_SHA^{commit}")
+            git merge-base --is-ancestor "$RELEASE_SHA" origin/main || {
+              echo "$RELEASE_SHA is not contained in origin/main" >&2
+              exit 1
+            }
+          fi
+          echo "artifact_only=$artifact_only" >> "$GITHUB_OUTPUT"
 
           MANIFEST_VERSION=$(git show "${RELEASE_SHA}:apps/screenpipe-app-tauri/src-tauri/Cargo.toml" |
             sed -n 's/^version = "\([^"]*\)"/\1/p')
@@ -171,7 +215,7 @@ jobs:
       - name: Select release runners
         id: check-runner
         run: |
-          if [ "${{ github.event.inputs.force_github_runners }}" = "true" ]; then
+          if [ "${{ inputs.force_github_runners || inputs.preview_branch != '' }}" = "true" ]; then
             {
               echo "macos_arm_runner=macos-latest"
               echo "macos_x64_runner=macos-26"
@@ -301,6 +345,7 @@ jobs:
           # check out different code (and re-runs pick up commits that were
           # never in the release). The published tag points at the bump commit.
           ref: ${{ needs.check_commit.outputs.release_sha }}
+          persist-credentials: false
           # The persistent Windows runners keep a regular node_modules tree on
           # C:. Clean it explicitly below while retaining that one warm path.
           clean: ${{ runner.environment != 'self-hosted' || matrix.os_type != 'windows' }}
@@ -500,7 +545,7 @@ jobs:
           rustc --version # verify rust is available
 
       - name: Rust Cache
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && inputs.preview_branch == ''
         uses: Swatinem/rust-cache@v2
         with:
           # Specify custom cache key
@@ -525,7 +570,7 @@ jobs:
       # disabled during a GitHub Actions cache outage and never came back).
       # After rust-cache on purpose — see the action's ordering note.
       - name: Setup sccache (shared R2 compile cache)
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && inputs.preview_branch == ''
         uses: ./.github/actions/setup-sccache
         with:
           r2-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -535,7 +580,7 @@ jobs:
           write-secret-access-key: ${{ secrets.SCCACHE_R2_WRITE_SECRET_ACCESS_KEY }}
 
       - name: Cache Build Artifacts
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && inputs.preview_branch == ''
         uses: actions/cache@v4
         with:
           path: |
@@ -553,7 +598,7 @@ jobs:
           cargo --version
 
       - name: Cache Homebrew packages
-        if: runner.environment == 'github-hosted' && matrix.os_type == 'macos'
+        if: runner.environment == 'github-hosted' && matrix.os_type == 'macos' && inputs.preview_branch == ''
         uses: actions/cache@v4
         with:
           path: |
@@ -567,7 +612,7 @@ jobs:
       # Cache binary dependencies (ffmpeg, tesseract, ollama, vcredist, WixTools)
       # These rarely change - keyed on workflow file hash, not lockfiles
       - name: Cache Binary Dependencies
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && inputs.preview_branch == ''
         uses: actions/cache@v4
         with:
           path: |
@@ -585,7 +630,7 @@ jobs:
 
       # Cache node_modules and tauri CLI - changes with bun.lockb
       - name: Cache Node Modules
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && inputs.preview_branch == ''
         id: cache-pre-build
         uses: actions/cache@v4
         with:
@@ -1141,7 +1186,7 @@ jobs:
       # cache, and on a miss download it ourselves with retries so the bundler
       # finds it already on disk and never touches the network.
       - name: Cache Tauri NSIS toolchain (Windows)
-        if: matrix.os_type == 'windows'
+        if: matrix.os_type == 'windows' && inputs.preview_branch == ''
         uses: actions/cache@v4
         with:
           path: ~/AppData/Local/tauri/NSIS
@@ -1718,7 +1763,7 @@ jobs:
             "$GITHUB_WORKSPACE/apps/screenpipe-app-tauri"
 
       - name: Prepare personalized DMG template (macOS)
-        if: matrix.os_type == 'macos'
+        if: matrix.os_type == 'macos' && inputs.preview_branch == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -1741,7 +1786,7 @@ jobs:
           done
 
       - name: Prepare Linux xattr download carrier
-        if: matrix.os_type == 'linux'
+        if: matrix.os_type == 'linux' && inputs.preview_branch == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -1759,7 +1804,7 @@ jobs:
           done
 
       - name: Prepare Windows certificate download carrier
-        if: matrix.os_type == 'windows'
+        if: matrix.os_type == 'windows' && inputs.preview_branch == ''
         shell: pwsh
         run: |
           if (-not (Test-Path scripts/package-attribution-carrier.py) -or
@@ -1780,7 +1825,7 @@ jobs:
           }
 
       - name: Collect linked executable and generated resources
-        if: needs.check_commit.outputs.shared_native == 'true' && matrix.target != 'aarch64-pc-windows-msvc'
+        if: inputs.preview_branch == '' && needs.check_commit.outputs.shared_native == 'true' && matrix.target != 'aarch64-pc-windows-msvc'
         shell: bash
         working-directory: apps/screenpipe-app-tauri/src-tauri
         env:
@@ -1815,7 +1860,7 @@ jobs:
           tar -cf "$artifact_dir/screenpipe-native.tar" -C "$stage" .
 
       - name: Share linked executable with enterprise packaging
-        if: needs.check_commit.outputs.shared_native == 'true' && matrix.target != 'aarch64-pc-windows-msvc'
+        if: inputs.preview_branch == '' && needs.check_commit.outputs.shared_native == 'true' && matrix.target != 'aarch64-pc-windows-msvc'
         uses: actions/upload-artifact@v4
         with:
           name: desktop-native-${{ needs.check_commit.outputs.release_sha }}-${{ matrix.target }}
@@ -1825,10 +1870,10 @@ jobs:
           overwrite: true
 
       - name: Upload Linux dry-run artifacts
-        if: matrix.os_type == 'linux' && github.event.inputs.dry_run == 'true'
+        if: matrix.os_type == 'linux' && needs.check_commit.outputs.artifact_only == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: screenpipe-linux-${{ matrix.target }}
+          name: ${{ inputs.preview_branch != '' && format('screenpipe-preview-linux-{0}-{1}-attempt-{2}', needs.check_commit.outputs.release_sha, matrix.target, github.run_attempt) || format('screenpipe-linux-{0}', matrix.target) }}
           path: |
             apps/screenpipe-app-tauri/src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
             apps/screenpipe-app-tauri/src-tauri/target/${{ matrix.target }}/release/bundle/attribution/*
@@ -1836,10 +1881,10 @@ jobs:
           compression-level: 0
 
       - name: Upload macOS dry-run artifacts
-        if: matrix.os_type == 'macos' && github.event.inputs.dry_run == 'true'
+        if: matrix.os_type == 'macos' && needs.check_commit.outputs.artifact_only == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: screenpipe-macos-${{ matrix.target }}
+          name: ${{ inputs.preview_branch != '' && format('screenpipe-preview-macos-{0}-{1}-attempt-{2}', needs.check_commit.outputs.release_sha, matrix.target, github.run_attempt) || format('screenpipe-macos-{0}', matrix.target) }}
           path: |
             apps/screenpipe-app-tauri/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
             apps/screenpipe-app-tauri/src-tauri/target/${{ matrix.target }}/release/bundle/attribution/*
@@ -1849,10 +1894,10 @@ jobs:
           compression-level: 0
 
       - name: Upload Windows dry-run artifacts
-        if: matrix.os_type == 'windows' && github.event.inputs.dry_run == 'true'
+        if: matrix.os_type == 'windows' && needs.check_commit.outputs.artifact_only == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: screenpipe-windows-${{ matrix.target }}
+          name: ${{ inputs.preview_branch != '' && format('screenpipe-preview-windows-{0}-{1}-attempt-{2}', needs.check_commit.outputs.release_sha, matrix.target, github.run_attempt) || format('screenpipe-windows-{0}', matrix.target) }}
           path: |
             apps/screenpipe-app-tauri/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
             apps/screenpipe-app-tauri/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.sig
@@ -1861,7 +1906,7 @@ jobs:
           compression-level: 0
 
       - name: Upload to Cloudflare R2 (macOS)
-        if: matrix.os_type == 'macos' && github.event.inputs.dry_run != 'true'
+        if: matrix.os_type == 'macos' && needs.check_commit.outputs.artifact_only == 'false'
         shell: bash
         env:
           RELEASE_UPLOAD_URL: ${{ vars.RELEASE_UPLOAD_URL }}
@@ -1878,7 +1923,7 @@ jobs:
             "${BUNDLE_DIR}"/macos/*.sig
 
       - name: Upload to Cloudflare R2 (Windows)
-        if: matrix.os_type == 'windows' && github.event.inputs.dry_run != 'true'
+        if: matrix.os_type == 'windows' && needs.check_commit.outputs.artifact_only == 'false'
         shell: bash
         env:
           RELEASE_UPLOAD_URL: ${{ vars.RELEASE_UPLOAD_URL }}
@@ -1895,7 +1940,7 @@ jobs:
             "${BUNDLE_DIR}"/attribution/*
 
       - name: Upload to Cloudflare R2 (Linux)
-        if: matrix.os_type == 'linux' && github.event.inputs.dry_run != 'true'
+        if: matrix.os_type == 'linux' && needs.check_commit.outputs.artifact_only == 'false'
         shell: bash
         env:
           RELEASE_UPLOAD_URL: ${{ vars.RELEASE_UPLOAD_URL }}
@@ -1914,7 +1959,7 @@ jobs:
 
       # Sentry uploads run AFTER R2 so they don't delay release artifacts
       - name: Upload debug symbols to Sentry (Windows)
-        if: matrix.os_type == 'windows' && github.event.inputs.dry_run != 'true'
+        if: matrix.os_type == 'windows' && needs.check_commit.outputs.artifact_only == 'false'
         continue-on-error: true
         shell: pwsh
         env:
@@ -1928,7 +1973,7 @@ jobs:
           node .release-workflow/.github/scripts/release-symbols.cjs apps/screenpipe-app-tauri/src-tauri/target/${{ matrix.target }}/release/
 
       - name: Upload debug symbols to Sentry (macOS)
-        if: matrix.os_type == 'macos' && github.event.inputs.dry_run != 'true'
+        if: matrix.os_type == 'macos' && needs.check_commit.outputs.artifact_only == 'false'
         continue-on-error: true
         shell: bash
         env:
@@ -1961,7 +2006,7 @@ jobs:
     # Preserve the installed package identity while shipping the same linked
     # executable. Historical Enterprise-only recovery skips the main matrix.
     if: >-
-      !cancelled() && needs.check_commit.result == 'success' &&
+      !cancelled() && inputs.preview_branch == '' && needs.check_commit.result == 'success' &&
       needs.localization.result == 'success' &&
       (needs.publish-tauri.result == 'success' ||
       (inputs.enterprise_only && needs.publish-tauri.result == 'skipped'))
