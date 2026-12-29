@@ -858,16 +858,17 @@ pub async fn start_feedback_upload(
     Ok(job_id)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "enterprise-support", any(target_os = "windows", test)))]
+mod managed_diagnostics;
+
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn tray_diagnostics_allowed(app: &AppHandle) -> bool {
     use crate::enterprise_policy::{is_app_ui_hidden, is_tray_hidden, is_tray_item_hidden};
 
-    // The manual upload endpoint has no workspace authorization. Managed
-    // devices use the authenticated support-log path with its own storage policy.
     !is_app_ui_hidden()
         && !is_tray_hidden()
         && !is_tray_item_hidden("help")
-        && !crate::app_mode::is_managed(app)
+        && (!crate::app_mode::is_managed(app) || cfg!(feature = "enterprise-support"))
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -918,7 +919,7 @@ async fn upload_tray_diagnostic_report(
         .ok_or_else(|| "confirmation did not return a support reference".to_string())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 async fn tray_diagnostics_dialog(
     app: &AppHandle,
     title: String,
@@ -938,7 +939,7 @@ async fn tray_diagnostics_dialog(
     answer.await.unwrap_or(false)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn open_tray_diagnostics(app: AppHandle) {
     use crate::localization::{ui_format, ui_text};
     use tauri_plugin_dialog::MessageDialogButtons;
@@ -948,7 +949,11 @@ pub(crate) fn open_tray_diagnostics(app: AppHandle) {
         let Ok(_active) = ACTIVE.try_lock() else {
             return;
         };
-        if !tray_diagnostics_allowed(&app)
+        let managed = crate::app_mode::is_managed(&app);
+        let allowed = || {
+            tray_diagnostics_allowed(&app) && crate::app_mode::is_managed(&app) == managed
+        };
+        if !allowed()
             || !tray_diagnostics_dialog(
                 &app,
                 ui_text("Send diagnostic logs"),
@@ -963,21 +968,29 @@ pub(crate) fn open_tray_diagnostics(app: AppHandle) {
         let request = tray_diagnostic_request(crate::diagnostic_logs::device_metadata());
         let client = Client::new();
         let base_url = crate::web_base::screenpipe_web_base();
-        while tray_diagnostics_allowed(&app) {
+        #[cfg(feature = "enterprise-support")]
+        let mut scope = None;
+        while allowed() {
             let _ = app
                 .notification()
                 .builder()
                 .title(ui_text("Sending diagnostic logs"))
                 .show();
-            let result = match crate::diagnostic_logs::collect_redacted(&app).await {
-                Ok(logs) if tray_diagnostics_allowed(&app) => {
-                    upload_tray_diagnostic_report(&client, &base_url, &request, logs, || {
-                        tray_diagnostics_allowed(&app)
-                    })
-                    .await
+            let result = if managed {
+                #[cfg(feature = "enterprise-support")]
+                {
+                    managed_diagnostics::send(&app, &request, &mut scope, allowed).await
                 }
-                Ok(_) => return,
-                Err(error) => Err(error),
+                #[cfg(not(feature = "enterprise-support"))]
+                return;
+            } else {
+                match crate::diagnostic_logs::collect_redacted(&app).await {
+                    Ok(logs) if allowed() => {
+                        upload_tray_diagnostic_report(&client, &base_url, &request, logs, allowed).await
+                    }
+                    Ok(_) => return,
+                    Err(error) => Err(error),
+                }
             };
             match result {
                 Ok(reference) => {
@@ -994,7 +1007,7 @@ pub(crate) fn open_tray_diagnostics(app: AppHandle) {
                     return;
                 }
                 Err(_) => {
-                    if !tray_diagnostics_allowed(&app) {
+                    if !allowed() {
                         return;
                     }
                     // Collection errors can contain local paths.
