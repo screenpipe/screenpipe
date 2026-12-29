@@ -437,6 +437,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $shortDir | Out-Null
           if (Test-Path $targetDir) { Remove-Item -Recurse -Force $targetDir }
           cmd /c mklink /J $targetDir $shortDir
+          if ($LASTEXITCODE -ne 0) { throw "Could not link the short Windows build directory" }
+          # Cargo must pass the short path to tools such as CMake. The junction
+          # alone leaves their working-directory strings under the checkout.
+          "CARGO_TARGET_DIR=$shortDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Created junction: $targetDir -> $shortDir"
 
       - name: Set up Python for Windows packaging
