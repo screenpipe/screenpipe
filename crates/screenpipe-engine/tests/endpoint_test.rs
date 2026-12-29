@@ -259,8 +259,12 @@ mod tests {
             .contains("narrow start_time/end_time"));
     }
 
+    // These cases share the process-wide raw ledger configuration.
+    static STARRED_LEDGER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn starred_api_creates_edits_and_reports_audio() {
+        let _ledger_lock = STARRED_LEDGER_TEST_LOCK.lock().await;
         let (app, db) = setup_test_app().await;
         let now = Utc::now();
         let start = now - Duration::minutes(15);
@@ -317,6 +321,18 @@ mod tests {
                 .unwrap();
         assert_eq!(value["has_audio"], true);
         assert_eq!(value["revision"], 1);
+
+        // Saving the durable interval can return before SQLite catches up.
+        // Search reads the SQLite projection, so wait for it before checking
+        // that the previously cached response was invalidated.
+        tokio::time::timeout(StdDuration::from_secs(5), async {
+            while db.get_starred_session(&id).await.unwrap().is_none() {
+                tokio::time::sleep(StdDuration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the saved interval reaches the SQLite search projection");
+
         let after = app
             .clone()
             .oneshot(
@@ -395,6 +411,7 @@ mod tests {
 
     #[tokio::test]
     async fn starred_api_commits_raw_ledger_while_sqlite_writer_is_stalled() {
+        let _ledger_lock = STARRED_LEDGER_TEST_LOCK.lock().await;
         struct ResetLedger;
         impl Drop for ResetLedger {
             fn drop(&mut self) {
