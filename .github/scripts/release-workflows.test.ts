@@ -51,7 +51,7 @@ test("Linux carrier preparation preserves recovery of older app revisions", () =
 test("Windows builds prepare and upload legacy plus certificate attribution carriers", () => {
   const steps = app.jobs["publish-tauri"].steps;
   const prepare = steps.find((step: any) => step.name === "Prepare Windows certificate download carrier");
-  expect(prepare.if).toBe("matrix.os_type == 'windows'");
+  expect(prepare.if).toBe("matrix.os_type == 'windows' && inputs.preview_branch == ''");
   expect(prepare.run).toContain("--platform $platform --release $version");
   expect(prepare.run).toContain("--windows-release-carriers");
   expect(prepare.run.match(/python scripts\/package-attribution-carrier\.py/g)).toHaveLength(1);
@@ -138,6 +138,26 @@ test("all versioned enterprise uploads honor the boolean dry-run input", () => {
     for (const step of job.steps ?? []) {
       if (step.env?.RELEASE_UPLOAD_TOKEN) expect(step.if).toBe("${{ !inputs.dry_run }}");
     }
+  }
+});
+
+test("branch previews use the signed packaging jobs but cannot enter release storage", () => {
+  const resolve = app.jobs.check_commit.steps.find((step: any) => step.id === "resolve-release");
+  expect(resolve.run).toContain('"$GITHUB_REF" != refs/heads/main');
+  expect(resolve.run).toContain('"$permission" != admin');
+  expect(resolve.run).toContain('artifact_only=true');
+  expect(app.jobs["enterprise-start"].if).toContain("inputs.preview_branch == ''");
+
+  const steps = app.jobs["publish-tauri"].steps;
+  for (const step of steps.filter((candidate: any) =>
+    candidate.env?.RELEASE_UPLOAD_TOKEN || candidate.env?.SENTRY_AUTH_TOKEN)) {
+    expect(step.if).toContain("outputs.artifact_only == 'false'");
+  }
+  for (const platform of ["macos", "windows"]) {
+    const upload = steps.find((step: any) => step.with?.name?.includes(`screenpipe-preview-${platform}-`));
+    expect(upload.uses).toBe("actions/upload-artifact@v4");
+    expect(upload.if).toContain("outputs.artifact_only == 'true'");
+    expect(upload.with.name).toContain("outputs.release_sha");
   }
 });
 
@@ -471,7 +491,7 @@ test("new Screenpipe releases reuse native artifacts for legacy Enterprise packa
     expect(step.if).not.toContain("outputs.unified_installer");
   }
   for (const step of matrix.steps.filter((step: any) => step.name?.startsWith("Upload to Cloudflare R2 ("))) {
-    expect(step.if).toContain("dry_run != 'true'");
+    expect(step.if).toContain("outputs.artifact_only == 'false'");
     expect(step.run.indexOf("unified-installer.json")).toBeLessThan(step.run.indexOf('"\${BUNDLE_DIR}"'));
   }
 });
