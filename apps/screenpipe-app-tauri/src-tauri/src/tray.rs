@@ -844,21 +844,28 @@ fn install_tray_menu(tray: &TrayIcon, menu: tauri::menu::Menu<Wry>) -> Result<()
 }
 
 #[cfg(feature = "e2e")]
-pub(crate) fn installed_recording_status_text() -> Result<Option<String>> {
+fn installed_tray_item(id: &str) -> Option<MenuItem<Wry>> {
     let menu = ACTIVE_TRAY_MENU
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let Some(menu) = menu else {
-        return Ok(None);
-    };
-    let Some(item) = menu.get("recording_status") else {
-        return Ok(None);
-    };
-    let Some(item) = item.as_menuitem() else {
+        .clone()?;
+    menu.get(id)?.as_menuitem().cloned()
+}
+
+#[cfg(feature = "e2e")]
+pub(crate) fn installed_recording_status_text() -> Result<Option<String>> {
+    let Some(item) = installed_tray_item("recording_status") else {
         return Ok(None);
     };
     Ok(Some(item.text()?))
+}
+
+#[cfg(feature = "e2e")]
+pub(crate) fn installed_tray_diagnostics_available() -> Result<bool> {
+    let Some(item) = installed_tray_item(SEND_DIAGNOSTIC_LOGS) else {
+        return Ok(false);
+    };
+    Ok(item.is_enabled()? && item.text()? == ui_text("Send diagnostic logs"))
 }
 
 fn clear_pending_tray_menu() {
@@ -1504,7 +1511,7 @@ fn recording_status_text(
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", test, feature = "e2e"))]
 const SEND_DIAGNOSTIC_LOGS: &str = "send_diagnostic_logs";
 
 #[cfg(any(target_os = "windows", test))]

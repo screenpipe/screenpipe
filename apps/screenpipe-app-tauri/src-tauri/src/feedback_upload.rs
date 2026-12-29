@@ -868,7 +868,35 @@ pub(crate) fn tray_diagnostics_allowed(app: &AppHandle) -> bool {
     !is_app_ui_hidden()
         && !is_tray_hidden()
         && !is_tray_item_hidden("help")
-        && (!crate::app_mode::is_managed(app) || cfg!(feature = "enterprise-support"))
+        && tray_mode_allows_diagnostics(crate::app_mode::is_managed(app))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn tray_mode_allows_diagnostics(managed: bool) -> bool {
+    if !managed {
+        return true;
+    }
+    #[cfg(feature = "enterprise-support")]
+    {
+        use crate::enterprise::sync::{default_ingest_url, EnterpriseUploadMode};
+
+        // The MDM override is process-wide. Check it once for the polling menu.
+        // Delivery still rechecks the actual destination and workspace policy.
+        static ALLOWED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            EnterpriseUploadMode::local_support_allowed(&default_ingest_url())
+        });
+        *ALLOWED
+    }
+    #[cfg(not(feature = "enterprise-support"))]
+    false
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, PartialEq)]
+enum TrayDiagnosticError {
+    #[cfg(feature = "enterprise-support")]
+    WorkspaceUnavailable,
+    Retryable,
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -987,9 +1015,10 @@ pub(crate) fn open_tray_diagnostics(app: AppHandle) {
                 match crate::diagnostic_logs::collect_redacted(&app).await {
                     Ok(logs) if allowed() => {
                         upload_tray_diagnostic_report(&client, &base_url, &request, logs, allowed).await
+                            .map_err(|_| TrayDiagnosticError::Retryable)
                     }
                     Ok(_) => return,
-                    Err(error) => Err(error),
+                    Err(_) => Err(TrayDiagnosticError::Retryable),
                 }
             };
             match result {
@@ -1006,7 +1035,20 @@ pub(crate) fn open_tray_diagnostics(app: AppHandle) {
                     .await;
                     return;
                 }
-                Err(_) => {
+                #[cfg(feature = "enterprise-support")]
+                Err(TrayDiagnosticError::WorkspaceUnavailable) => {
+                    if allowed() {
+                        tray_diagnostics_dialog(
+                            &app,
+                            ui_text("Diagnostic logs unavailable"),
+                            ui_text("Your workspace couldn't authorize this request. Check your work account or contact your administrator."),
+                            MessageDialogButtons::Ok,
+                        )
+                        .await;
+                    }
+                    return;
+                }
+                Err(TrayDiagnosticError::Retryable) => {
                     if !allowed() {
                         return;
                     }
@@ -1033,6 +1075,27 @@ mod tests {
     use super::*;
     use wiremock::matchers::{body_bytes, body_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[cfg(feature = "enterprise-support")]
+    #[test]
+    fn tray_respects_local_write_only_policy_before_offering_consent() {
+        // Isolate the MDM override from other concurrently running app tests.
+        if std::env::var_os("SCREENPIPE_TEST_TRAY_WRITE_ONLY").is_some() {
+            assert!(!tray_mode_allows_diagnostics(true));
+            assert!(tray_mode_allows_diagnostics(false));
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "feedback_upload::tests::tray_respects_local_write_only_policy_before_offering_consent",
+            ])
+            .env("SCREENPIPE_TEST_TRAY_WRITE_ONLY", "1")
+            .env("SCREENPIPE_ENTERPRISE_UPLOAD_MODE", "direct_upload_write_only")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
 
     fn request() -> FeedbackUploadRequest {
         FeedbackUploadRequest {

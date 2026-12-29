@@ -239,6 +239,12 @@ fn installed_tray_recording_status() -> Result<Option<String>, String> {
     crate::tray::installed_recording_status_text().map_err(|e| e.to_string())
 }
 
+/// Inspect the installed menu without opening a dialog or uploading any logs.
+#[command]
+fn installed_tray_diagnostics_available() -> Result<bool, String> {
+    crate::tray::installed_tray_diagnostics_available().map_err(|e| e.to_string())
+}
+
 /// E2E helper: run the same native recording toggle as the tray menu and wait
 /// for completion. No frontend shortcut event is involved, so this proves the
 /// tray remains authoritative when no webview listener is mounted.
@@ -902,6 +908,7 @@ pub(super) fn plugin() -> TauriPlugin<Wry> {
             low_disk_guard_enabled,
             set_tray_recording_status,
             installed_tray_recording_status,
+            installed_tray_diagnostics_available,
             trigger_tray_recording_toggle,
             shortcut_reminder_visible,
             open_auto_meeting,

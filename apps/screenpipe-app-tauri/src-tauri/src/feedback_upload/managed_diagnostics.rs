@@ -5,7 +5,7 @@
 //! User-initiated diagnostics must work before recording is authorized.
 //! A managed send never falls back to the public feedback endpoint.
 
-use super::{checked_response, support_id, FeedbackUploadRequest, API_TIMEOUT, UPLOAD_TIMEOUT};
+use super::{support_id, FeedbackUploadRequest, TrayDiagnosticError, API_TIMEOUT, UPLOAD_TIMEOUT};
 use crate::enterprise::sync::{
     control_plane_base, default_ingest_url, enterprise_http_client_with_timeout,
     EnterpriseUploadMode,
@@ -13,6 +13,7 @@ use crate::enterprise::sync::{
 use reqwest::{Method, RequestBuilder};
 use serde::Deserialize;
 use tauri::AppHandle;
+use TrayDiagnosticError::{Retryable, WorkspaceUnavailable};
 
 #[derive(PartialEq)]
 struct Target {
@@ -106,6 +107,17 @@ struct Permission {
     scope: String,
 }
 
+// Policy and identity rejections cannot be fixed by repeating the same upload.
+// Do not surface server response bodies or paths from a collection error.
+async fn response(request: RequestBuilder) -> Result<reqwest::Response, TrayDiagnosticError> {
+    let response = request.send().await.map_err(|_| Retryable)?;
+    match response.status().as_u16() {
+        200..=299 => Ok(response),
+        401 | 402 | 403 | 409 => Err(WorkspaceUnavailable),
+        _ => Err(Retryable),
+    }
+}
+
 impl Target {
     fn request(&self, client: &reqwest::Client, method: Method, id: &str) -> RequestBuilder {
         let mut request = client
@@ -124,19 +136,19 @@ impl Target {
         request
     }
 
-    async fn authorize(&self, client: &reqwest::Client, id: &str) -> Result<String, String> {
-        let response = checked_response(
-            self.request(client, Method::GET, id).timeout(API_TIMEOUT),
-            "workspace diagnostic authorization",
-        )
-        .await?;
-        let permission = response
+    async fn authorize(
+        &self,
+        client: &reqwest::Client,
+        id: &str,
+    ) -> Result<String, TrayDiagnosticError> {
+        let permission = response(self.request(client, Method::GET, id).timeout(API_TIMEOUT))
+            .await?
             .json::<Permission>()
             .await
-            .map_err(|_| "invalid workspace diagnostic authorization".to_string())?;
+            .map_err(|_| Retryable)?;
         if permission.scope.len() != 64 || !permission.scope.bytes().all(|c| c.is_ascii_hexdigit())
         {
-            return Err("invalid workspace diagnostic scope".into());
+            return Err(Retryable);
         }
         Ok(permission.scope)
     }
@@ -147,20 +159,20 @@ impl Target {
         pinned_scope: &mut Option<String>,
         allowed: impl Fn() -> bool,
         collect: impl std::future::Future<Output = Result<String, String>>,
-    ) -> Result<String, String> {
+    ) -> Result<String, TrayDiagnosticError> {
         let client = enterprise_http_client_with_timeout(UPLOAD_TIMEOUT);
         let id = &request.identifier;
         let scope = self.authorize(&client, id).await?;
         if pinned_scope.get_or_insert_with(|| scope.clone()) != &scope || !allowed() {
-            return Err("workspace diagnostic authorization changed".into());
+            return Err(WorkspaceUnavailable);
         }
-        let logs = collect.await?;
+        let logs = collect.await.map_err(|_| Retryable)?;
         // Redaction can take time. Recheck local and remote policy immediately
         // before transferring the bundle, even on a manual retry.
         if !allowed() || self.authorize(&client, id).await? != scope || !allowed() {
-            return Err("workspace diagnostic authorization changed".into());
+            return Err(WorkspaceUnavailable);
         }
-        let response = checked_response(
+        let response = response(
             self.request(&client, Method::PUT, id)
                 .header("X-Diagnostic-Scope", &scope)
                 .header("X-Platform", &request.os)
@@ -168,16 +180,12 @@ impl Target {
                 .header("X-App-Version", &request.app_version)
                 .header("Content-Type", "text/plain")
                 .body(logs),
-            "workspace diagnostic upload",
         )
         .await?;
-        let receipt = response
-            .json()
-            .await
-            .map_err(|_| "invalid workspace diagnostic receipt".to_string())?;
+        let receipt = response.json().await.map_err(|_| Retryable)?;
         support_id(&receipt)
             .filter(|reference| reference == id)
-            .ok_or_else(|| "missing workspace diagnostic reference".into())
+            .ok_or(Retryable)
     }
 }
 
@@ -186,8 +194,8 @@ pub(super) async fn send(
     request: &FeedbackUploadRequest,
     scope: &mut Option<String>,
     allowed: impl Fn() -> bool,
-) -> Result<String, String> {
-    let target = Target::current(app).ok_or("workspace diagnostics unavailable")?;
+) -> Result<String, TrayDiagnosticError> {
+    let target = Target::current(app).ok_or(WorkspaceUnavailable)?;
     target
         .deliver(
             request,
@@ -268,18 +276,45 @@ mod tests {
     #[tokio::test]
     async fn denied_workspace_never_collects_or_falls_back_to_public_logs() {
         let server = MockServer::start().await;
-        Mock::given(method("GET"))
+        for status in [401, 402, 403, 409, 503] {
+            server.reset().await;
+            Mock::given(method("GET"))
+                .and(path(ROUTE))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&server)
+                .await;
+            let result = target(&server)
+                .deliver(&report(), &mut None, || true, async {
+                    panic!("authorization must precede collection")
+                })
+                .await;
+            let expected = if status == 503 {
+                Retryable
+            } else {
+                WorkspaceUnavailable
+            };
+            assert_eq!(result, Err(expected));
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_revocation_at_upload_does_not_offer_a_network_retry() {
+        let server = MockServer::start().await;
+        permit(&server, &"a".repeat(64)).await;
+        Mock::given(method("PUT"))
             .and(path(ROUTE))
-            .respond_with(ResponseTemplate::new(409))
+            .respond_with(ResponseTemplate::new(403))
+            .expect(1)
             .mount(&server)
             .await;
-        assert!(target(&server)
+        let result = target(&server)
             .deliver(&report(), &mut None, || true, async {
-                panic!("policy denial must precede collection")
+                Ok("redacted".into())
             })
-            .await
-            .is_err());
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+            .await;
+        assert_eq!(result, Err(WorkspaceUnavailable));
+        server.verify().await;
     }
 
     #[tokio::test]
@@ -385,7 +420,7 @@ mod tests {
             if id == request.identifier {
                 assert_eq!(result.unwrap(), request.identifier);
             } else {
-                assert!(result.is_err());
+                assert_eq!(result, Err(Retryable));
             }
             server.verify().await;
         }
