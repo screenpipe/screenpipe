@@ -1250,6 +1250,7 @@ pub async fn switch_to_personal_account(app: tauri::AppHandle) -> Result<(), Str
         app,
         "switch to personal account",
         std::time::Duration::ZERO,
+        crate::process_exit::APP_RESTART,
     );
     Ok(())
 }

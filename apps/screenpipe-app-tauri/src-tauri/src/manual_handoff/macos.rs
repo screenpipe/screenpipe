@@ -398,6 +398,8 @@ pub(crate) fn reopen(app: &tauri::AppHandle, trigger: &'static str) -> bool {
                 .process_group(0)
                 .env("SCREENPIPE_DATA_DIR", &runtime.root)
                 .env(EXPECTED_BUILD_ENV, &candidate.hash);
+            crate::process_exit::Relaunch::Local(crate::process_exit::MANUAL_HANDOFF)
+                .configure(&mut command);
             if let Err(error) = command.spawn() {
                 recover(&app);
                 return Err(

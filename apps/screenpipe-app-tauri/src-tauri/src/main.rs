@@ -524,6 +524,8 @@ async fn main() {
     }
 
     let relaunch_home_visible = process_exit::take_relaunch_home_visibility();
+    let relaunch_kind = process_exit::take_relaunch_kind();
+    let deep_link_launch = arguments.iter().skip(1).any(|arg| deep_link::is_for_current_build(arg));
     // Handle private ACP subprocess modes before Tauri initializes. The
     // protocol host lives in core; desktop contributes only schedule projection.
     if let Some(exit_code) = screenpipe_core::agents::acp::run_hidden_mode(Arc::new(
@@ -1554,7 +1556,9 @@ async fn main() {
                 );
                 std::io::Error::other(e)
             })?;
-            let search_only_startup = crate::search_only::initialize(from_autostart);
+            let remote_restart = std::env::var(search_only::REMOTE_RESTART).as_deref() == Ok("1");
+            std::env::remove_var(search_only::REMOTE_RESTART);
+            let search_only_startup = search_only::initialize(from_autostart, remote_restart);
             #[cfg(target_os = "windows")]
             if search_only_startup {
                 tray::sync_search_visibility(&app_handle)?;
@@ -1845,8 +1849,16 @@ async fn main() {
             // restarts show Home, and login-autostart defaults to background.
             // Incomplete onboarding still shows so required enterprise access
             // can finish; an authenticated login launch skips Home below.
-            let restart_home_visible = relaunch_home_visible
-                .or_else(|| updates::update_startup_home_visibility(&app_handle));
+            let update = updates::startup_update(&app_handle);
+            let restart_home_visible = relaunch_home_visible.or(update.and_then(|(_, visible)| visible));
+            let startup_type = analytics::startup_type(
+                remote_restart,
+                relaunch_kind,
+                update.map(|(outcome, _)| outcome),
+                from_autostart,
+                deep_link_launch,
+            );
+            info!("app startup: startup_type={startup_type}");
             if app_ui_hidden {
                 info!("enterprise: hidden UI mode active, skipping startup app windows");
             } else if headless_startup {
@@ -2431,6 +2443,7 @@ async fn main() {
                     local_api.api_key.clone(),
                     data_dir.clone(),
                     crate::analytics::consent_enabled(),
+                    startup_type,
                 ) {
                     Ok(analytics_manager) => {
                         app.manage(analytics_manager);
@@ -2663,26 +2676,6 @@ async fn main() {
             match event {
                 tauri::RunEvent::Ready { .. } => {
                     debug!("Ready event");
-                    // Send app started event
-                    let app_handle = app_handle.app_handle().clone();
-                    tauri::async_runtime::spawn(async move {
-                        if let Some(analytics) = app_handle.try_state::<Arc<AnalyticsManager>>() {
-                            // cpu_avx2/cpu_features size the pre-AVX2 population
-                            // running in compatibility mode (local whisper/qwen3
-                            // STT disabled) — see cpu_features in screenpipe-core.
-                            let cpu = screenpipe_core::cpu_features::snapshot();
-                            let _ = analytics
-                                .send_event(
-                                    "app_started",
-                                    Some(json!({
-                                        "startup_type": "normal",
-                                        "cpu_avx2": cpu.avx2,
-                                        "cpu_features": cpu.as_log_string()
-                                    })),
-                                )
-                                .await;
-                        }
-                    });
                 }
                 tauri::RunEvent::ExitRequested { code, api, .. } => {
                     if code == Some(tauri::RESTART_EXIT_CODE) {
