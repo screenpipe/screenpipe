@@ -481,34 +481,102 @@ pub async fn auto_start_retention(app: &AppHandle) {
         return;
     };
 
+    reconcile_retention(
+        days,
+        mode,
+        || local_api_context_from_app(app),
+        || {
+            SettingsStore::get(app)
+                .ok()
+                .flatten()
+                .as_ref()
+                .and_then(retention_config_from_settings)
+                == Some((days, mode))
+        },
+    )
+    .await;
+}
+
+async fn reconcile_retention(
+    days: u32,
+    mode: &str,
+    context: impl Fn() -> LocalApiContext,
+    still_current: impl Fn() -> bool,
+) {
     let client = reqwest::Client::new();
-    let api = local_api_context_from_app(app);
-    let configure_req = serde_json::json!({
+    let desired = serde_json::json!({
         "enabled": true,
         "retention_days": days,
         "mode": mode,
     });
 
-    match apply_local_api_auth(&api, client.post(api.url("/retention/configure")))
-        .json(&configure_req)
-        .send()
-        .await
-    {
-        Ok(response) if response.status().is_success() => {
-            info!(
-                "local retention auto-started (retention={}d, mode={})",
-                days, mode
-            );
+    // Both launch and recorder restarts call this. Never hold up recording,
+    // and never replay a previous preference after a settings change.
+    for delay in [0, 1, 2, 4, 8, 16, 16] {
+        if delay > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
         }
-        Ok(response) => {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            warn!("local retention auto-start failed ({}): {}", status, body);
+        let api = context();
+        let Ok(current) = retention_status(&client, &api).await else {
+            continue;
+        };
+        if retention_matches(&current, &desired) {
+            return;
         }
-        Err(e) => {
-            warn!("local retention auto-start: server not reachable: {}", e);
+        if !still_current() {
+            return;
+        }
+        let response = apply_local_api_auth(&api, client.post(api.url("/retention/configure")))
+            .timeout(std::time::Duration::from_secs(3))
+            .json(&desired)
+            .send()
+            .await;
+        match response {
+            Ok(r) if r.status().is_success() => {}
+            Ok(r) if r.status().is_server_error() => continue,
+            Ok(r) => {
+                warn!("local retention configuration rejected: {}", r.status());
+                return;
+            }
+            Err(_) => continue,
+        }
+        // If the POST succeeded but the response was lost, the next pass
+        // reads status before attempting another write.
+        match retention_status(&client, &api).await {
+            Ok(status) if retention_matches(&status, &desired) => {
+                info!(
+                    "local retention verified (retention={}d, mode={})",
+                    days, mode
+                );
+                return;
+            }
+            Ok(_) => {
+                warn!("local retention changed during startup; check Storage settings");
+                return;
+            }
+            Err(_) => continue,
         }
     }
+    warn!("could not verify local retention after startup retries; check Storage settings");
+}
+
+async fn retention_status(
+    client: &reqwest::Client,
+    api: &LocalApiContext,
+) -> Result<serde_json::Value, reqwest::Error> {
+    apply_local_api_auth(api, client.get(api.url("/retention/status")))
+        .timeout(std::time::Duration::from_secs(3))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+}
+
+fn retention_matches(status: &serde_json::Value, desired: &serde_json::Value) -> bool {
+    ["enabled", "retention_days", "mode"]
+        .iter()
+        .all(|key| status[*key] == desired[*key])
 }
 
 /// Delete all cloud data.
@@ -530,6 +598,68 @@ mod tests {
     use super::{retention_config_from_settings, retention_mode_from_settings};
     use crate::store::SettingsStore;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn startup_retries_unready_engine_and_verifies_lean_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wiremock::{
+            matchers::{body_json, method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+
+        let server = MockServer::start().await;
+        let calls = AtomicUsize::new(0);
+        Mock::given(method("GET"))
+            .and(path("/retention/status"))
+            .respond_with(
+                move |_: &wiremock::Request| match calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => ResponseTemplate::new(503),
+                    1 => ResponseTemplate::new(200)
+                        .set_body_json(json!({"enabled":false,"retention_days":14,"mode":"media"})),
+                    _ => ResponseTemplate::new(200)
+                        .set_body_json(json!({"enabled":true,"retention_days":7,"mode":"lean"})),
+                },
+            )
+            .expect(3)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/retention/configure"))
+            .and(body_json(
+                json!({"enabled":true,"retention_days":7,"mode":"lean"}),
+            ))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        super::reconcile_retention(
+            7,
+            "lean",
+            || super::LocalApiContext {
+                port: server.address().port(),
+                api_key: None,
+            },
+            || true,
+        )
+        .await;
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 4);
+        assert_eq!(requests[2].url.path(), "/retention/configure");
+    }
+
+    #[test]
+    fn startup_requires_the_complete_runtime_policy() {
+        let desired = json!({"enabled":true,"retention_days":7,"mode":"lean"});
+        for mismatch in [
+            json!({"enabled":false,"retention_days":14,"mode":"media"}),
+            json!({"enabled":true,"retention_days":7,"mode":"media"}),
+            json!({"enabled":true,"retention_days":14,"mode":"lean"}),
+            json!({"enabled":false,"retention_days":7,"mode":"lean"}),
+        ] {
+            assert!(!super::retention_matches(&mismatch, &desired));
+        }
+        assert!(super::retention_matches(&desired, &desired));
+    }
 
     #[test]
     fn free_account_uses_its_device_local_retention_preference() {

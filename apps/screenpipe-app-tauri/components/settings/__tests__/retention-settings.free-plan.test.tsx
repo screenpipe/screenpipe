@@ -73,6 +73,30 @@ describe("RetentionSettings account-plan independence", () => {
     vi.useRealTimers();
   });
 
+  it("reports startup drift and verifies a retry of the saved Lean policy", async () => {
+    Object.assign(mocks.settings, {
+      localRetentionEnabled: true,
+      localRetentionDays: 7,
+      localRetentionMode: "lean",
+    });
+    const fallback = { enabled: false, retention_days: 14, mode: "media" };
+    const saved = { enabled: true, retention_days: 7, mode: "lean" };
+    for (const response of [fallback, {}, fallback, {}, saved]) {
+      mocks.localFetch.mockResolvedValueOnce(Response.json(response));
+    }
+    await act(async () => { render(<RetentionSettings />); });
+    const retry = () => screen.getByRole("button", { name: "Retry saved settings" });
+    expect(screen.getByRole("button", { name: "Clean up now" })).toBeDisabled();
+    await act(async () => { retry().click(); });
+    expect(mocks.localFetch).toHaveBeenCalledWith("/retention/configure",
+      expect.objectContaining({ body: JSON.stringify({ enabled: true, mode: "lean", retention_days: 7 }) }));
+    expect(retry()).toBeEnabled();
+    await act(async () => { retry().click(); });
+    expect(screen.queryByText("Retry saved settings")).toBeNull();
+    expect(screen.getByRole("button", { name: "Clean up now" })).toBeEnabled();
+    expect(mocks.localFetch).not.toHaveBeenCalledWith("/retention/run", expect.anything());
+  });
+
   it("keeps a free user's existing retention choice editable", () => {
     mocks.settings = {
       ...mocks.settings,
@@ -128,10 +152,21 @@ describe("RetentionSettings account-plan independence", () => {
     expect(screen.getByTestId("retention-mode-off")).toBeEnabled();
   });
 
-  it("offers retention cleanup without a manual database compaction action", () => {
+  it("blocks cleanup while the recorder cannot confirm the saved policy", async () => {
     mocks.settings.localRetentionEnabled = true;
+    mocks.localFetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await act(async () => { render(<RetentionSettings />); });
+    expect(screen.getByRole("alert")).toHaveTextContent("Cannot verify cleanup settings");
+    expect(screen.getByRole("button", { name: "Clean up now" })).toBeDisabled();
+    expect(mocks.localFetch).toHaveBeenCalledTimes(1);
+  });
 
-    render(<RetentionSettings />);
+  it("offers retention cleanup without a manual database compaction action", async () => {
+    mocks.settings.localRetentionEnabled = true;
+    mocks.localFetch.mockResolvedValueOnce(Response.json({
+      enabled: true, mode: "media", retention_days: 90,
+    }));
+    await act(async () => { render(<RetentionSettings />); });
 
     expect(screen.getByRole("button", { name: "Clean up now" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Last 15 min" })).toBeEnabled();
