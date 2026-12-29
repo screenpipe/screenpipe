@@ -437,6 +437,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $shortDir | Out-Null
           if (Test-Path $targetDir) { Remove-Item -Recurse -Force $targetDir }
           cmd /c mklink /J $targetDir $shortDir
+          if ($LASTEXITCODE -ne 0) { throw "Could not link the short Windows build directory" }
+          # Cargo must pass the short path to tools such as CMake. The junction
+          # alone leaves their working-directory strings under the checkout.
+          "CARGO_TARGET_DIR=$shortDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Created junction: $targetDir -> $shortDir"
 
       - name: Set up Python for Windows packaging
@@ -736,6 +740,8 @@ jobs:
       - name: Set up MSVC
         if: matrix.os_type == 'windows'
         uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.target == 'aarch64-pc-windows-msvc' && 'amd64_arm64' || 'x64' }}
 
       # `tauri.windows.conf.json` bundles `onnxruntime*\lib\*.dll`
       # as a Tauri resource. Without a matching file in place at build time,
@@ -1329,6 +1335,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CI: true
+          # libsamplerate-sys expects build/<profile> on MSVC, as in the Windows CLI build.
+          CMAKE_GENERATOR: "Ninja Multi-Config"
+          CMAKE_CONFIGURATION_TYPES: "Debug;Release;RelWithDebInfo;MinSizeRel"
           # SSL.com EV code signing via CodeSignTool - same cert as enterprise build
           ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
           ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
