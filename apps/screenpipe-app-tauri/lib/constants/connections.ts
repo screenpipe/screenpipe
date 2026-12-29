@@ -73,6 +73,7 @@ export const CONNECTION_CATEGORY_BY_ID: Record<string, string> = {
   slack: "Communication",
   discord: "Communication",
   telegram: "Communication",
+  feishu: "Communication",
   whatsapp: "Communication",
   teams: "Communication",
   loops: "Communication",

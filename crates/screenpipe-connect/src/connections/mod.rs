@@ -22,6 +22,7 @@ pub mod codex;
 pub mod confluence;
 pub mod discord;
 pub mod email;
+pub mod feishu;
 pub mod financialsense;
 pub mod fireflies;
 pub mod github_issues;
@@ -395,6 +396,7 @@ pub fn all_integrations() -> Vec<Box<dyn Integration>> {
         Box::new(telegram::Telegram),
         Box::new(slack::Slack),
         Box::new(discord::Discord),
+        Box::new(feishu::Feishu),
         Box::new(email::Email),
         Box::new(imap::Imap),
         Box::new(todoist::Todoist),
@@ -1379,7 +1381,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         ids.sort_unstable();
-        assert_eq!(ids, ["discord", "make", "n8n", "teams", "zapier"]);
+        assert_eq!(ids, ["discord", "feishu", "make", "n8n", "teams", "zapier"]);
     }
 
     #[test]
@@ -1522,7 +1524,7 @@ mod tests {
     async fn render_context_gives_every_webhook_provider_the_same_safe_boundary() {
         let dir = temp_screenpipe_dir();
         let mgr = ConnectionManager::new(dir.clone(), None);
-        let webhook_integrations = ["discord", "make", "n8n", "teams", "zapier"];
+        let webhook_integrations = ["discord", "feishu", "make", "n8n", "teams", "zapier"];
 
         for id in webhook_integrations {
             mgr.connect(id, manual_webhook_creds()).await.unwrap();

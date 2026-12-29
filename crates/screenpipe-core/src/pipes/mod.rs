@@ -151,6 +151,10 @@ const BUNDLED_BUILTIN_PIPES: &[(&str, &str)] = &[
         "accounting-follow-through",
         include_str!("../../assets/pipes/accounting-follow-through/pipe.md"),
     ),
+    (
+        "feishu-daily-digest",
+        include_str!("../../assets/pipes/feishu-daily-digest/pipe.md"),
+    ),
 ];
 
 /// Explicitly install one trusted Pipe bundled with the app.
