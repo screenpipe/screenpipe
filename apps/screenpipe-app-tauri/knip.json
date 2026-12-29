@@ -26,6 +26,7 @@
     "scripts/eval-workflow-pipeline.ts",
     "scripts/eval-workflow-workspace.ts",
     "scripts/eval-workflows-context.ts",
+    "lib/hooks/use-running-pipes.ts",
     "scripts/**/*.{js,mjs}"
   ],
   "project": [

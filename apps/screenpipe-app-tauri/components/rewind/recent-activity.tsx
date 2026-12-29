@@ -89,7 +89,7 @@ function LocalActivity({ onOpen, compact, active }: Props) {
       {list.groups.map(group => {
         const first = group[0];
         const open = expanded === first.frame_id;
-        return <div key={first.frame_id} className={open ? "rounded-xl bg-muted/50" : ""}>
+        return <div key={first.frame_id} className={open ? "rounded-lg bg-muted/50" : ""}>
           <button type="button" className={row} aria-expanded={open}
             onClick={() => setExpanded(open ? undefined : first.frame_id)}>
             <ChevronRight className={open ? "rotate-90" : ""} size={15}/>

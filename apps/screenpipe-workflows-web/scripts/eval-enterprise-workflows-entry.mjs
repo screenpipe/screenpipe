@@ -25,11 +25,11 @@ try {
   });
   // The storage prompt can arrive after Home mounts on a cold CI build.
   const deferMigration = page.getByRole('button', { name: 'Do later', exact: true });
+  const desktopMenu = page.getByRole('button', { name: 'Navigation', exact: true });
   async function openNavigation() {
-    await page.getByTestId('timeline-tools').click();
-    await page.getByTestId('timeline-navigation').click();
+    await desktopMenu.click();
   }
-  async function authenticate(path = '/home') {
+  async function authenticate(path = '/home?section=home') {
     await page.goto(base + path, { waitUntil: 'load', timeout: 120_000 });
     await page.getByRole('heading', { name: 'Enterprise access', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
@@ -48,7 +48,7 @@ try {
     const workspace = page.getByRole('group', { name: 'Switch workspace', exact: true });
     const ready = path.includes('mode=workflows')
       ? page.getByRole('button', { name: 'Keep local processing', exact: true })
-      : page.getByTestId("timeline-tools");
+      : desktopMenu;
     // A modal hides the workspace from accessibility queries. Handle it
     // before waiting for the workspace to become visible.
     await ready.or(deferMigration).first().waitFor({ timeout: 60_000 });

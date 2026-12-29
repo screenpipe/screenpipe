@@ -68,7 +68,7 @@ export function MeetingPicker({ meetings, day, onDayChange, atStart, atEnd, sele
 			<Dialog.Portal>
 				<Dialog.Overlay className="fixed inset-0 z-[199] bg-black/10" />
 				<Dialog.Content aria-describedby={undefined} onWheel={e => e.stopPropagation()}
-					className="fixed bottom-3 right-3 top-20 z-[200] flex w-[min(470px,calc(100vw-24px))] min-[1180px]:top-3 min-[1180px]:w-[min(470px,calc(50vw-220px))] flex-col overflow-hidden rounded-xl border bg-popover text-sm text-popover-foreground shadow-xl outline-none">
+					className="fixed bottom-3 right-3 top-20 z-[200] flex w-[min(470px,calc(100vw-24px))] min-[1180px]:top-3 min-[1180px]:w-[min(470px,calc(50vw-220px))] flex-col overflow-hidden rounded-lg border bg-popover text-sm text-popover-foreground shadow-xl outline-none">
 					<div className="flex h-[54px] shrink-0 items-center justify-between border-b px-5">
 						<Dialog.Title className="font-semibold">{ui("Meetings")}</Dialog.Title>
 						<Dialog.Close aria-label={ui("Close")} className={iconButton}><X className="size-4" /></Dialog.Close>

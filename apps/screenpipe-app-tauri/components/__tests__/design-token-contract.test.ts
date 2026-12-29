@@ -118,6 +118,7 @@ describe("calm app design token contract", () => {
       xl: "var(--radius)",
       "2xl": "var(--radius)",
       "3xl": "var(--radius)",
+      panel: "calc(var(--radius) + 6px)",
     });
     expect(button).toContain("rounded-md");
     expect(card).toContain("rounded-lg");

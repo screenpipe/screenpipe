@@ -38,7 +38,7 @@ export function StarredSessionsDialog({ onDismiss }: { onDismiss: () => void }) 
         data-starred-history
         data-native-timeline-occluder="true"
         aria-describedby={undefined}
-        className="max-w-sm gap-0 overflow-hidden rounded-xl p-0"
+        className="max-w-sm gap-0 overflow-hidden rounded-lg p-0"
       >
         <DialogTitle className="px-4 pt-4 text-sm font-semibold">Starred sessions</DialogTitle>
         <SessionList onDismiss={onDismiss} inDialog />

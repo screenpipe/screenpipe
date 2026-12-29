@@ -1218,7 +1218,7 @@ function HomeContent() {
   const homeContent = availableHome && homeOpen && !timelineSettings && !starredOpen && (
     <Dialog open onOpenChange={open => { if (!open) dismissHome(); }}>
       <DialogContent hideCloseButton aria-describedby={undefined} overlayClassName="!bg-black/20 !backdrop-blur-none"
-        className="block p-0 w-[min(680px,94vw)] max-w-none overflow-hidden rounded-2xl"
+        className="block p-0 w-[min(680px,94vw)] max-w-none overflow-hidden rounded-lg"
         onEscapeKeyDown={event => event.preventDefault()}>
         <DialogTitle className="sr-only">{ui("Home")}</DialogTitle>
         <SearchModal isOpen onClose={dismissHome}
@@ -1364,7 +1364,7 @@ function HomeContent() {
       {homeContent}
       {availableHome && homeMeeting !== null && !isSectionHidden("meetings") && (
         <Dialog open onOpenChange={open => { if (!open) setHomeMeeting(null); }}>
-          <DialogContent aria-describedby={undefined} className="flex flex-col w-[94vw] max-w-5xl h-[86vh] rounded-2xl overflow-hidden">
+          <DialogContent aria-describedby={undefined} className="flex flex-col w-[94vw] max-w-5xl h-[86vh] rounded-lg overflow-hidden">
             <DialogTitle>{ui("Meetings")}</DialogTitle>
             <div className="min-h-0 flex-1 overflow-auto">
               <MeetingNotesSection initialMeetingId={homeMeeting || undefined}
