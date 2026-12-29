@@ -20,6 +20,7 @@ import { useGT } from "gt-react";
 
 
 interface PermissionsStepProps {
+  replay?: boolean;
   handleNextSlide: () => void;
   onProgressChange?: (granted: number, total: number) => void;
 }
@@ -138,6 +139,7 @@ function PermissionRow({
 export default function PermissionsStep({
   handleNextSlide,
   onProgressChange,
+  replay = false,
 }: PermissionsStepProps) {
 
   const ui = useGT();
@@ -335,13 +337,13 @@ export default function PermissionsStep({
 
   // Start polling
   useEffect(() => {
-    if (isPlatformLoading || !isMac) return;
+    if (replay || isPlatformLoading || !isMac) return;
 
     // Immediate first check
     pollPermissions();
     const interval = setInterval(pollPermissions, 1000);
     return () => clearInterval(interval);
-  }, [isPlatformLoading, isMac, pollPermissions, microphoneRequired]);
+  }, [replay, isPlatformLoading, isMac, pollPermissions, microphoneRequired]);
 
   // Report per-permission sub-progress for the split progress-bar segment
   useEffect(() => {
@@ -366,6 +368,11 @@ export default function PermissionsStep({
   // Handle grant click with immediate refresh
   const handleGrant = async (perm: PermissionDef) => {
     if (requesting || perm.id !== focusedPerm?.id) return;
+    if (replay) {
+      if (perm.id === "screen") setScreenRestartRequired(true);
+      else setStatuses(previous => ({ ...previous, [perm.id]: true }));
+      return;
+    }
     requestStartedAtRef.current[perm.id] = Date.now();
     posthog.capture("onboarding_permission_grant_clicked", {
       permission: perm.id,
@@ -387,6 +394,7 @@ export default function PermissionsStep({
   };
 
   const handleRestart = async () => {
+    if (replay) return handleNextSlide();
     if (restarting) return;
     setRestarting(true);
     posthog.capture("onboarding_screen_recording_restart_clicked");

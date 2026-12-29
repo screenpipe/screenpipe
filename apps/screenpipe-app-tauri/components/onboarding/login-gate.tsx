@@ -22,11 +22,13 @@ const FAILURE_COPY: Record<string, string> = {
 interface OnboardingLoginProps {
   handleNextSlide: () => void;
   suppressAutoAdvance?: boolean;
+  replay?: boolean;
 }
 
 const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
   handleNextSlide,
   suppressAutoAdvance = false,
+  replay = false,
 }) => {
 
   const gt = useGT();
@@ -40,7 +42,7 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
   const [browserFailure, setBrowserFailure] = useState<string | null>(null);
   const canSkipLogin = isDevLoginSkipEnabled();
 
-  const isLoggedIn = !!settings.user?.token;
+  const isLoggedIn = !replay && !!settings.user?.token;
 
 
   useEffect(() => {
@@ -65,6 +67,7 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
   }, [handleNextSlide, isLoggedIn, isSettingsLoaded, suppressAutoAdvance]);
 
   const handleLogin = useCallback(() => {
+    if (replay) return handleNextSlide();
     posthog.capture("onboarding_login_clicked");
     setBrowserFailure(null);
     // The user's real default browser reuses the session they already have
@@ -79,7 +82,7 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
         else setBrowserFailure("failed");
       })
       .catch(() => setBrowserFailure("failed"));
-  }, [suppressAutoAdvance]);
+  }, [suppressAutoAdvance, replay, handleNextSlide]);
 
   // Escape hatch when the default browser is unusable or the user never
   // returns to it — falls back to the in-app WebView.
@@ -170,7 +173,7 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
             </div>
           </>
         )}
-        {showSkip && canSkipLogin && !isLoggedIn && (
+        {!replay && showSkip && canSkipLogin && !isLoggedIn && (
           <button type="button" onClick={handleSkip} className="text-xs underline underline-offset-4">
             Skip for dev, continue without an account
           </button>

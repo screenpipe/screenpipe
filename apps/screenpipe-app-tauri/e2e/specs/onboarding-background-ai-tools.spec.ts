@@ -386,21 +386,9 @@ async function callActivitySummaryThroughMcp(
       );
 
       await browser.switchToWindow("onboarding");
-      // This lane proves native MCP setup and saved-step recovery. Opt out of
-      // scheduled AI tasks through their real controls, so finishing setup
-      // needs neither hosted model credentials nor an external task install.
-      const defaults = await $$('[data-testid="onboarding-final-setup"] [role="switch"]');
-      expect(defaults.length).toBe(4);
-      const capture = captureWindow("defaults");
+      const capture = captureWindow("assistant-choice");
       await capture(1900);
-      for (const control of defaults) {
-        expect(await control.getAttribute("aria-checked")).toBe("true");
-        await control.scrollIntoView();
-        await control.click();
-        await capture(850);
-        expect(await control.getAttribute("aria-checked")).toBe("false");
-      }
-      const startButton = await $("button=Start Screenpipe");
+      const startButton = await $("button=Skip for now");
       await startButton.scrollIntoView();
       await startButton.waitForClickable({ timeout: t(10_000) });
       await capture(1400);

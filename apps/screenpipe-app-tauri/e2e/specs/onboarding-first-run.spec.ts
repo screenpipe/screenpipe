@@ -9,20 +9,8 @@
 // exercised — the same reason onboarding-redirect.spec.ts exists. Other specs
 // seed onboarding as complete and would never see any of this.
 //
-// What this proves that unit tests cannot:
-//   1. The new acquisition slide is actually reachable in the shipped slide
-//      order, and the progress bar counts it (a slide added to the render
-//      switch but not to SLIDE_ORDER renders never; the reverse renders a
-//      blank step — both look fine in isolation).
-//   2. One tap writes through to store.bin via the real settings command,
-//      not a mocked updateSettings.
-//   3. Skip records nothing at all.
-//   4. Existing entitlements cannot be restored into mandatory checkout, even
-//      when an older build persisted the plan step.
-//
-// The post-setup learning window lives in first-run-learning-window.spec.ts:
-// it renders on Brain, which is behind the account gate, so it needs the
-// authenticated seed that this fresh-install spec deliberately omits.
+// Verify the welcome demo, restoration of legacy steps, assistant choice,
+// and checkout eligibility through the native onboarding store.
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -292,22 +280,6 @@ const seedSubscriber = async () => {
   });
 };
 
-// Windows and Linux advance through permissions automatically. Observe the
-// native step as well as the UI so a fast transition cannot be missed.
-const waitForAcquisitionExit = async () => {
-  await browser.waitUntil(
-    () => browser.execute(() => !document.querySelector('[data-testid="onboarding-acquisition"]')),
-    { timeout: t(20_000), timeoutMsg: "acquisition stayed visible" },
-  );
-  await useCommandWindow();
-  await browser.waitUntil(async () => {
-    const { currentStep } = await invokeOrThrow<{ currentStep: string | null }>("get_onboarding_status");
-    return !!currentStep && [
-      "permissions", "timeline", "engine", "recommended-setup",
-    ].includes(currentStep);
-  }, { timeout: t(20_000), timeoutMsg: "acquisition did not advance to recording setup" });
-};
-
 /**
  * Wait for an element to exist in the DOM.
  *
@@ -436,83 +408,14 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
     ).toBe(false);
   });
 
-  it("reaches the acquisition slide in the shipped slide order", async () => {
-    // The shipped flow reaches acquisition only after account creation. Seed
-    // that authenticated handoff before directly restoring post-login slides.
+  it("skips the old survey when resuming setup", async () => {
     await gotoSlide("acquisition", seedFreeOnboardingUser);
-    await waitForTestId("onboarding-acquisition", 45_000);
-    await waitForBodyText("how did you find screenpipe");
-
-    const filepath = await saveScreenshot("onboarding-acquisition");
-    expect(existsSync(filepath)).toBe(true);
-  });
-
-  it("counts the acquisition slide in the progress bar", async () => {
-    // A slide the progress bar does not know about makes the bar jump and
-    // undercount, which reads as the flow skipping a step.
-    const text = await bodyText();
-    const match = text.match(/setup[^0-9]*(\d+)\s*of\s*(\d+)/);
-    expect(match).not.toBeNull();
-    const [, current, total] = match!.map(Number);
-    expect(total).toBeGreaterThanOrEqual(4);
-    expect(current).toBeGreaterThanOrEqual(2);
-    expect(current).toBeLessThanOrEqual(total);
-  });
-
-  it("never asks the user to type their answer", async () => {
-    // Free text here would put arbitrary user prose into an analytics
-    // property. The answer set is fixed on purpose.
-    const inputs = await browser.execute(
-      () =>
-        document.querySelectorAll(
-          '[data-testid="onboarding-acquisition"] input',
-        ).length +
-        document.querySelectorAll(
-          '[data-testid="onboarding-acquisition"] textarea',
-        ).length,
-    );
-    expect(inputs).toBe(0);
-  });
-
-  // Skip runs before the answer case on purpose: it asserts that nothing was
-  // written, which is only meaningful while the setting is still unset.
-  it("lets the user skip without recording an answer", async () => {
-    await gotoSlide("acquisition", async () => {
-      await seedSubscriber();
-      await clearSetting("acquisitionSource");
-    });
-    const skip = await waitForTestId("acquisition-skip");
-    await skip.scrollIntoView({ block: "center" });
-    await skip.waitForClickable({ timeout: t(10_000) });
-    await skip.click();
-
-    await waitForAcquisitionExit();
-    const recorded = await readSetting<string>("acquisitionSource");
-    expect(recorded === undefined || recorded === null || recorded === "").toBe(
-      true,
-    );
-  });
-
-  it("records the answer to the real store and advances in one tap", async () => {
-    await gotoSlide("acquisition");
-    const option = await waitForTestId("acquisition-option-reddit");
-    await option.scrollIntoView({ block: "center" });
-    await option.waitForClickable({ timeout: t(10_000) });
-    const capture = captureWindow("source");
-    await capture(1500);
-    await option.click();
-    await capture(1600);
-    await waitForAcquisitionExit();
-
-    // Read back from store.bin, so this proves the value survived to disk
-    // rather than that a component held it in React state.
-    await browser.waitUntil(
-      async () => (await readSetting<string>("acquisitionSource")) === "reddit",
-      {
-        timeout: t(15_000),
-        timeoutMsg: "acquisitionSource was never persisted to the store",
-      },
-    );
+    await browser.waitUntil(async () => {
+      const text = await bodyText();
+      return /choose what to capture|record screenshots|connect your ai|opening secure checkout/.test(text)
+        || await $('[data-testid="onboarding-engine-startup"]').isExisting();
+    }, { timeout: t(45_000) });
+    expect(await $('[data-testid="onboarding-acquisition"]').isExisting()).toBe(false);
   });
 
   it("keeps recommended setup final for an authenticated install with no goal picker", async () => {
@@ -526,13 +429,13 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
     expect(text).not.toContain("what do you want first");
     expect(text).not.toContain("build my first live view");
 
-    // Final setup explains the defaults without requiring account connections.
-    expect(text).toContain("remember my work");
-    expect(text).toContain("recognize meeting speakers");
-    expect(text).toContain("start screenpipe");
-    expect(text).toContain("connect gmail");
-    expect(text).toContain("connect calendar");
-    expect(text).toContain("email my daily recap");
+    expect(text).toContain("connect your ai");
+    expect(text).toContain("claude");
+    expect(text).toContain("chatgpt");
+    expect(text).not.toContain("connect gmail");
+    await $("button*=ChatGPT").click();
+    await waitForBodyText("ask your first question");
+    await saveScreenshot("onboarding-first-question");
     const match = text.match(/setup[^0-9]*(\d+)\s*of\s*(\d+)/);
     if (match) {
       const [, current, total] = match.map(Number);

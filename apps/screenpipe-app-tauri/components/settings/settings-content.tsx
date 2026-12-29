@@ -5,6 +5,7 @@
 
 import * as Dialog from "@radix-ui/react-dialog";
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import dynamic from "next/dynamic";
 import { dataMode, transcriptionMode } from "./recording-modes";
 import { useGT } from "gt-react";
 import {
@@ -72,6 +73,8 @@ import { SettingsSearchInput, SettingsSearchPopover, searchSettingsNav, scrollTo
 // Settings search index for the inline ReferralSection defined further down in
 // this file. Lives here because the section itself lives here; same co-location
 // principle as the standalone sections.
+const OnboardingReplay = dynamic(() => import("../onboarding/replay"), { ssr: false });
+
 const referralSearchIndex: SettingsField[] = [
   { label: msg("Invite link", {}), keywords: ["invite", "refer", "promo"] },
   { label: msg("Free month", {}), keywords: ["discount", "earn"] },
@@ -154,7 +157,7 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
   }
   const uiMessages = useMessages();
   const gt = useGT();
-  const { isSectionHidden, isSettingLocked } = useManagedPolicy();
+  const { isSectionHidden, isSettingLocked, isManagedDeployment } = useManagedPolicy();
   const showManagedAccountSession = isSectionHidden("account");
 
   const { isMac, isWindows, isLoading: isPlatformLoading } = usePlatform();
@@ -429,6 +432,8 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
     : mode === "cloud" && model === "Deepgram" ? gt("Cloud · Deepgram")
     : model;
   const sync = dataMode(settings);
+  const [replay, setReplay] = useState(false);
+  const showReplay = root && !detail && !isManagedDeployment && searchQuery.trim() === ":onboarding";
   const filterOverview = root && !detail;
   const compact = (change: (patch: { disableAudio?: boolean; disableVision?: boolean }) => void, pending: boolean) => <>
     {!isSettingsSectionHidden("recording") && heading(gt("Recording"))}
@@ -487,6 +492,10 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
       "flex max-h-full w-full flex-col overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-xl",
       root || section === "connections" ? "max-w-[560px]" : "max-w-2xl"
     )}>
+      {replay && showReplay ? <div className="flex min-h-0 h-[680px] flex-col">
+        <Dialog.Title className="sr-only">{gt("Onboarding replay")}</Dialog.Title>
+        <OnboardingReplay close={() => { setReplay(false); setSearchQuery(""); }} />
+      </div> : <>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-5">
         {(!root || detail) && <button aria-label={gt("Back")} data-testid="settings-back" className="rounded-md p-1.5 hover:bg-accent" onClick={() => detail ? setDetail(undefined) : setSection("overview")}><ChevronLeft className="size-4"/></button>}
         <Dialog.Title className="flex-1 text-sm font-semibold">{root && detail ? titles[detail] : root ? gt("Settings") : currentLabel}</Dialog.Title>
@@ -495,6 +504,7 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
       {filterOverview ? <div className="px-5 pt-3">
         <SettingsSearchInput ref={searchInputRef} value={searchQuery} onChange={setSearchQuery}
           onKeyDown={event => {
+            if (showReplay && event.key === "Enter") { event.preventDefault(); setReplay(true); return; }
             if (event.key === "Escape" && searchQuery) {
               event.preventDefault();
               event.stopPropagation();
@@ -537,13 +547,14 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
         </PopoverPrimitive.Root>
       </div>}
       <div key={section} className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">
-        {root ? detail === "exclusions" ? (!isSettingsSectionHidden("privacy") && <div className="pt-4"><PrivacySection exclusionsOnly/></div>)
+        {showReplay ? <button className="w-full py-4 text-left text-sm" onClick={() => setReplay(true)}>{gt("Replay onboarding")} ↵</button> : root ? detail === "exclusions" ? (!isSettingsSectionHidden("privacy") && <div className="pt-4"><PrivacySection exclusionsOnly/></div>)
           : detail === "retention" ? (!isSettingsSectionHidden("storage") && <div className="pt-4"><DiskUsageSection compact/></div>)
           : isSettingsSectionHidden("recording") ? compact(() => {}, false)
           : <RecordingSettings section="screen" overview={compact} detail={detail}
               onDetail={isSettingsSectionHidden("privacy") && detail === "screen" ? undefined : setDetail}/>
           : !hidden && <div className="pt-4">{renderSection()}</div>}
       </div>
+      </>}
     </section>
     </Dialog.Content>
     </Dialog.Overlay>

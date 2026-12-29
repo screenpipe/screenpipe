@@ -10,12 +10,11 @@ import { useLocalizationEnabled } from "@/lib/i18n/provider";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/ui/use-toast";
 import OnboardingLogin from "@/components/onboarding/login-gate";
-import AcquisitionStep from "@/components/onboarding/acquisition-step";
 import PermissionsStep from "@/components/onboarding/permissions-step";
 import TimelineChoice from "@/components/onboarding/timeline-choice";
 import EngineStartup from "@/components/onboarding/engine-startup";
 import PlanSelectionStep from "@/components/onboarding/plan-selection-step";
-import FinalSetupStep from "@/components/onboarding/final-setup-step";
+import FirstQuestion from "@/components/onboarding/first-question";
 import { useOnboarding } from "@/lib/hooks/use-onboarding";
 import { useManagedPolicy } from "@/lib/hooks/use-managed-policy";
 import { useSettings } from "@/lib/hooks/use-settings";
@@ -45,7 +44,6 @@ import { saveProductMode } from "@/lib/workflows/entry-preference";
 
 type SlideKey =
   | "login"
-  | "acquisition"
   | "permissions"
   | "timeline"
   | "engine"
@@ -250,7 +248,6 @@ function TrialActivationFlagAssignment({
 // persisted before the engine spawns and reads it — no restart needed.
 const SLIDE_ORDER: SlideKey[] = [
   "login",
-  "acquisition",
   "permissions",
   "timeline",
   "engine",
@@ -476,12 +473,6 @@ export default function OnboardingPage() {
     () =>
       SLIDE_ORDER.filter(
         (s) =>
-          // Nobody on a managed deployment "heard about" screenpipe: their
-          // administrator pushed it. Asking anyway adds a step to an IT
-          // rollout and files those installs under a marketing channel they
-          // never came from, so the attribution this step exists to collect is
-          // worse for having been asked.
-          (s !== "acquisition" || !isManagedDeployment) &&
           (s !== "timeline" || timelineChoiceVisible) &&
           (s !== "plan" || shouldShowPlanSelection) &&
           // Managed deployments may authenticate with only a license key, so
@@ -536,7 +527,7 @@ export default function OnboardingPage() {
         // Map old and new step names
         const stepMap: Record<string, SlideKey> = {
           login: "login",
-          acquisition: "acquisition",
+          acquisition: "permissions",
           permissions: "permissions",
           timeline: "timeline",
           engine: "engine",
@@ -579,11 +570,6 @@ export default function OnboardingPage() {
               mappedSlide: mapped,
             })
               ? "login"
-              : mapped === "acquisition" && isManagedDeployment
-              ? // A managed install saved mid-acquisition, from a build that
-                // still asked, resumes at the step that follows it rather than
-                // at the engine: permissions still have to be granted.
-                "permissions"
               : (mapped === "timeline" && !timelineChoiceVisibleRef.current) ||
                   (mapped === "plan" && !shouldShowPlanSelection)
                 ? "engine"
@@ -746,11 +732,7 @@ export default function OnboardingPage() {
       });
     }
 
-    // Walk SLIDE_ORDER (never the filtered list) so the index stays valid even
-    // for a slide that policy hides, then land on the next visible slide.
-    // Consumer onboarding ends on recommended setup after the engine is ready
-    // and, when required, checkout has completed. This step must not depend on
-    // the post-onboarding learning window: Gmail and Calendar belong in setup.
+    // Keep native readiness and checkout gates before the assistant handoff.
     const nextSlide = SLIDE_ORDER.slice(currentIdx + 1).find(
       (s) =>
         visibleOrder.includes(s) &&
@@ -928,9 +910,6 @@ export default function OnboardingPage() {
             ) : (
               <OnboardingLogin handleNextSlide={handleNextSlide} />
             ))}
-          {currentSlide === "acquisition" && (
-            <AcquisitionStep handleNextSlide={handleNextSlide} />
-          )}
           {currentSlide === "permissions" && (
             <PermissionsStep
               handleNextSlide={handleNextSlide}
@@ -954,8 +933,7 @@ export default function OnboardingPage() {
             await handleNextSlide();
           }} />}
           {currentSlide === "recommended-setup" && (
-            <FinalSetupStep
-              userToken={user?.token}
+            <FirstQuestion
               handleNextSlide={handleNextSlide}
             />
           )}

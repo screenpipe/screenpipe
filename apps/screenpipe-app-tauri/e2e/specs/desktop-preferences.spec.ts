@@ -51,6 +51,16 @@ if (recording) {
     expect(await $('[data-testid="settings-nav-general"]').isExisting()).toBe(false);
     expect(await $('[data-testid="nav-timeline"]').isExisting()).toBe(false);
     await capture(3200);
+    for (let i = 0; i < 2; i++) {
+      const search = await panel.$('[data-testid="settings-search-input"]');
+      await search.setValue(":onboarding");
+      const replay = await panel.$("button*=Replay onboarding");
+      await replay.waitForClickable();
+      await replay.click();
+      await panel.$('[data-testid="login-cta"]').waitForDisplayed();
+      await panel.$("button=Exit").click();
+      await panel.$('[data-testid="settings-search-input"]').waitForDisplayed();
+    }
     await click("settings-nav-recording");
     await $('[data-testid="section-settings-screen"] select').waitForDisplayed();
     await capture(1800);

@@ -35,7 +35,7 @@ import { commands } from "@/lib/utils/tauri";
  * cannot see your screen", which is worse than never offering. Mirrors the
  * same rule the Settings card uses so the two surfaces cannot disagree.
  */
-async function isHandoffReady(id: ConnectAllToolId): Promise<boolean> {
+export async function isHandoffReady(id: ConnectAllToolId): Promise<boolean> {
   switch (id) {
     case "claude":
       return (
