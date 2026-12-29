@@ -593,10 +593,9 @@ impl DatabaseManager {
         // Collect video chunks fully covered by the range and not already
         // evicted. We only consider chunks whose ALL frames fall inside the
         // window — straddling chunks are skipped so old playback still works.
-        // NOT IN (subquery) silently filters out everything if the subquery
-        // contains NULL — frames.video_chunk_id is nullable. Same trap applies
-        // to audio_transcriptions.audio_chunk_id. Filter NULLs in the inner
-        // SELECT.
+        // Probe the chunk indexes only for in-range candidates. Building a
+        // NOT IN list of all other recordings scanned the entire history four
+        // times under the writer lock per hour. NULL chunk IDs never match.
         let video_files: Vec<String> = sqlx::query_scalar(
             r#"SELECT file_path FROM video_chunks
                WHERE evicted_at IS NULL
@@ -604,8 +603,9 @@ impl DatabaseManager {
                AND file_path NOT LIKE 'cloud://%'
                AND id IN (SELECT DISTINCT video_chunk_id FROM frames
                           WHERE timestamp BETWEEN ?1 AND ?2 AND video_chunk_id IS NOT NULL)
-               AND id NOT IN (SELECT DISTINCT video_chunk_id FROM frames
-                              WHERE timestamp NOT BETWEEN ?1 AND ?2 AND video_chunk_id IS NOT NULL)"#,
+               AND NOT EXISTS (SELECT 1 FROM frames
+                               WHERE video_chunk_id = video_chunks.id
+                               AND timestamp NOT BETWEEN ?1 AND ?2)"#,
         )
         .bind(&start_str)
         .bind(&end_str)
@@ -619,8 +619,9 @@ impl DatabaseManager {
                AND file_path NOT LIKE 'cloud://%'
                AND id IN (SELECT DISTINCT audio_chunk_id FROM audio_transcriptions
                           WHERE timestamp BETWEEN ?1 AND ?2 AND audio_chunk_id IS NOT NULL)
-               AND id NOT IN (SELECT DISTINCT audio_chunk_id FROM audio_transcriptions
-                              WHERE timestamp NOT BETWEEN ?1 AND ?2 AND audio_chunk_id IS NOT NULL)"#,
+               AND NOT EXISTS (SELECT 1 FROM audio_transcriptions
+                               WHERE audio_chunk_id = audio_chunks.id
+                               AND timestamp NOT BETWEEN ?1 AND ?2)"#,
         )
         .bind(&start_str)
         .bind(&end_str)
@@ -640,12 +641,6 @@ impl DatabaseManager {
         .await?;
 
         // Mark video_chunks as evicted (file_path -> '', evicted_at -> now).
-        // Both video_chunk_id columns below must exclude NULLs from the
-        // anti-join subquery: `x NOT IN (set containing NULL)` evaluates to
-        // NULL (not TRUE) for every row in SQL's three-valued logic, so a
-        // single frame outside the range with a NULL video_chunk_id would
-        // silently zero out every match and the UPDATE would never fire —
-        // the same trap the SELECT above already guards against.
         let video_evict = sqlx::query(
             r#"UPDATE video_chunks
                SET file_path = '', evicted_at = CURRENT_TIMESTAMP
@@ -654,8 +649,9 @@ impl DatabaseManager {
                AND file_path NOT LIKE 'cloud://%'
                AND id IN (SELECT DISTINCT video_chunk_id FROM frames
                           WHERE timestamp BETWEEN ?1 AND ?2 AND video_chunk_id IS NOT NULL)
-               AND id NOT IN (SELECT DISTINCT video_chunk_id FROM frames
-                              WHERE timestamp NOT BETWEEN ?1 AND ?2 AND video_chunk_id IS NOT NULL)"#,
+               AND NOT EXISTS (SELECT 1 FROM frames
+                               WHERE video_chunk_id = video_chunks.id
+                               AND timestamp NOT BETWEEN ?1 AND ?2)"#,
         )
         .bind(&start_str)
         .bind(&end_str)
@@ -670,8 +666,9 @@ impl DatabaseManager {
                AND file_path NOT LIKE 'cloud://%'
                AND id IN (SELECT DISTINCT audio_chunk_id FROM audio_transcriptions
                           WHERE timestamp BETWEEN ?1 AND ?2 AND audio_chunk_id IS NOT NULL)
-               AND id NOT IN (SELECT DISTINCT audio_chunk_id FROM audio_transcriptions
-                              WHERE timestamp NOT BETWEEN ?1 AND ?2 AND audio_chunk_id IS NOT NULL)"#,
+               AND NOT EXISTS (SELECT 1 FROM audio_transcriptions
+                               WHERE audio_chunk_id = audio_chunks.id
+                               AND timestamp NOT BETWEEN ?1 AND ?2)"#,
         )
         .bind(&start_str)
         .bind(&end_str)
