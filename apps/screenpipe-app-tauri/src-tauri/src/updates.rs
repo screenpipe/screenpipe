@@ -167,6 +167,7 @@ async fn install_windows_update(
         app.clone(),
         "windows update restart",
         Duration::from_millis(250),
+        crate::process_exit::UPDATE_RESTART,
     );
     Ok(())
 }
@@ -879,6 +880,7 @@ pub async fn restart_for_update(
             app.clone(),
             "banner update restart",
             Duration::from_millis(250),
+            crate::process_exit::UPDATE_RESTART,
         );
     }
 
@@ -913,8 +915,8 @@ pub struct UpdateAttempt {
     pub home_visible: Option<bool>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum UpdateAttemptOutcome {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateAttemptOutcome {
     /// Running version moved off `from_version` — the install applied.
     Applied,
     /// Still running `from_version` — the install did not apply.
@@ -981,19 +983,22 @@ fn record_update_attempt(app: &tauri::AppHandle, to_version: &str) {
 
 /// Read before showing startup windows. The updater consumes this same marker
 /// later in setup, preserving failed-install detection and one-launch lifetime.
-pub(crate) fn update_startup_home_visibility(app: &tauri::AppHandle) -> Option<bool> {
-    update_startup_home_visibility_at(
+pub(crate) fn startup_update(
+    app: &tauri::AppHandle,
+) -> Option<(UpdateAttemptOutcome, Option<bool>)> {
+    startup_update_at(
         &update_attempt_marker_path(app)?,
         &app.package_info().version.to_string(),
     )
 }
 
-fn update_startup_home_visibility_at(path: &std::path::Path, current: &str) -> Option<bool> {
+fn startup_update_at(
+    path: &std::path::Path,
+    current: &str,
+) -> Option<(UpdateAttemptOutcome, Option<bool>)> {
     let attempt: UpdateAttempt = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    if classify_update_attempt(&attempt, current) == UpdateAttemptOutcome::Unrelated {
-        return None;
-    }
-    attempt.home_visible
+    let outcome = classify_update_attempt(&attempt, current);
+    (outcome != UpdateAttemptOutcome::Unrelated).then_some((outcome, attempt.home_visible))
 }
 
 /// Read + delete the marker left by the previous process. Returns the failed
@@ -2040,6 +2045,7 @@ impl UpdatesManager {
                         self.app.clone(),
                         "auto-update restart",
                         Duration::from_millis(0),
+                        crate::process_exit::UPDATE_RESTART,
                     );
                 }
             }
@@ -2565,8 +2571,8 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(
-            super::update_startup_home_visibility_at(&path, "1.0.0"),
-            Some(false)
+            super::startup_update_at(&path, "1.0.0"),
+            Some((UpdateAttemptOutcome::Failed, Some(false)))
         );
         assert!(super::consume_update_attempt_at(&path, "1.0.0").is_some());
         assert!(!path.exists());
@@ -2591,15 +2597,15 @@ pub(crate) mod tests {
                 };
                 std::fs::write(&path, serde_json::to_vec(&attempt).unwrap()).unwrap();
                 assert_eq!(
-                    update_startup_home_visibility_at(&path, running),
-                    Some(visible)
+                    startup_update_at(&path, running),
+                    Some((classify_update_attempt(&attempt, running), Some(visible)))
                 );
                 assert_eq!(
                     consume_update_attempt_at(&path, running).is_some(),
                     running == "2.6.6",
                     "window restoration must preserve failed-install detection"
                 );
-                assert_eq!(update_startup_home_visibility_at(&path, running), None);
+                assert_eq!(startup_update_at(&path, running), None);
             }
         }
     }
@@ -2608,14 +2614,22 @@ pub(crate) mod tests {
     fn update_home_visibility_keeps_normal_startup_for_old_invalid_or_unrelated_markers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(UPDATE_ATTEMPT_MARKER_FILE);
-        assert_eq!(update_startup_home_visibility_at(&path, "2.6.7"), None);
-        for raw in [
+        assert_eq!(startup_update_at(&path, "2.6.7"), None);
+        std::fs::write(
+            &path,
             r#"{"from_version":"2.6.6","to_version":"2.6.7","ts_epoch_secs":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            startup_update_at(&path, "2.6.7"),
+            Some((UpdateAttemptOutcome::Applied, None))
+        );
+        for raw in [
             r#"{"from_version":"2.6.5","to_version":"2.6.6","ts_epoch_secs":1,"home_visible":false}"#,
             "{truncated",
         ] {
             std::fs::write(&path, raw).unwrap();
-            assert_eq!(update_startup_home_visibility_at(&path, "2.6.7"), None);
+            assert_eq!(startup_update_at(&path, "2.6.7"), None);
         }
     }
 

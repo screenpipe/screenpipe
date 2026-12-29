@@ -308,6 +308,42 @@ fn relaunch_binary(app: &AppHandle) -> Option<PathBuf> {
     Some(current_binary)
 }
 
+const RELAUNCH_KIND: &str = "SCREENPIPE_RELAUNCH_KIND";
+pub(crate) const APP_RESTART: &str = "app_restart";
+pub(crate) const UPDATE_RESTART: &str = "update_restart";
+const RECOVERY_RESTART: &str = "recovery_restart";
+pub(crate) const MANUAL_HANDOFF: &str = "manual_handoff";
+
+pub(crate) enum Relaunch {
+    Cloud,
+    Local(&'static str),
+}
+
+impl Relaunch {
+    pub(crate) fn configure(self, command: &mut Command) {
+        command.env_remove(RELAUNCH_KIND);
+        command.env_remove(crate::search_only::REMOTE_RESTART);
+        match self {
+            Self::Cloud => command.env(crate::search_only::REMOTE_RESTART, "1"),
+            Self::Local(kind) => command.env(RELAUNCH_KIND, kind),
+        };
+    }
+}
+
+// Never forward arbitrary environment values or human-readable reasons to analytics.
+pub(crate) fn take_relaunch_kind() -> Option<&'static str> {
+    let value = std::env::var(RELAUNCH_KIND).ok();
+    std::env::remove_var(RELAUNCH_KIND);
+    [
+        APP_RESTART,
+        UPDATE_RESTART,
+        RECOVERY_RESTART,
+        MANUAL_HANDOFF,
+    ]
+    .into_iter()
+    .find(|kind| Some(*kind) == value.as_deref())
+}
+
 const RELAUNCH_HOME_VISIBLE: &str = "SCREENPIPE_RELAUNCH_HOME_VISIBLE";
 #[cfg(target_os = "windows")]
 const RELAUNCH_PARENT_PID: &str = "SCREENPIPE_RELAUNCH_PARENT_PID";
@@ -354,11 +390,16 @@ pub(crate) fn configure_relaunch_home(
 /// The replacement gets its own process group: launchd kills a job's whole
 /// process group when the job exits, so an inherited group dies with us.
 pub fn force_app_relaunch(app: AppHandle, status: i32) -> ! {
-    force_app_relaunch_with_home(app, status, Some(true))
+    force_app_relaunch_with_home(app, status, Some(true), APP_RESTART)
 }
 
-fn force_app_relaunch_with_home(app: AppHandle, status: i32, home_visible: Option<bool>) -> ! {
-    if let Err(error) = try_app_relaunch_with_home(&app, home_visible, false) {
+fn force_app_relaunch_with_home(
+    app: AppHandle,
+    status: i32,
+    home_visible: Option<bool>,
+    kind: &'static str,
+) -> ! {
+    if let Err(error) = try_app_relaunch_with_home(&app, home_visible, Relaunch::Local(kind)) {
         warn!("safe relaunch: {error}");
     }
     force_process_exit(status);
@@ -370,7 +411,7 @@ fn force_app_relaunch_with_home(app: AppHandle, status: i32, home_visible: Optio
 fn try_app_relaunch_with_home(
     app: &AppHandle,
     home_visible: Option<bool>,
-    remote_restart: bool,
+    relaunch: Relaunch,
 ) -> Result<(), String> {
     // Apply a staged update now, at the last moment before this process goes
     // away — installing any earlier orphans the running bundle and kills TCC
@@ -416,9 +457,7 @@ fn try_app_relaunch_with_home(
         // Startup repoints this variable at recordings. A replacement app must
         // reopen the original settings store before selecting recordings again.
         command.env("SCREENPIPE_DATA_DIR", crate::config::app_data_dir());
-        if remote_restart {
-            command.env(crate::search_only::REMOTE_RESTART, "1");
-        }
+        relaunch.configure(&mut command);
         #[cfg(target_os = "windows")]
         command.env(RELAUNCH_PARENT_PID, std::process::id().to_string());
         configure_relaunch_home(
@@ -475,7 +514,7 @@ pub(crate) fn try_recovery_relaunch(app: AppHandle) -> Result<(), String> {
         return Err("protected database repair is active; recovery relaunch deferred".into());
     }
     let home_visible = home_window_visible(&app);
-    try_app_relaunch_with_home(&app, home_visible, true)?;
+    try_app_relaunch_with_home(&app, home_visible, Relaunch::Cloud)?;
     force_process_exit(0)
 }
 
@@ -486,7 +525,7 @@ pub fn request_app_relaunch(app: AppHandle, reason: &'static str, delay: Duratio
         warn!("relaunch deferred: could not preserve recording mode: {error}");
         return;
     }
-    request_prepared_relaunch_with_home(app, reason, delay, Some(true));
+    request_prepared_relaunch_with_home(app, reason, delay, Some(true), APP_RESTART);
 }
 
 /// Automatic recovery must not bring back a window the user closed. Explicit
@@ -497,7 +536,7 @@ pub(crate) fn request_recovery_relaunch(app: AppHandle, reason: &'static str, de
         return;
     }
     let home_visible = home_window_visible(&app);
-    request_prepared_relaunch_with_home(app, reason, delay, home_visible);
+    request_prepared_relaunch_with_home(app, reason, delay, home_visible, RECOVERY_RESTART);
 }
 
 /// Updater callers already persisted the session before draining the server.
@@ -506,8 +545,9 @@ pub(crate) fn request_prepared_app_relaunch(
     app: AppHandle,
     reason: &'static str,
     delay: Duration,
+    kind: &'static str,
 ) {
-    request_prepared_relaunch_with_home(app, reason, delay, None);
+    request_prepared_relaunch_with_home(app, reason, delay, None, kind);
 }
 
 fn request_prepared_relaunch_with_home(
@@ -515,6 +555,7 @@ fn request_prepared_relaunch_with_home(
     reason: &'static str,
     delay: Duration,
     home_visible: Option<bool>,
+    kind: &'static str,
 ) {
     QUIT_REQUESTED.store(true, Ordering::SeqCst);
 
@@ -526,7 +567,7 @@ fn request_prepared_relaunch_with_home(
             "app_relaunch_requested",
             reason,
         );
-        force_app_relaunch_with_home(app, 0, home_visible);
+        force_app_relaunch_with_home(app, 0, home_visible, kind);
     });
 }
 
@@ -922,6 +963,41 @@ fn request_full_app_quit_with_reason(app: AppHandle, reason: &'static str) {
 #[cfg(test)]
 mod tests {
     use super::{extract_cf_bundle_executable, macos_updater_relaunch_command};
+
+    #[test]
+    fn relaunch_kind_child() {
+        let Ok(expected) = std::env::var("SCREENPIPE_TEST_LAUNCH") else {
+            return;
+        };
+        let remote = std::env::var(crate::search_only::REMOTE_RESTART).as_deref() == Ok("1");
+        let kind = super::take_relaunch_kind();
+        assert_eq!(
+            crate::analytics::startup_type(remote, kind, None, true, false),
+            expected
+        );
+        assert_eq!(super::take_relaunch_kind(), None);
+    }
+
+    #[test]
+    fn relaunch_kind_crosses_process_boundary_once() {
+        use super::Relaunch::{Cloud, Local};
+        for (launch, expected) in [
+            (Cloud, "cloud_restart"),
+            (Local(super::UPDATE_RESTART), "update_restart"),
+            (Local(super::RECOVERY_RESTART), "recovery_restart"),
+            (Local(super::MANUAL_HANDOFF), "manual_handoff"),
+            (Local("untrusted value"), "autostart"),
+        ] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", "process_exit::tests::relaunch_kind_child"])
+                .env("SCREENPIPE_TEST_LAUNCH", expected)
+                .env(crate::search_only::REMOTE_RESTART, "1")
+                .env(super::RELAUNCH_KIND, super::APP_RESTART);
+            launch.configure(&mut command);
+            assert!(command.status().unwrap().success(), "{expected}");
+        }
+    }
 
     #[test]
     fn relaunch_home_visibility_child() {
