@@ -8,7 +8,7 @@ use super::raw_upload_attestation::{RawUploadAttestation, VerifiedUploadKey};
 use anyhow::{ensure, Context, Result};
 use aws_lc_rs::{
     aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM},
-    rand,
+    hkdf, rand,
 };
 use reqwest::{Client, StatusCode, Url};
 use rsa::{pkcs8::DecodePublicKey, rand_core::OsRng, traits::PublicKeyParts, Oaep, RsaPublicKey};
@@ -77,40 +77,64 @@ impl Scope {
         license_key: impl Fn() -> Option<String>,
     ) {
         let retry_delay = std::time::Duration::from_secs(2);
+        let license_key = &license_key;
         loop {
-            if let Some(license) = license_key() {
-                match attestation
-                    .verified_key(http, &license, &self.workspace)
-                    .await
-                {
-                    Ok(key) => match self.send_ready(http, &license, &key).await {
-                        Ok(()) => {
-                            ledger::wait_for_append().await;
-                            continue;
-                        }
-                        Err(error) => tracing::warn!(%error, "raw upload retained for retry"),
-                    },
+            let result = self
+                .drain(http, |source| async move {
+                    let Some(license) = license_key() else {
+                        attestation.clear().await;
+                        anyhow::bail!("raw upload license unavailable");
+                    };
+                    let key = attestation
+                        .verified_key(http, &license, &self.workspace, &self.device, source)
+                        .await
+                        .inspect_err(|_| metrics::add(&metrics::ATTESTATION_FAILURES, 1))?;
+                    Ok((license, key))
+                })
+                .await;
+            let waiting = async {
+                match result {
+                    Ok(()) => ledger::wait_for_append().await,
                     Err(error) => {
-                        metrics::add(&metrics::ATTESTATION_FAILURES, 1);
-                        tracing::warn!(%error, "raw upload verification failed");
+                        tracing::warn!(%error, "raw upload retained for retry");
+                        tokio::time::sleep(retry_delay).await;
                     }
                 }
+            };
+            tokio::select! {
+                _ = waiting => {},
+                _ = attestation.expire_idle_key() => {},
             }
-            tokio::time::sleep(retry_delay).await;
         }
     }
 
+    #[cfg(test)]
     async fn send_ready(
         &self,
         http: &Client,
         license: &str,
         key: &VerifiedUploadKey,
     ) -> Result<()> {
+        self.drain(http, |_| {
+            std::future::ready(Ok((license.to_owned(), key.clone())))
+        })
+        .await
+    }
+
+    async fn drain<F: std::future::Future<Output = Result<(String, VerifiedUploadKey)>>>(
+        &self,
+        http: &Client,
+        recipient: impl Fn(Uuid) -> F,
+    ) -> Result<()> {
         let mut failure = None;
         for pending in ledger::pending_batches() {
             let result = match pending {
                 Ok(pending) if pending.is_empty() => continue,
-                Ok(pending) => self.send_batch(http, license, key, &pending).await,
+                Ok(pending) => {
+                    // Backlogs can outlive an attestation or span a source change.
+                    let (license, key) = recipient(pending[0].source_id()).await?;
+                    self.send_batch(http, &license, &key, &pending).await
+                }
                 Err(error) => Err(error),
             };
             if let Err(error) = result {
@@ -340,6 +364,40 @@ struct CompletedPart {
 // independently of the local crypto provider's reported ciphertext size.
 const KMS_WRAPPED_KEY_BYTES: usize = 384;
 
+// The session root lives only in the attested recipient cache and is never
+// serialized to the ledger, upload file or logs.
+pub(super) struct SessionKey {
+    root: Zeroizing<[u8; 32]>,
+    wrapped: [u8; KMS_WRAPPED_KEY_BYTES],
+}
+
+impl SessionKey {
+    pub(super) fn new(der: &[u8]) -> Result<Self> {
+        let public = RsaPublicKey::from_public_key_der(der)?;
+        ensure!(
+            public.n().bits() == KMS_WRAPPED_KEY_BYTES * 8,
+            "raw upload key must be RSA-3072"
+        );
+        let mut root = Zeroizing::new([0u8; 32]);
+        rand::fill(root.as_mut())?;
+        let wrapped = public
+            .encrypt(&mut OsRng, Oaep::new::<Sha256>(), root.as_ref())?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("raw upload RSA-OAEP wrapped key must be 384 bytes"))?;
+        Ok(Self { root, wrapped })
+    }
+}
+
+fn batch_key(root: &[u8], salt: &[u8; 32], aad: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    hkdf::Salt::new(hkdf::HKDF_SHA256, salt)
+        .extract(root)
+        .expand(&[aad], &AES_256_GCM)?
+        .fill(key.as_mut())?;
+    Ok(key)
+}
+
+// SPG3 adds a random per-batch HKDF salt after the wrapped session root.
 // SPG2 | SHA256(KMS version name) | source UUID | RSA-3072 wrapped key.
 // Each full frame carries 1 MiB of plaintext and a 16-byte GCM tag.
 // The last frame sets a distinct nonce flag, so truncation cannot turn a
@@ -360,29 +418,34 @@ fn encrypt(
     batch: Uuid,
     pieces: impl Iterator<Item = Result<Vec<u8>>>,
 ) -> Result<std::fs::File> {
-    // Keep DER parsing and RSA key wrapping independent of the native AWS-LC
-    // build. Decryption still runs only in KMS via the approved enclave.
-    let public = RsaPublicKey::from_public_key_der(&key.public_key_der)?;
-    ensure!(
-        public.n().bits() == KMS_WRAPPED_KEY_BYTES * 8,
-        "raw upload key must be RSA-3072"
-    );
-    let mut content_key = Zeroizing::new([0u8; 32]);
-    rand::fill(content_key.as_mut())?;
-    let wrapped = public.encrypt(&mut OsRng, Oaep::new::<Sha256>(), content_key.as_ref())?;
-    let wrapped: &[u8; KMS_WRAPPED_KEY_BYTES] = wrapped
-        .as_slice()
-        .try_into()
-        .context("raw upload RSA-OAEP wrapped key must be 384 bytes")?;
-    let mut header = b"SPG2".to_vec();
+    let one_time;
+    let mut salt = [0u8; 32];
+    let (magic, material) = if let Some(session) = &key.session {
+        rand::fill(&mut salt)?;
+        (b"SPG3", session.as_ref())
+    } else {
+        one_time = SessionKey::new(&key.public_key_der)?;
+        (b"SPG2", &one_time)
+    };
+    let mut header = magic.to_vec();
     header.extend(Sha256::digest(key.key_id.as_bytes()));
     header.extend(source.as_bytes());
-    header.extend(wrapped);
+    header.extend(material.wrapped);
+    if key.session.is_some() {
+        header.extend(salt);
+    }
     let aad = [
         header.as_slice(),
         format!("\n{workspace}\n{device}\n{batch}").as_bytes(),
     ]
     .concat();
+    let derived;
+    let content_key = if key.session.is_some() {
+        derived = batch_key(material.root.as_ref(), &salt, &aad)?;
+        &derived
+    } else {
+        &material.root
+    };
     let cipher = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, content_key.as_ref())?);
     let mut out = tempfile::tempfile()?;
     out.write_all(&header)?;
@@ -427,6 +490,79 @@ pub(crate) mod tests {
 
     pub(crate) static LEDGER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    #[test]
+    fn spg3_matches_worker_hkdf_vector() -> Result<()> {
+        let mut aad = b"SPG3".to_vec();
+        aad.extend(Sha256::digest(b"synthetic"));
+        aad.extend(Uuid::parse_str("01234567-89ab-4def-8012-3456789abcde")?.as_bytes());
+        aad.extend([0xab; KMS_WRAPPED_KEY_BYTES]);
+        aad.extend([0xcd; 32]);
+        aad.extend(b"\n10000000-0000-4000-8000-000000000001\nsp_device_v1_0123456789abcdef0123456789abcdef\n00000000-0000-4000-8000-000000000001");
+        assert_eq!(
+            hex::encode(batch_key(&[0xef; 32], &[0xcd; 32], &aad)?.as_ref()),
+            "ccc21e8163f873fb998366291e39f3d61730791aca126e39a38c2aee151c2b63"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn spg3_reuses_one_wrapped_root_with_independent_frames_on_every_retry() -> Result<()> {
+        let private = RsaPrivateKey::new(&mut OsRng, 3072)?;
+        let der = private.to_public_key().to_public_key_der()?;
+        let key = VerifiedUploadKey {
+            key_id: "synthetic".into(),
+            public_key_der: der.as_bytes().into(),
+            session: Some(std::sync::Arc::new(SessionKey::new(der.as_bytes())?)),
+        };
+        let source = Uuid::new_v4();
+        let batch = Uuid::new_v4();
+        let data = vec![42u8; FRAME + 1];
+        let write = |key: &VerifiedUploadKey, batch: Uuid| -> Result<Vec<u8>> {
+            let mut out = encrypt(
+                key,
+                "workspace",
+                "device",
+                source,
+                batch,
+                [Ok(data.clone())].into_iter(),
+            )?;
+            let mut bytes = Vec::new();
+            out.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        };
+        let a = write(&key, batch)?;
+        let b = write(&key.clone(), batch)?;
+        let c = write(&key, Uuid::new_v4())?;
+        assert_eq!(&a[..4], b"SPG3");
+        assert_eq!(&a[..436], &b[..436]);
+        assert_eq!(&a[..436], &c[..436]);
+        assert_ne!(&a[436..468], &b[436..468]);
+        assert_ne!(&a[468..], &b[468..]);
+        let root = private.decrypt_blinded(&mut OsRng, Oaep::new::<Sha256>(), &a[52..436])?;
+        let fresh = SessionKey::new(der.as_bytes())?;
+        assert_ne!(&fresh.wrapped[..], &a[52..436]);
+        for wire in [&a, &b] {
+            let aad = [
+                &wire[..468],
+                format!("\nworkspace\ndevice\n{batch}").as_bytes(),
+            ]
+            .concat();
+            let key = batch_key(&root, wire[436..468].try_into()?, &aad)?;
+            let cipher = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key.as_ref())?);
+            let mut restored = Vec::new();
+            for (i, frame) in wire[468..].chunks(FRAME + 16).enumerate() {
+                let mut bytes = frame.to_vec();
+                restored.extend_from_slice(cipher.open_in_place(
+                    frame_nonce(i as u64, i == 1),
+                    Aad::from(aad.as_slice()),
+                    &mut bytes,
+                )?);
+            }
+            assert_eq!(restored, data);
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "requires an isolated GCP synthetic fixture with a live policy reader over IAP"]
     async fn raw_upload_confidential_space_live() -> Result<()> {
@@ -443,9 +579,6 @@ pub(crate) mod tests {
             )?)?)
             .build()?;
         let license = std::fs::read_to_string(dir.join("fixture/license"))?;
-        let key = RawUploadAttestation::default()
-            .verified_key(&http, license.trim(), &scope.workspace)
-            .await?;
         let _guard = LEDGER_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = tempfile::tempdir()?;
         scope.configure(root.path())?;
@@ -460,6 +593,15 @@ pub(crate) mod tests {
             ],
         )?;
         ensure!(!ledger::pending()?.is_empty(), "no synthetic package");
+        let key = RawUploadAttestation::default()
+            .verified_key(
+                &http,
+                license.trim(),
+                &scope.workspace,
+                &scope.device,
+                source,
+            )
+            .await?;
         let outcome = scope.send_ready(&http, license.trim(), &key).await;
         let flushed = ledger::pending()?.is_empty();
         ledger::disable();
@@ -476,6 +618,7 @@ pub(crate) mod tests {
         use std::process::{Command, Stdio};
         let private = RsaPrivateKey::new(&mut OsRng, 3072)?;
         let key = VerifiedUploadKey {
+            session: None,
             key_id: "synthetic/1".into(),
             public_key_der: private
                 .to_public_key()
@@ -564,6 +707,7 @@ assert source==sys.argv[3] and b''.join(stream)==bytes([42])*(2**21+1)
                 &http,
                 "test-license",
                 &VerifiedUploadKey {
+                    session: None,
                     key_id: "projects/test/locations/us/keyRings/raw/cryptoKeys/upload/cryptoKeyVersions/1".into(),
                     public_key_der: short_der.as_bytes().into(),
                 },
@@ -577,6 +721,7 @@ assert source==sys.argv[3] and b''.join(stream)==bytes([42])*(2**21+1)
         let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
         let public_der = private.to_public_key().to_public_key_der().unwrap();
         let key = VerifiedUploadKey {
+            session: None,
             key_id: "projects/test/locations/us/keyRings/raw/cryptoKeys/upload/cryptoKeyVersions/1"
                 .into(),
             public_key_der: public_der.as_bytes().into(),
@@ -1042,6 +1187,7 @@ assert source==sys.argv[3] and b''.join(stream)==bytes([42])*(2**21+1)
         let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
         let public_der = private.to_public_key().to_public_key_der().unwrap();
         let key = VerifiedUploadKey {
+            session: None,
             key_id: "projects/test/locations/us/keyRings/raw/cryptoKeys/upload/cryptoKeyVersions/1"
                 .into(),
             public_key_der: public_der.as_bytes().into(),
@@ -1414,6 +1560,7 @@ $form.Add_Shown({{
         let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
         let public_der = private.to_public_key().to_public_key_der().unwrap();
         let key = VerifiedUploadKey {
+            session: None,
             key_id: "projects/test/locations/us/keyRings/raw/cryptoKeys/upload/cryptoKeyVersions/1"
                 .into(),
             public_key_der: public_der.as_bytes().into(),
@@ -1504,6 +1651,7 @@ $form.Add_Shown({{
         let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
         let public_der = private.to_public_key().to_public_key_der().unwrap();
         let key = VerifiedUploadKey {
+            session: None,
             key_id: "projects/test/locations/us/keyRings/raw/cryptoKeys/upload/cryptoKeyVersions/1"
                 .into(),
             public_key_der: public_der.as_bytes().into(),
@@ -1765,6 +1913,7 @@ $form.Add_Shown({{
             let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
             let public_der = private.to_public_key().to_public_key_der().unwrap();
             let key = VerifiedUploadKey {
+                session: None,
                 key_id:
                     "projects/test/locations/us/keyRings/raw/cryptoKeys/upload/cryptoKeyVersions/1"
                         .into(),

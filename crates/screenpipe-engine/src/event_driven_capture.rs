@@ -3653,11 +3653,12 @@ async fn do_capture(
     // (prevents re-triggering on the same bad frame). The caller records the
     // matching telemetry counter from `corrupt`.
     if !screenshot_disabled && !skip_pixels_for_unknown_exclusions {
-        if let Some(kind) =
-            frame_corruption_with_privacy_padding(&image, window_filters.has_window_patterns())
-                .filter(|kind| {
-                    !window_filters.streaming_mode() || !matches!(kind, CorruptKind::Black)
-                })
+        // Strict Windows URL rules also compose isolated windows over black.
+        // A small allowed surface can otherwise be mistaken for a blank frame.
+        let privacy_padding = window_filters.has_window_patterns()
+            || (cfg!(target_os = "windows") && window_filters.requires_verified_capture());
+        if let Some(kind) = frame_corruption_with_privacy_padding(&image, privacy_padding)
+            .filter(|kind| !window_filters.streaming_mode() || !matches!(kind, CorruptKind::Black))
         {
             match kind {
                 // Green is the notable, rarer signal — surface it at warn so it

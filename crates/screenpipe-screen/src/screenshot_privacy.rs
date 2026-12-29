@@ -4,7 +4,8 @@
 
 //! Window policies constrain returned pixels, not just frame metadata. macOS
 //! and Windows capture the display and redact confirmed excluded regions before
-//! preview, OCR, or persistence; Linux composes allowed window surfaces. Cached
+//! preview, OCR, or persistence. Strict Windows capture and Linux compose
+//! allowed window surfaces. Cached
 //! macOS frames retain their producer policy and validated scene; event
 //! handling never reauthorizes those pixels against a later desktop or uses an
 //! unredacted fallback.
@@ -35,6 +36,8 @@ mod linux;
 mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) mod stream;
+#[cfg(any(target_os = "windows", test))]
+mod strict_windows;
 #[cfg(target_os = "windows")]
 mod windows;
 

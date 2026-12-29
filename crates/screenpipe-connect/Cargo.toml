@@ -42,6 +42,7 @@ dirs = { workspace = true }
 chrono = { workspace = true }
 chrono-tz = "0.10"
 icalendar = "0.17"
+rrule = "0.14"
 async-trait = { workspace = true }
 once_cell = { workspace = true }
 uuid = { workspace = true }

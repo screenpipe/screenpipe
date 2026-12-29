@@ -57,6 +57,8 @@ pub use custom_ocr::perform_ocr_custom;
 pub use microsoft::perform_ocr_windows;
 pub use tesseract::{perform_ocr_tesseract, tesseract_available};
 pub mod browser_utils;
+#[cfg(target_os = "macos")]
+mod capture_access;
 pub mod screenshot_privacy;
 pub mod screenshot_rate;
 pub mod snapshot_writer;

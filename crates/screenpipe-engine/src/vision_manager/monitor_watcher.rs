@@ -366,20 +366,28 @@ fn first_monitor_stall(
     config: &VisionWatchdogConfig,
     capture_expected: bool,
     snapshots: &[MonitorLivenessSnapshot],
+    unlocked_at: u64,
     now_ts: u64,
     secs_since_input: Option<u64>,
 ) -> Option<DetectedVisionStall> {
     if !capture_expected {
         return None;
     }
+    // A new unlocked interval starts with its own warm-up, including for
+    // loops that have never produced. Keep the real timestamps for diagnostics.
+    let unlocked_secs = now_ts.saturating_sub(unlocked_at) as f64;
     snapshots.iter().find_map(|snap| {
         classify_vision_stall(
             config,
             true,
-            snap.uptime_secs,
+            snap.uptime_secs.min(unlocked_secs),
             snap.last_capture_attempt_ts,
             snap.last_capture_loop_heartbeat_ts,
-            snap.last_db_write_ts,
+            if snap.last_db_write_ts == 0 {
+                0
+            } else {
+                snap.last_db_write_ts.max(unlocked_at)
+            },
             now_ts,
             secs_since_input,
         )
@@ -608,6 +616,7 @@ pub async fn start_monitor_watcher(
         let mut known_monitors: HashMap<u32, String> = HashMap::new();
         // Track permission state to avoid log spam
         let mut permission_denied_logged = false;
+        let mut permission_restored_at = 0;
         // Consecutive passes where SCK enumerated zero displays WHILE
         // CoreGraphics reported at least one AWAKE display and the screen was
         // unlocked. An empty SCK list on its own is NOT evidence of a
@@ -887,6 +896,7 @@ pub async fn start_monitor_watcher(
                 Ok(monitors) => {
                     consecutive_anomalous_empty = 0;
                     if permission_denied_logged {
+                        permission_restored_at = now_epoch_secs();
                         info!("Screen recording permission granted! Starting vision capture.");
                         permission_denied_logged = false;
                     }
@@ -1012,6 +1022,7 @@ pub async fn start_monitor_watcher(
                     &watchdog,
                     capture_expected,
                     &monitor_snaps,
+                    screenpipe_config::last_screen_unlock_ts().max(permission_restored_at),
                     now_ts,
                     secs_since_last_user_input(now_ts),
                 );
@@ -1623,6 +1634,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn unlock_does_not_restart_capture_for_time_spent_locked() {
+        let config = &PRODUCTION_VISION_WATCHDOG;
+        for (attempt, progress) in [
+            (NOW - 2, NOW - 4640),
+            (NOW - 4640, NOW - 4640),
+            (NOW - 4640, 0),
+        ] {
+            let snapshots = [MonitorLivenessSnapshot {
+                monitor_id: 1,
+                uptime_secs: 5000.0,
+                last_capture_attempt_ts: attempt,
+                last_capture_loop_heartbeat_ts: attempt,
+                last_db_write_ts: progress,
+                loop_stage: screenpipe_screen::CaptureLoopStage::VisualProbe,
+                loop_stage_entered_ts: attempt,
+            }];
+            assert!(first_monitor_stall(config, true, &snapshots, NOW - 2, NOW, Some(0)).is_none());
+            assert!(
+                first_monitor_stall(config, true, &snapshots, NOW - 4640, NOW, Some(0)).is_some()
+            );
+        }
+    }
+
     /// The stage marker is what turns "heartbeat 248s ago" into a locatable
     /// freeze, so the detected stall must carry it through to the log.
     #[test]
@@ -1638,7 +1673,7 @@ mod tests {
         }];
 
         let detected =
-            first_monitor_stall(&PRODUCTION_VISION_WATCHDOG, true, &snapshots, NOW, None)
+            first_monitor_stall(&PRODUCTION_VISION_WATCHDOG, true, &snapshots, 0, NOW, None)
                 .expect("silent monitor must be detected");
         assert_eq!(
             detected.loop_stage,
@@ -1704,13 +1739,13 @@ mod tests {
         ];
 
         let detected =
-            first_monitor_stall(&PRODUCTION_VISION_WATCHDOG, true, &snapshots, NOW, None)
+            first_monitor_stall(&PRODUCTION_VISION_WATCHDOG, true, &snapshots, 0, NOW, None)
                 .expect("silent second monitor must be detected independently");
         assert_eq!(detected.monitor_id, 2);
         assert_eq!(detected.kind, VisionStallKind::GoneSilent);
 
         assert!(
-            first_monitor_stall(&PRODUCTION_VISION_WATCHDOG, false, &snapshots, NOW, None)
+            first_monitor_stall(&PRODUCTION_VISION_WATCHDOG, false, &snapshots, 0, NOW, None)
                 .is_none(),
             "intentional idle suppresses every monitor restart"
         );

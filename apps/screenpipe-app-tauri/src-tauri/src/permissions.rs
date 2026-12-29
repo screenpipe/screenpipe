@@ -64,6 +64,11 @@ fn should_request_screen_recording(state: ScreenRecordingPermissionState) -> boo
     )
 }
 
+// CGRequestScreenCaptureAccess can return while its sheet is still visible.
+// Repeated clicks can always reopen Settings, but request only once per denial.
+#[cfg(target_os = "macos")]
+static SCREEN_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Returns the current process's Screen Recording permission state.
 ///
 /// `CGPreflightScreenCaptureAccess` can return the result cached by SkyLight
@@ -85,6 +90,9 @@ pub fn screen_recording_permission_state() -> ScreenRecordingPermissionState {
         cached_preflight
     });
 
+    if cached_preflight && live_preflight {
+        SCREEN_REQUESTED.store(false, Ordering::SeqCst);
+    }
     screen_recording_permission_state_from_checks(cached_preflight, live_preflight)
 }
 
@@ -228,7 +236,9 @@ pub async fn request_permission(app: tauri::AppHandle, permission: OSPermission)
                     // then request() shows the native modal on top (macOS 15+).
                     // If the user dismisses the modal, Settings is already open.
                     open_permission_settings(OSPermission::ScreenRecording);
-                    ScreenCaptureAccess.request();
+                    if !SCREEN_REQUESTED.swap(true, Ordering::SeqCst) {
+                        ScreenCaptureAccess.request();
+                    }
                 }
             }
             OSPermission::Microphone => {
