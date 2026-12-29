@@ -740,6 +740,8 @@ jobs:
       - name: Set up MSVC
         if: matrix.os_type == 'windows'
         uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.target == 'aarch64-pc-windows-msvc' && 'amd64_arm64' || 'x64' }}
 
       # `tauri.windows.conf.json` bundles `onnxruntime*\lib\*.dll`
       # as a Tauri resource. Without a matching file in place at build time,
