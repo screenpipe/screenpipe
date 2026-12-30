@@ -1,82 +1,62 @@
 <!-- screenpipe -->
 <!-- https://screenpipe.com -->
 
-<p align="center">
-  <a href="https://screenpipe.com"><img src="https://screenpipe.com/1024x1024.png" alt="Screenpipe" width="64" height="64" /></a>
-</p>
+<h1><img src="https://screenpipe.com/1024x1024.png" alt="" width="36" height="36" /> Screenpipe</h1>
 
-<h1 align="center">Screenpipe</h1>
+**Your computer history. Open to any AI.**
 
-<p align="center"><strong>Your computer history. Open to any AI.</strong></p>
+Find the error that flashed in a terminal, the tab you closed, or the decision buried in a call. Screenpipe captures the screen and audio you enable on macOS, Windows, and Linux. Search it yourself or give the AI you already use access through MCP or REST.
 
-<p align="center">
-  Screenpipe captures the screen and audio sources you enable on macOS, Windows, and Linux.
-  Find something you saw or heard, or give an AI client that context through MCP or the REST API.
-</p>
+[**Download Screenpipe**](https://screenpipe.com/how-to-install?download=1) · [Docs](https://docs.screenpipe.com/home) · [Discord](https://discord.gg/screenpipe)
 
-<p align="center">
-  <a href="https://screenpipe.com/how-to-install?download=1"><strong>Download Screenpipe</strong></a> ·
-  <a href="https://docs.screenpipe.com/quickstart">Quickstart</a> ·
-  <a href="https://docs.screenpipe.com/connect-your-assistant">Connect your AI</a> ·
-  <a href="https://discord.gg/screenpipe">Discord</a>
-</p>
+<picture>
+  <source media="(max-width: 600px)" srcset="https://github.com/screenpipe/screenpipe/releases/download/assets/screenpipe-readme-csv-export-demo-mobile.png" />
+  <img src="https://github.com/screenpipe/screenpipe/releases/download/assets/screenpipe-readme-csv-export-demo.png" width="1160" alt="Screenpipe finds the CSV export decision in a design call, Linear ticket, and note. The decision was to put CSV export in the table toolbar next to Filters." />
+</picture>
 
-<p align="center">
-  <img src="docs/pr-assets/desktop-ai-search/screen.png" alt="Screenpipe search shows a matching design ticket, a note, and a meeting transcript with timestamps" width="680" />
-</p>
+## Try it
 
-## Get started
+**Desktop:** [Install Screenpipe](https://docs.screenpipe.com/getting-started), choose what to capture, and look up something you just saw. Open the result in your timeline to verify it.
 
-1. [Install Screenpipe](https://docs.screenpipe.com/getting-started). Choose the screen and audio sources you want to record and [exclude sensitive apps or windows](https://docs.screenpipe.com/recording-controls).
-2. Leave a harmless phrase visible in a text editor for a few seconds. Open Screenpipe search, look up the phrase, and check the app and timestamp in the result.
-3. To search from Claude Code, Codex, OpenCode, Cursor, or another client, [choose an AI connection](https://docs.screenpipe.com/connect-your-assistant) and try the same search there.
-
-<details>
-<summary>Use Screenpipe from the terminal</summary>
-
-Start the recorder:
+**Terminal:** Start the recorder in one shell:
 
 ```bash
 npx -y screenpipe@latest record
 ```
 
-In another terminal, check that the recorder's API is reachable:
+Then add Screenpipe to Claude Code from another shell:
 
 ```bash
-curl --fail-with-body http://localhost:3030/health
+claude mcp add screenpipe --transport stdio --scope user -- npx -y screenpipe-mcp
 ```
 
-Follow the [API search example](https://docs.screenpipe.com/api-recipes#2-search-the-last-24-hours) to authenticate and verify a recent recording. For ongoing capture from the terminal, see the [CLI reference](https://docs.screenpipe.com/cli-reference) and the repository's [CLI skill](crates/screenpipe-core/assets/skills/screenpipe-cli/SKILL.md).
+Open a new session and ask: “Find the error I saw in the terminal in the last ten minutes. Give me the exact text and timestamp.” See [Codex, OpenCode, Cursor, and other setups](https://docs.screenpipe.com/connect-your-assistant).
 
-</details>
+## Build with your work history
 
-## Connect an AI or build with the API
+The recorder exposes a REST API on `localhost:3030`. Start with `GET /health`, then use an [authenticated search](https://docs.screenpipe.com/api-recipes#2-search-the-last-24-hours) to retrieve a recent result.
 
-| What you want to search | Where to start |
-| --- | --- |
-| Your history on the computer that recorded it | [Personal MCP setup](https://docs.screenpipe.com/mcp-server) for Claude Code, Codex, Cursor, OpenCode, and other MCP clients |
-| Your history from devices you've chosen to sync | [Screenpipe Cloud](https://docs.screenpipe.com/connect-your-assistant#connect-to-your-synced-recordings) in a supported client |
-| Recordings shared in a team workspace | [Hosted workspace MCP or API](https://docs.screenpipe.com/teams#connect-an-ai-to-the-workspace) |
-| Screen text and transcripts from your own script | [REST API recipes](https://docs.screenpipe.com/api-recipes) |
+```http
+GET /search?q=export&content_type=all&start_time=30m+ago&end_time=now&limit=10
+```
 
-Try asking your connected AI: “Find the error I saw in the terminal in the last ten minutes. Give me the exact text and timestamp.”
+Use `/search` to find a phrase in screen text or audio transcripts, `/activity-summary` for activity across apps in a time window, and `/frames/{frame_id}/context` to inspect a source frame. Clients can use MCP for tool calls, or query the API directly. [API recipes](https://docs.screenpipe.com/api-recipes) · [CLI reference](https://docs.screenpipe.com/cli-reference)
 
-## Map how your team works
+- **Your recorder:** [Personal MCP](https://docs.screenpipe.com/mcp-server) searches the history on the recording computer.
+- **Your synced devices:** [Screenpipe Cloud](https://docs.screenpipe.com/connect-your-assistant#connect-to-your-synced-recordings) searches personal history you've already synced.
+- **Your team:** [Workspace MCP and API](https://docs.screenpipe.com/teams#connect-an-ai-to-the-workspace) provide access to recordings shared in the workspace.
 
-Use a shared workspace to trace a process across apps, compare a few runs, and review the steps with someone who does the work. Document the exceptions and approvals before turning the findings into an SOP or handing them to an agent.
+## For teams
 
-<p align="center">
-  <img src="docs/pr-assets/cloud-workflow-layout/after.jpg" alt="Cloud workspace showing the starting condition, three steps, source apps, and review status for a research workflow" width="760" />
-</p>
+Pick a real process, such as matching invoices to purchase orders. Compare a few runs across email, the ERP, and the spreadsheet. Ask the people doing the work to check the steps and exceptions. Use the reviewed workflow as an SOP or give it to an agent or tool like n8n.
 
-[Set up a team workspace](https://docs.screenpipe.com/teams) · [Map a workflow](https://docs.screenpipe.com/workflow-discovery) · [Browse workflow templates](https://screenpipe.com/templates)
+[Set up a team workspace](https://docs.screenpipe.com/teams) · [Map a workflow](https://docs.screenpipe.com/workflow-discovery) · [Try a workflow template](https://screenpipe.com/templates)
 
-## Privacy and plans
+## Privacy and license
 
-- **Recording.** Screenpipe stores individual recordings on the recording device by default. Choose the sources and exclusions that fit your work.
-- **Sharing and processing.** Cloud transcription, AI providers, Data Sync, workspace sharing, and connected apps have separate data paths. Review [privacy data flow](https://docs.screenpipe.com/privacy-data-flow) and [recording controls](https://docs.screenpipe.com/recording-controls).
-- **Diagnostics.** Use **Settings → Privacy → Analytics** to manage product and diagnostic telemetry. See the [privacy policy](https://screenpipe.com/privacy) for details.
-- **Plans and license.** [See current plans](https://screenpipe.com/pricing) for the desktop app and workspace features. The [Screenpipe Commercial License](LICENSE.md) governs the source code and builds made from it. Official builds are governed by the [Terms of Service](https://screenpipe.com/terms) and the applicable subscription or app license.
+Screenpipe stores individual recordings on the recording device by default. Configure [recording controls](https://docs.screenpipe.com/recording-controls) and exclusions before capturing sensitive work. [Privacy data flow](https://docs.screenpipe.com/privacy-data-flow) explains cloud transcription, AI providers, Data Sync, connected apps, and workspace access. Manage diagnostics in **Settings → Privacy → Analytics**.
+
+The [Screenpipe Commercial License](LICENSE.md) governs source and builds made from it. Official builds follow the [Terms of Service](https://screenpipe.com/terms) and applicable app license. See [current plans](https://screenpipe.com/pricing) for access and features.
 
 ## Repository guide
 
