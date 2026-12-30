@@ -75,6 +75,8 @@ vi.mock("posthog-js", () => ({
 
 import PermissionsStep from "./permissions-step";
 
+const warningDisclosure = () =>
+  screen.getByRole("button", { name: "What do Apple’s warnings mean?" });
 const micRow = () => screen.getByRole("button", { name: /capture what you say/i });
 const accessibilityRow = () =>
   screen.getByRole("button", { name: /read on-screen text/i });
@@ -128,8 +130,7 @@ describe("onboarding permission wheel", () => {
     expect(dialog.getByText(/banking, healthcare and personal messaging/)).toBeVisible();
     expect(dialog.queryByRole("checkbox")).toBeNull();
     expect(dialog.queryByRole("timer")).toBeNull();
-    expect(dialog.getByRole("button", { name: /what each of Apple’s five warnings means/i }))
-      .toHaveAttribute("aria-expanded", "false");
+    expect(warningDisclosure()).toHaveAttribute("aria-expanded", "false");
     expect(dialog.getByRole("button", { name: "Cancel" })).toBeEnabled();
     const next = dialog.getByRole("button", { name: "Continue" });
     expect(next).toBeEnabled();
@@ -147,7 +148,7 @@ describe("onboarding permission wheel", () => {
     const properties = { permission: "accessibility", notice_variant: "protectionOverride" };
     const decision = { ...properties, warnings_expanded: expanded };
     if (expanded) {
-      const toggle = dialog.getByRole("button", { name: /what each of Apple’s five warnings means/i });
+      const toggle = warningDisclosure();
       // Opening twice is one expansion, even if the table is closed at Continue.
       for (let i = 0; i < 4; i++) fireEvent.click(toggle);
     }
@@ -166,7 +167,7 @@ describe("onboarding permission wheel", () => {
 
   it("reveals the five warnings on demand without opening Settings", async () => {
     const dialog = await openNotice("27.3.0");
-    const toggle = dialog.getByRole("button", { name: /what each of Apple’s five warnings means/i });
+    const toggle = warningDisclosure();
     expect(dialog.getByText(/doesn’t scan your photo library/i)).not.toBeVisible();
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -190,7 +191,7 @@ describe("onboarding permission wheel", () => {
 
   it("cancels immediately, reopens collapsed and allows Escape without a permission request", async () => {
     const dialog = await openNotice();
-    const toggle = dialog.getByRole("button", { name: /what each of Apple’s five warnings means/i });
+    const toggle = warningDisclosure();
     fireEvent.click(toggle);
     fireEvent.click(toggle);
     fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
@@ -217,7 +218,7 @@ describe("onboarding permission wheel", () => {
   it.each(["27.0.0", "27.2.1"])("uses the earlier Golden Gate pane name on %s", async (version) => {
     const dialog = await openNotice(version);
     expect(dialog.getByText(/Device Control and Data Access/)).toBeInTheDocument();
-    expect(dialog.queryByText(/five warnings/)).toBeNull();
+    expect(dialog.queryByRole("button", { name: /Apple’s warnings/ })).toBeNull();
     expect(mocks.posthogCapture).toHaveBeenCalledWith("onboarding_permission_notice_shown", {
       permission: "accessibility", notice_variant: "deviceControl",
     });

@@ -98,10 +98,10 @@ function ProtectionOverrideGuide({ onExpand }: { onExpand: () => void }) {
             setExpanded(!expanded);
             if (!expanded) onExpand();
           }}
-          className="flex w-full items-center gap-1.5 py-3 text-left font-semibold hover:underline focus-visible:outline-ring"
+          className="flex w-full items-center gap-1.5 rounded-sm py-3 text-left text-[13px] font-normal text-muted-foreground hover:text-foreground focus-visible:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         >
-          <ChevronRight aria-hidden="true" className={expanded ? "h-4 w-4 shrink-0 rotate-90" : "h-4 w-4 shrink-0"} />
-          {ui("What each of Apple’s five warnings means")}
+          <ChevronRight aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${expanded ? "rotate-90" : ""}`} />
+          {ui("What do Apple’s warnings mean?")}
         </button>
         <div id="accessibility-warning-details" hidden={!expanded}>
           <WarningTable />
