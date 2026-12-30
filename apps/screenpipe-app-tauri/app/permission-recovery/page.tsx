@@ -4,6 +4,8 @@
 
 "use client";
 
+import { usesProtectionOverride } from "@/lib/utils/mac-accessibility";
+
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Monitor, Mic, Keyboard, Lock, Check, RefreshCw } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -277,7 +279,7 @@ export default function PermissionRecoveryPage() {
           {
             id: "accessibility",
             icon: <Keyboard className="w-4 h-4" strokeWidth={1.5} />,
-            label: ui("Accessibility"),
+            label: usesProtectionOverride() ? ui("System & App Protection Override") : ui("Accessibility"),
             description: ui("Read text from apps"),
             status: accessibilityStatus,
             onFix: () => handleFix("accessibility"),
