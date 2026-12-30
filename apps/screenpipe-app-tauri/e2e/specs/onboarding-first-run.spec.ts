@@ -412,7 +412,7 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
     await gotoSlide("acquisition", seedFreeOnboardingUser);
     await browser.waitUntil(async () => {
       const text = await bodyText();
-      return /choose what to capture|record screenshots|connect your ai|opening secure checkout/.test(text)
+      return /choose what to capture|record screenshots|choose an assistant|opening secure checkout/.test(text)
         || await $('[data-testid="onboarding-engine-startup"]').isExisting();
     }, { timeout: t(45_000) });
     expect(await $('[data-testid="onboarding-acquisition"]').isExisting()).toBe(false);
@@ -429,12 +429,12 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
     expect(text).not.toContain("what do you want first");
     expect(text).not.toContain("build my first live view");
 
-    expect(text).toContain("connect your ai");
+    expect(text).toContain("choose an assistant");
     expect(text).toContain("claude");
     expect(text).toContain("chatgpt");
     expect(text).not.toContain("connect gmail");
     await $("button*=ChatGPT").click();
-    await waitForBodyText("ask your first question");
+    await waitForBodyText("what did i promise sam");
     await saveScreenshot("onboarding-first-question");
     const match = text.match(/setup[^0-9]*(\d+)\s*of\s*(\d+)/);
     if (match) {

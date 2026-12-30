@@ -96,31 +96,36 @@ it("only copies reviewed edits and never puts recordings in the URL", async () =
   mock.desktop.mockResolvedValueOnce(false);
   mock.fetch.mockResolvedValueOnce(
     Response.json({
-      data: [
+      windows: [
+        { app_name: "Screenpipe", window_name: "Onboarding" },
+        { app_name: "Chrome", window_name: "Skip to content" },
+        { app_name: "ChatGPT", window_name: "Current mode: Codex" },
+        { app_name: "Chrome", window_name: "Google" },
+        { app_name: "Notes", window_name: "Private draft of an agenda" },
         {
-          type: "OCR",
-          content: {
-            app_name: "Screenpipe",
-            text: "Don't include onboarding text",
-          },
+          app_name: "Chrome",
+          window_name: "Private draft of an agenda - Google Chrome",
         },
-        {
-          type: "OCR",
-          content: { app_name: "Notes", text: "Private draft of an agenda" },
-        },
-        {
-          type: "Audio",
-          content: { transcription: "Schedule a follow-up for next week" },
-        },
+        { app_name: "Mail", window_name: "Team follow-up" },
+        { app_name: "Pages", window_name: "Project brief" },
+        { app_name: "Notes", window_name: "Fourth item" },
       ],
+      snippets: [{ text: "Raw text" }],
     }),
   );
   render(<FirstQuestion handleNextSlide={mock.close} />);
   click(/ChatGPT/);
   click(/my recent activity/i);
-  fireEvent.change(await screen.findByLabelText("Excerpt 1"), {
-    target: { value: "Edited draft" },
-  });
+  await screen.findByText("Private draft of an agenda");
+  expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(mock.fetch.mock.calls[0][0]).toContain("include_snippets=false");
+  expect(mock.fetch.mock.calls[0][0]).toContain("include_windows=true");
+  click(/Edit Private draft/i);
+  const input = screen.getByLabelText("Title 1");
+  fireEvent.change(input, { target: { value: "Edited draft" } });
+  fireEvent.blur(input);
+  fireEvent.click(screen.getByLabelText("Include Team follow-up"));
   expect(mock.copy).not.toHaveBeenCalled();
   click(/copy and open/i);
   await waitFor(() =>
@@ -128,8 +133,10 @@ it("only copies reviewed edits and never puts recordings in the URL", async () =
   );
   expect(mock.desktop).toHaveBeenCalledWith("ChatGPT", null);
   expect(mock.copy.mock.calls[0][0]).toContain("Edited draft");
-  expect(mock.copy.mock.calls[0][0]).toContain("Schedule a follow-up");
-  expect(mock.copy.mock.calls[0][0]).not.toMatch(/Private|onboarding text/);
+  expect(mock.copy.mock.calls[0][0]).toContain("Project brief");
+  expect(mock.copy.mock.calls[0][0]).not.toMatch(
+    /Private|Onboarding|Raw text|follow-up|Google|Codex|Fourth item|Skip to content/,
+  );
 });
 
 it("recovers from empty results and clipboard errors without opening an empty chat", async () => {

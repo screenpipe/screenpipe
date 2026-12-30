@@ -861,7 +861,7 @@ describe("enterprise onboarding authentication", () => {
       await act(async () => finishNative({ status: "error", error: JSON.stringify({ stage: "persist", error_code: "permission_denied", attempt_id: "00000000-0000-4000-8000-000000000001" }) }));
       expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t finish setup");
       expect(screen.getByTestId("onboarding-final-setup")).toBe(form);
-      expect(screen.getByText("Ask your first question")).toBeVisible();
+      expect(screen.getByText("What did I promise Sam and what still needs approval?")).toBeVisible();
       mocks.nativeCompleteOnboarding.mockResolvedValueOnce({ status: "ok", data: null });
       fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
       await waitFor(() => expect(useOnboarding.getState().onboardingData.isCompleted).toBe(true));
