@@ -94,11 +94,11 @@ Use the meeting transcript sidebar to:
 - Search for similar speakers before merging duplicates
 - Copy the full transcript as plain text
 - Open the related timeline moment when you need visual context
-- Summarize the meeting with your default AI or a selected scheduled task
+- Summarize the meeting with your selected AI model
 
-## Summarize with a scheduled task
+## Summarize in a reusable format
 
-Meeting summaries can use any installed or store scheduled task. Use a scheduled task when you want a repeatable output format, CRM writeback, an Obsidian note, or a sales-call summary that always includes the same fields.
+Use a prompt in Screenpipe chat or a connected assistant when you want a repeatable format for meeting notes, a CRM draft, or a follow-up.
 
 Good summary task instructions include:
 
@@ -197,7 +197,7 @@ Use the meetings API when an automation needs meeting lists, search, current mee
 | Summary fails or says `invalid bundled pi compaction patch` | Follow [meeting recovery](/meeting-recovery); preserve the transcript and record the exact error |
 | Speaker names wrong | Connect calendar, rename the speaker, then merge similar speakers |
 | Duplicated meeting | Use merge from the UI or `/meetings/merge` |
-| Summary missed context | Choose a custom scheduled task that also searches screen text and accessibility context during the meeting window |
+| Summary missed context | Ask your connected assistant to search screen text and accessibility context during the meeting window |
 | Audio dropouts | Reduce batch duration, select fewer audio devices, or use a faster/cloud transcription engine |
 
 ## Related pages
@@ -205,4 +205,3 @@ Use the meetings API when an automation needs meeting lists, search, current mee
 - [Meeting transcription](/meeting-transcription)
 - [Connections](/connections)
 - [API recipes](/api-recipes)
-- [Scheduled task debugging](/task-troubleshooting)

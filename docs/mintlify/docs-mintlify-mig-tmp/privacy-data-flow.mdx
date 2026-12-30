@@ -19,7 +19,7 @@ flowchart LR
   B --> C["local sqlite and media files"]
   C --> D["desktop app timeline and search"]
   C --> E["local API on localhost:3030"]
-  E --> F["MCP tools and scheduled tasks"]
+  E --> F["MCP tools"]
   F --> G["optional AI provider"]
   F --> H["optional connected app proxy"]
   C --> I["optional team sync"]
@@ -35,7 +35,6 @@ flowchart LR
 | Personal MCP server | The server reads the local API | The connected client can pass retrieved context to its model provider. See [MCP setup](/mcp-server). |
 | Chat with local Ollama | No | Local only |
 | Chat with cloud AI | Yes | Selected context is sent to that AI provider |
-| Scheduled tasks with cloud models | Yes | Scheduled task context is sent to the selected model |
 | Connected app proxy | Yes | Requests go to the connected third-party API |
 | Cloud media analysis | Yes, if enabled | Media snippets can be sent to the configured enclave/provider |
 | PII filter enclave | Yes, for enclave mode | Text is processed in the confidential enclave |
@@ -61,9 +60,9 @@ You can move Screenpipe data to a different drive or external storage:
 3. **Set the environment variable** `SCREENPIPE_DATA_DIR=/Volumes/MyDrive/.screenpipe` before starting Screenpipe
 4. **Restart Screenpipe** — the app will now use the new location
 
-**Note:** if scheduled tasks still read or write to the default location after changing settings, ensure:
+**Note:** if a script still reads or writes to the default location after changing settings, ensure:
 - Screenpipe itself (the main app) was fully restarted after the change
-- Any CLI or scheduled processes use the same `SCREENPIPE_DATA_DIR` value
+- Any CLI or scripts use the same `SCREENPIPE_DATA_DIR` value
 - If using the desktop app, the settings change is saved and the app was restarted
 
 For backups, quit Screenpipe before copying `~/.screenpipe/`, keep the backup encrypted, and test that it can be restored. Do not use a slow or unreliable network drive as the live database path.
@@ -112,23 +111,20 @@ Turn it off or decline the prompt when:
 - You do not want agent workflows to access logged-in sessions
 - You are on a shared device
 
-## Agent and scheduled task security
+## AI agent security
 
-Local agents and scheduled tasks can access the Screenpipe context exposed by their tools. Depending on their runtime and permissions, they may also read files, control input, or act in connected apps. Review those capabilities separately from Screenpipe API permissions. Secrets visible in captured content may be accessible to the agent.
+Connected AI agents can access the Screenpipe context exposed by their tools. Depending on their runtime and permissions, they may also read files, control input, or act in connected apps. Review those capabilities separately from Screenpipe API permissions. Secrets visible in captured content may be accessible to the agent.
 
 Secure your setup:
 
 - **Exclude sensitive windows** — add your password manager, banking site, or cloud console to **settings → recording → ignored windows**. Test the rule with harmless content; existing recordings and other data sources need separate review.
 - **Use connection proxies** — instead of pasting API keys into prompts, create a Screenpipe connection so tokens are managed securely.
-- **Trust only official scheduled tasks** — use scheduled tasks from the [official task library](https://screenpi.pe/pipe-store) or audit custom scheduled tasks before installing.
-- **Scope tasks narrowly** — a scheduled task searching only "the last meeting" is lower-risk than one searching "all screen text."
-- **Review logs** — use `screenpipe pipe logs <name>` to see what data a scheduled task accessed.
 
 If uncomfortable with agents accessing your screen data, disable the embedded agent browser and use CLI or API only.
 
 ## Teams and admins
 
-For shared recordings, review workspace access and device policy before inviting people. The encryption keys discussed in [Teams](/teams#share-desktop-settings) apply to older desktop configuration sharing. Follow the workspace rules for recording access, storage, and retention.
+For shared recordings, review [workspace access and device policy](/teams) before inviting people. Follow the workspace rules for recording access, storage, and retention.
 
 Admins should document:
 

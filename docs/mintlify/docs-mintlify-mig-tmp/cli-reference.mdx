@@ -163,7 +163,6 @@ Start with `content_type=all`. Add `app_name`, `window_name`, or time filters on
 | Empty response after startup | Capture has not processed yet | Wait 1-2 minutes and retry |
 | No result for a specific window | Stored title differs | Search broad, inspect `window_name`, then filter |
 | OCR result missing app text | App exposes text through accessibility instead | Try `content_type=accessibility` or `all` |
-| Scheduled task gets old data | Schedule or time range too narrow | Widen `start_time`/`end_time` or run manually |
 
 ## Debugging
 
@@ -198,9 +197,3 @@ Verify Screenpipe is running properly:
 ```bash
 curl http://localhost:3030/health
 ```
-
-### Check scheduled task logs
-
-For task-specific debugging, use the desktop app: **Scheduled tasks → My tasks** → open your scheduled task → view logs.
-
-Need help? [join our Discord](https://discord.gg/screenpipe).

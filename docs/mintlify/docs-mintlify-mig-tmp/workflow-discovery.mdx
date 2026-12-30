@@ -57,8 +57,8 @@ Record the source app and time for each observed step. Ask the operator to confi
   <Step title="Capture two or three repetitions">
     Record enough examples to see normal variation. Note the approximate start and end of each run so the search windows stay bounded.
   </Step>
-  <Step title="Run Automate My Work or a manual scheduled task">
-    Use **Automate My Work** on Home. For a reusable version, open **Scheduled tasks → My tasks → NEW** and describe the bounded discovery report below. If it reports no matching data, fix capture or widen the range; do not fill gaps with assumptions.
+  <Step title="Run a discovery pass">
+    Use the prompt below in Screenpipe chat or a connected assistant. If it reports no matching data, check capture and the time window before drawing conclusions.
   </Step>
   <Step title="Review the candidate list">
     Remove one-off tasks and anything that depends on judgment the data does not expose. Rank the rest by frequency, active time, failure cost, and ease of testing.
@@ -70,22 +70,6 @@ Record the source app and time for each observed step. Ask the operator to confi
     Automate a single stable step or add a checklist. Compare the result with the original process before expanding the scope.
   </Step>
 </Steps>
-
-## Build a reusable discovery scheduled task
-
-Paste this into **Scheduled tasks → My tasks → NEW**:
-
-```text
-Create a manual workflow-discovery scheduled task for one named outcome.
-Review a bounded time window and write a local Markdown report.
-List only workflows repeated in the supplied data.
-For each candidate include trigger, result, observed steps, repetitions,
-friction, exceptions, evidence time ranges, and one reversible improvement.
-Use /activity-summary for time totals. Do not score employee productivity,
-send messages, or change another system.
-```
-
-After the app builds it, return to **My tasks**, run it manually, and inspect both the report and execution log before scheduling it.
 
 ## Prompt for a discovery pass
 

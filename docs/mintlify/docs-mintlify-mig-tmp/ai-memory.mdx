@@ -36,10 +36,6 @@ Screenpipe has a built-in MCP server that works with Claude Desktop, Cursor, and
 
 See [MCP server setup](/mcp-server) for details.
 
-### Scheduled tasks (scheduled agents)
-
-[Scheduled tasks](/scheduled-tasks) are AI agents that run on a schedule and act on your screen data automatically — like syncing to Obsidian, tracking time in Toggl, or sending daily summaries. Spin one up from the CLI — `npx -y screenpipe@latest pipe install <url-or-path> && npx -y screenpipe@latest pipe enable <name>` (`bunx` / `bun x` work too) — or ask any connected agent to build one for you.
-
 ### Direct API
 
 Any tool that can make HTTP requests can query Screenpipe:
@@ -61,8 +57,6 @@ curl "http://localhost:3030/search?q=meeting+notes&app_name=Slack&limit=10"
 | "What was I working on?" | Search by time range |
 | "Summarize today's meetings" | Query audio transcriptions |
 | "Find that code snippet" | Search screen text |
-| "auto-track my time" | toggl-sync scheduled task |
-| "Sync activity to notes" | obsidian-sync scheduled task |
 
 ## Privacy-first
 
@@ -75,7 +69,6 @@ curl "http://localhost:3030/search?q=meeting+notes&app_name=Slack&limit=10"
 
 - [Build a second brain](/second-brain) — let your agent watch your activity and remember your workflows in the background
 - [Set up MCP server](/mcp-server) — connect to Claude, Cursor
-- [Set up scheduled tasks](/scheduled-tasks) — scheduled AI agents
 - [API reference](/cli-reference) — REST API search parameters and endpoints
 - [Join our Discord](https://discord.gg/screenpipe) — get help from the community
 

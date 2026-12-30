@@ -13,7 +13,7 @@ Focused monitoring is useful for a build console, support queue, dashboard, or o
 
 ```mermaid
 flowchart TD
-    A["approved surface and schedule"] --> B["narrow app, window, or URL filter"]
+    A["approved surface and time window"] --> B["narrow app, window, or URL filter"]
     B --> C["local result or explicit no-data state"]
     C --> D["reviewed notification or report"]
 ```
@@ -31,10 +31,10 @@ flowchart TD
     Search a short window with `app_name`, `window_name`, `browser_url`, and a query term. Confirm that it returns the intended surface and excludes a nearby unrelated one.
   </Step>
   <Step title="Define all result states">
-    Require the scheduled task to distinguish **matching event**, **no matching event**, **no captured data**, and **API or execution error**. These states should not collapse into one silent success.
+    Ask your assistant to distinguish **matching event**, **no matching event**, **no captured data**, and **API or execution error**. These states should not collapse into one silent success.
   </Step>
-  <Step title="Create a manual scheduled task">
-    Under **Scheduled tasks → My tasks → NEW**, describe the exact filter, schedule you may add later, and local artifact. Request no external side effects.
+  <Step title="Run the check on demand">
+    Use the API check below, or ask a connected assistant to run the same bounded search. Ask for a report before taking any action.
   </Step>
   <Step title="Test positive and negative cases">
     Run once with a known matching event and once with no event. Inspect the artifact and execution log for both cases.
@@ -52,17 +52,3 @@ export SCREENPIPE_API_KEY="$(npx -y screenpipe@latest auth token)"
 curl -H "Authorization: Bearer $SCREENPIPE_API_KEY" \
   "http://localhost:3030/search?q=failed&app_name=Terminal&window_name=build&start_time=30m+ago&end_time=now&limit=20"
 ```
-
-## Scheduled task setup prompt
-
-```text
-Create a manual local monitoring scheduled task for one approved app, window, or website.
-Use bounded authenticated screenpipe API searches and write a Markdown artifact.
-Report one of four states: matching event, no matching event, no captured data,
-or execution error. Include the source time range and matching UI text.
-Do not send messages, create tickets, or change another system.
-```
-
-<Warning>
-A missing search result does not prove that an event did not happen. It may mean the surface was not captured, the filter was wrong, or the API failed.
-</Warning>

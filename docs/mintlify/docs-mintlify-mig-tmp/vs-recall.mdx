@@ -17,7 +17,7 @@ Microsoft Recall is a Windows 11 feature that captures screenshots and makes the
 | **NPU required** | No | Yes (Copilot+ PCs) |
 | **Privacy** | Auditable source code | Closed source |
 | **AI provider** | Your choice (local or cloud) | Microsoft AI |
-| **Extensibility** | Plugins (scheduled tasks) | None |
+| **Extensibility** | REST API and MCP | None |
 
 ## Why choose Screenpipe?
 
@@ -42,7 +42,7 @@ Microsoft Recall is a Windows 11 feature that captures screenshots and makes the
 
 ### Extensible
 
-Build custom integrations with the REST API or [scheduled tasks](/scheduled-tasks):
+Build custom integrations with the REST API or [MCP](/mcp-server):
 
 ```bash
 curl "http://localhost:3030/search?q=meeting+notes&content_type=all"
@@ -101,4 +101,4 @@ Yes. Screenpipe runs on any modern Windows computer — no NPU or Copilot+ hardw
 
 ### How is Screenpipe different from Windows Recall?
 
-Screenpipe is source-available, cross-platform, and has no cloud dependency by default. Recall is closed source, Windows 11 only, requires Copilot+ hardware, and has faced privacy concerns. Screenpipe also offers extensibility through scheduled tasks (scheduled AI agents) and a full REST API that Recall doesn't provide.
+Screenpipe is source-available, cross-platform, and has no cloud dependency by default. Recall is closed source, Windows 11 only, requires Copilot+ hardware, and has faced privacy concerns. Screenpipe also offers extensibility through MCP and a REST API that Recall doesn't provide.

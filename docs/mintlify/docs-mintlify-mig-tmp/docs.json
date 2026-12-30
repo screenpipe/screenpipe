@@ -148,17 +148,6 @@
               "incident-reconstruction",
               "focused-monitoring"
             ]
-          },
-          {
-            "group": "Scheduled tasks",
-            "pages": [
-              "task-library",
-              "scheduled-tasks",
-              "reliable-reports",
-              "ai-usage-and-controls",
-              "task-troubleshooting",
-              "task-permissions"
-            ]
           }
         ]
       },
@@ -286,19 +275,51 @@
   "redirects": [
     {
       "source": "/pipes",
-      "destination": "/scheduled-tasks"
+      "destination": "/use-cases"
     },
     {
       "source": "/pipe-store",
-      "destination": "/task-library"
+      "destination": "/use-cases"
     },
     {
       "source": "/pipe-debugging",
-      "destination": "/task-troubleshooting"
+      "destination": "/troubleshooting"
     },
     {
       "source": "/pipe-permissions",
-      "destination": "/task-permissions"
+      "destination": "/privacy-data-flow"
+    },
+    {
+      "source": "/scheduled-tasks",
+      "destination": "/use-cases"
+    },
+    {
+      "source": "/task-library",
+      "destination": "/use-cases"
+    },
+    {
+      "source": "/task-troubleshooting",
+      "destination": "/troubleshooting"
+    },
+    {
+      "source": "/task-permissions",
+      "destination": "/privacy-data-flow"
+    },
+    {
+      "source": "/reliable-reports",
+      "destination": "/daily-project-brief"
+    },
+    {
+      "source": "/ai-usage-and-controls",
+      "destination": "/local-or-cloud-ai"
+    },
+    {
+      "source": "/api-reference/cloud-sync/pull-scheduled-task-configs-from-cloud",
+      "destination": "/api-reference/cloud-sync/get-sync-status"
+    },
+    {
+      "source": "/api-reference/cloud-sync/push-scheduled-task-configs-to-cloud",
+      "destination": "/api-reference/cloud-sync/get-sync-status"
     }
   ],
   "icons": {

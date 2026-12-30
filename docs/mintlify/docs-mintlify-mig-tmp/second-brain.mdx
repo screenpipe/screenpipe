@@ -13,9 +13,9 @@ A lot of people connect Screenpipe to a personal AI agent — [OpenClaw](/opencl
 
 The bigger win is to let your agent build a **second brain** about you in the background: it watches what you do through Screenpipe, splits your day into distinct workflows, writes higher-level summaries of your processes, and keeps a durable memory of who you are and what you're working on — so you never have to re-explain your context again.
 
-This is the same idea as the [digital clone scheduled task](/task-library) (which builds a persistent AI memory of you inside the Screenpipe app), but it lives inside *your own* agent's memory. You set it up by pasting one prompt.
+Use one prompt to give your own connected agent a repeatable way to update notes from Screenpipe history.
 
-<Tip>This works with any agent that can run a tool/shell and run on a schedule. It does not require the Screenpipe app's scheduled tasks — your agent does the work.</Tip>
+<Tip>This works with any agent that can run a tool/shell and run on a schedule.</Tip>
 
 ## 1. Connect Screenpipe first
 
@@ -87,8 +87,7 @@ so you don't pull too much. if screenpipe skills are available, load them first.
 
 - if you have the screenpipe update-memory tool: write each durable fact as a memory
   with namespaced tags (person:, project:, topic:) and importance 0-1. retrieve later
-  with search-content content_type='memory'. this is the same memory the screenpipe
-  digital-clone scheduled task builds, so it stays queryable from any agent.
+  with search-content content_type='memory'. the memory stays queryable from connected agents.
 - also (or instead, if you lack that tool) keep markdown files i can read:
     second-brain/profile.md          - who i am, goals, preferences
     second-brain/people/NAME.md      - one file per person
@@ -104,8 +103,7 @@ link related notes together.
 ## run on a schedule
 
 set this to run automatically about once an hour using whatever scheduling you have
-(claude tasks, codex automations, openclaw/hermes automations, a system cron job, or a
-screenpipe scheduled task — `npx -y screenpipe@latest pipe install <path>` then `... pipe enable <name>`).
+(claude tasks, codex automations, openclaw/hermes automations, or a system cron job).
 between runs, when i ask you anything, read now.md and the relevant project/person
 files first so you already know what i was doing.
 
@@ -131,10 +129,9 @@ After a few runs you'll have a self-maintaining memory of yourself:
 
 The prompt above tells the agent to schedule itself, but you control the cadence with whatever your agent supports:
 
-- **OpenClaw / Hermes** — their built-in automations / scheduled tasks
+- **OpenClaw / Hermes** — their own automations
 - **Claude Code** — Claude tasks
 - **Codex** — codex automations
-- **Screenpipe scheduled task** — run it inside Screenpipe itself: save the prompt to `~/.screenpipe/pipes/second-brain/pipe.md` with a `schedule` (e.g. `0 * * * *`), then `npx -y screenpipe@latest pipe install ~/.screenpipe/pipes/second-brain && npx -y screenpipe@latest pipe enable second-brain` (`bunx` / `bun x` work too — see [scheduled tasks](/scheduled-tasks))
 - **Anything else** — a plain `cron` / `launchd` / `systemd` timer that re-runs the prompt
 
 Hourly is a good default. Lighter machines can run every few hours; use `activity-summary` first to keep token usage low.
@@ -147,6 +144,4 @@ Screenpipe data is local. The agent only sees what you let it reach (MCP on `loc
 
 - [OpenClaw integration](/openclaw) — connect on the same machine or over a VPS
 - [Give AI memory of your screen](/ai-memory) — the memory layer, explained
-- [Scheduled tasks](/scheduled-tasks) — run the same kind of automation *inside* the Screenpipe app instead of your agent
-- [Digital clone scheduled task](/task-library) — the one-click version of this
 - [Join our Discord](https://discord.gg/screenpipe) — share your second-brain setup

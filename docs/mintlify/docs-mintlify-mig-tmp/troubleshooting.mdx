@@ -1,7 +1,7 @@
 ---
-title: "Troubleshoot Screenpipe: install, permissions, and scheduled tasks"
+title: "Troubleshoot Screenpipe: install, capture, and connections"
 sidebarTitle: "Troubleshooting"
-description: "Fix common Screenpipe issues: installation errors, screen and microphone permissions, missing audio, scheduled task failures, and MCP connection problems."
+description: "Fix common Screenpipe issues: installation errors, screen and microphone permissions, missing audio, and MCP connection problems."
 icon: "wrench"
 ---
 
@@ -19,8 +19,6 @@ icon: "wrench"
 | Desktop timeline missing after CLI install | Install desktop app, not only CLI | [Getting started](/getting-started) |
 | App opens but data is empty | Check whether a recent test moment appears in the timeline | [Missing recordings](/missing-recordings) |
 | AI tool cannot see Screenpipe | Open a fresh client session and verify it can retrieve a recent test recording | [Verify MCP retrieval](/mcp-server#verify-a-real-retrieval) |
-| Scheduled task fails or hangs | Scheduled task logs, provider auth, permissions | [Scheduled task debugging](/task-troubleshooting) |
-| Windows command window flashes during scheduled task run | Scheduled task exits immediately; check logs | [Scheduled task debugging](/task-troubleshooting) |
 | Meeting summary fails or shows a Pi compaction patch error | Preserve the transcript, record the error, check the provider and app version | [Meeting recovery](/meeting-recovery) |
 | Cannot find the real-time transcription toggle | Enable audio, then find Live meeting notes | [Live meeting notes](/meeting-intelligence#enable-real-time-transcription-with-live-meeting-notes) |
 | Meeting transcript is empty | Microphone, system audio, transcription engine | [Meeting intelligence](/meeting-intelligence) |
@@ -133,12 +131,11 @@ If recent results are missing:
 1. Confirm recording is still active in settings.
 2. Check whether the app/window is ignored.
 3. Search without `start_time`, `end_time`, `app_name`, or `window_name` filters first.
-4. If a scheduled task uses a schedule, remember it may only search its schedule window.
 5. Restart Screenpipe if the UI is stale but the API is healthy.
 
 ### Can I capture only work hours?
 
-Use app recording filters when you want to include or exclude specific apps, windows, or URLs. For strict work-hour logic, create a scheduled task that checks the current time and exits outside your desired window, or configure recording/schedule settings when that control is available in the app.
+Use app recording filters when you want to include or exclude specific apps, windows, or URLs. Use the pause control when you finish work or need to stop recording.
 
 ## Audio & transcription
 
@@ -223,7 +220,7 @@ If your chat window freezes, try these fixes in order:
 2. **Check health:** `curl http://localhost:3030/health` — if it fails, backend is stuck
 3. **Verify you have data** — Screenpipe needs screen/audio history; wait 1-2 minutes after startup
 4. **Verify AI provider connection:** check the selected preset. Refresh ChatGPT sign-in if needed; for Claude API, check the Anthropic API key and API account.
-5. **Reduce load** — disable unused scheduled tasks under **Scheduled tasks → My tasks**, switch to a faster, lighter model in your configured provider, and check logs for “timeout” errors
+5. **Reduce load** — switch to a faster, lighter model in your configured provider, and check logs for “timeout” errors
 
 ### Chat messages disappear
 
@@ -235,64 +232,6 @@ If assistant replies vanish when navigating away, **update to the latest version
 2. For ChatGPT sign-in errors, reconnect that account. For API providers, verify the endpoint, model, key, and provider billing. For Ollama, verify the local server and model.
 3. Run **Run diagnostics** in the AI preset and inspect the failing step. Follow any rate-limit retry interval instead of repeatedly restarting the app.
 4. Once basic chat works, [verify access to a real recording](/mcp-server#verify-a-real-retrieval). For meeting-specific failures, use [meeting recovery](/meeting-recovery).
-
----
-
-## Scheduled tasks
-
-### Windows command window opens and closes when a scheduled task runs
-
-This usually means the scheduled task started and crashed immediately.
-
-1. Open **Scheduled tasks → My tasks**.
-2. Select the scheduled task and open logs.
-3. Run the scheduled task manually.
-4. Check that `pipe.md` exists in the scheduled task folder and has valid frontmatter.
-5. If the scheduled task calls a script, run that script from PowerShell so the error stays visible.
-6. Verify the local API with `curl http://localhost:3030/health`.
-
-Include the log output when asking for help. "the command window flashes" is the symptom; the useful error is usually in the scheduled task log or the script output.
-
-### Scheduled task runs but produces no output
-
-1. Check logs: go to **Scheduled tasks → My tasks** → open your scheduled task → view logs
-2. Make sure your prompt includes concrete instructions to write output or send notifications
-3. Test manually: click "run" in the scheduled task UI and watch the logs in real-time
-4. Verify Screenpipe has data to work with: `curl "http://localhost:3030/search?limit=5"`
-5. Confirm the prompt says what to do when no data is found, so the scheduled task does not silently guess
-
-### Scheduled task doesn't run on schedule
-
-- Make sure the scheduled task is enabled under **Scheduled tasks → My tasks**
-- Check that the schedule format is correct: `every 30m`, `every 2h`, `daily`, or a cron expression
-- Only one scheduled task runs at a time — if another scheduled task is running, yours will wait in the queue
-- Start with manual run; only debug the schedule after manual run works
-
-### Scheduled task fails with AI errors
-
-- Check your AI provider is configured: settings → AI settings
-- If using Screenpipe cloud: make sure you're signed in
-- If using your own API key: verify it's valid and has credits
-- If using ChatGPT/Claude subscription: try signing out and back in to refresh tokens
-- Check the scheduled task logs for the specific error message
-
-### Scheduled task can't find screen data
-
-- Make sure Screenpipe is actively recording (check health endpoint)
-- The scheduled task only searches within its schedule interval — if schedule is "every 30m", it only looks at the last 30 minutes
-- Verify data exists for the time range: `curl "http://localhost:3030/search?start_time=30m+ago&limit=5"`
-- Search with `content_type=all` before narrowing to `accessibility`, `ocr`, or `audio`
-- Remove `window_name` filters until you confirm the exact window title stored by Screenpipe
-
-### Scheduled task notifications, sounds, or Telegram messages do not fire
-
-Debug the pipeline in pieces:
-
-1. Confirm the scheduled task starts.
-2. Confirm Screenpipe search returns the condition you expect.
-3. Test the notification or Telegram/API call outside the scheduled task.
-4. Reconnect the integration if tokens expired.
-5. Make the prompt write a log line when it decides not to notify.
 
 ---
 
@@ -370,7 +309,7 @@ Some buttons disable themselves while the local engine is cold. Wait for:
 curl http://localhost:3030/health
 ```
 
-Then retry sync, scheduled task run, search, or MCP setup.
+Then retry sync, search, or MCP setup.
 
 ---
 
@@ -429,4 +368,4 @@ When asking for help, include:
 - Output of `curl http://localhost:3030/health`
 - Whether API auth and LAN access are enabled
 - Microphone/audio device name, if audio is involved
-- Relevant scheduled task logs or error messages
+- Relevant application logs or error messages

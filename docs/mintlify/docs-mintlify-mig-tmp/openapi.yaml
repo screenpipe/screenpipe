@@ -1528,34 +1528,6 @@ paths:
       tags:
       - Cloud Sync
       summary: Download synced data
-  /sync/pipes/push:
-    post:
-      description: Push local scheduled task manifest to cloud (merge with remote first).
-      operationId: sync_api_sync_pipes_push
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PipeSyncResponse'
-      tags:
-      - Cloud Sync
-      summary: Push scheduled task configs to cloud
-  /sync/pipes/pull:
-    post:
-      description: Pull scheduled task manifest from cloud, merge with local, apply to disk.
-      operationId: sync_api_sync_pipes_pull
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PipeSyncResponse'
-      tags:
-      - Cloud Sync
-      summary: Pull scheduled task configs from cloud
   /retention/configure:
     post:
       description: POST /retention/configure — enable/disable local retention, set days.
@@ -3584,23 +3556,6 @@ components:
       - limit
       - offset
       - total
-    PipeSyncResponse:
-      description: Response from scheduled task sync operations.
-      type: object
-      properties:
-        success:
-          type: boolean
-        actions:
-          type: array
-          items:
-            type: string
-        errors:
-          type: array
-          items:
-            type: string
-      required:
-      - success
-      - actions
     PipelineHealthInfo:
       type: object
       properties:

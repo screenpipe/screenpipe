@@ -12,7 +12,7 @@ icon: "code"
 Give an agent the context around a task, including screen text, terminal errors, browser research, or a meeting transcript. Use [MCP](/mcp-server) when your tool already supports it. Use the [REST API](/api-recipes) for scripts, tools such as n8n, or services you control. For shared team recordings, use the [workspace connection](/teams#connect-an-ai-to-the-workspace).
 
 <Tip>
-Want copy-paste API calls first? Start with [API recipes](/api-recipes). Building a recurring workflow? Use [scheduled task debugging](/task-troubleshooting).
+Want copy-paste API calls first? Start with [API recipes](/api-recipes).
 </Tip>
 
 ## What developers use Screenpipe for
@@ -20,7 +20,6 @@ Want copy-paste API calls first? Start with [API recipes](/api-recipes). Buildin
 - **Code search across time** — find that code snippet you saw in a PR review last week, even if you closed the tab
 - **Meeting recall** — search what was said in standups, design reviews, or pair programming sessions
 - **Context for AI coding** — give Cursor, Claude Code, or Cline memory of what's on your screen right now and what you worked on earlier
-- **Automated workflows** — scheduled tasks that auto-track time in Toggl, sync daily activity to Obsidian, or generate standup reports
 
 ## Integrations
 
@@ -74,16 +73,8 @@ Replace bracketed values with your own non-sensitive identifiers and time window
 | Draft an engineering standup | Search Screenpipe for activity on [project] during [work window]. Draft progress, next steps, and blockers with a source for each. Separate observed changes from proposed changes. | Confirm each claimed change before posting the draft. |
 | Draft a CRM update | Search for [account or meeting] during [time window]. Draft a summary, confirmed decisions, and follow-up actions with timestamps. Prepare the fields for review. | Confirm the intended account and check the draft before updating the CRM. |
 
-## Automate with scheduled tasks
-
-[Scheduled tasks](/scheduled-tasks) are scheduled AI agents that run on your screen data. Developers use them for:
-
-- **Time tracking** — auto-log coding time to Toggl based on active apps
-- **Daily journals** — sync screen activity to Obsidian
-- **Standup reports** — generate daily summaries of what you worked on
-
 ## Get Screenpipe
 
-Screenpipe includes everything developers need — MCP server, scheduled tasks, cloud AI, and more.
+Install Screenpipe to capture work context and make it available through MCP and the REST API.
 
 [Download Screenpipe →](https://screenpi.pe/onboarding)

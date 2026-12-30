@@ -16,7 +16,6 @@ This recipe works best for a defined project. Start with one source and one file
 | Screenpipe | Captures and retrieves available screen and audio history. |
 | Screenpipe chat or your connected AI | Searches a bounded period, extracts changes, and prepares the brief. |
 | Your existing notes folder | Stores the reviewed project state. |
-| A scheduled task, when you add one | Repeats the update on your chosen schedule. |
 
 You can keep using Claude, Codex, or another assistant for your main work. Connect it through [MCP](/mcp-server) to retrieve history, or generate the brief in Screenpipe and open it in your existing workflow. The brief does not restore a model's hidden conversation state.
 
@@ -105,11 +104,3 @@ content and record that the check found no new evidence.
 ```
 
 Reopen the brief and check that the same decision or task was not appended twice. For hourly updates, process the new hour; for a morning brief, choose the prior workday or another explicit source window. Do not assume the time a report runs is the period it should summarize.
-
-## Schedule after it works
-
-Use [reliable reports](/reliable-reports) to create the recurring scheduled task, select its timezone, verify its first scheduled output, and add a completion receipt. Review [AI usage](/ai-usage-and-controls) before increasing frequency.
-
-For [Obsidian](/obsidian), choose a folder inside the existing vault and verify that the file appears there. Check whether that vault or folder syncs elsewhere before treating a saved note as local-only. Keep internal evidence separate from anything you share with a client.
-
-For a longer-lived knowledge base used by several agents, continue with [local agent memory](/agent-memory-workflow).
