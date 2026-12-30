@@ -2494,8 +2494,6 @@ mod imp {
             let (policy_url, heartbeat_url) = authorization_endpoint_urls();
             let http = ee_sync::enterprise_http_client_with_timeout(NATIVE_POLICY_REQUEST_TIMEOUT);
             let mut using_sync_transport = false;
-            #[cfg(target_os = "macos")]
-            let mut recovery = crate::recording::raw_vision::RecoveryWindow::default();
 
             // Ordinary installs retain the startup grace that keeps their
             // control-plane request off the critical boot path. A protected
@@ -2531,8 +2529,6 @@ mod imp {
                     let status = app
                         .try_state::<crate::recording::RecordingState>()
                         .and_then(|state| state.capture.try_lock().ok()?.as_ref()?.raw_frame_status());
-                    #[cfg(target_os = "macos")]
-                    let status = recovery.observe(&app, status);
                     RecordingMeasurement::from_raw_frame(status)
                 } else {
                     measure_recording(&http, &api, logs.as_deref()).await
@@ -3350,7 +3346,7 @@ mod imp {
         #[tokio::test]
         async fn native_health_raw_frames_reach_heartbeat_without_a_server() {
             let http = reqwest::Client::new();
-            for frame in [None, Some("not_started"), Some("ok"), Some("stale"), Some("disabled"), Some("permission_denied")] {
+            for frame in [None, Some("not_started"), Some("ok"), Some("stale"), Some("disabled")] {
                 let (_, url, received, server) = native_health_fixture(
                     axum::http::StatusCode::NOT_FOUND,
                     "",

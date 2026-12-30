@@ -25,8 +25,6 @@ use tracing::{debug, error, info, warn};
 
 #[cfg(feature = "enterprise-support")]
 mod authorized_start;
-#[cfg(all(feature = "enterprise-support", target_os = "macos"))]
-pub(crate) mod raw_vision;
 
 pub const DEFAULT_LOCAL_API_PORT: u16 = 3030;
 
@@ -1287,14 +1285,6 @@ pub(crate) fn resume_deferred_account_start(app: tauri::AppHandle) {
     });
 }
 
-#[cfg(feature = "enterprise-support")]
-fn enterprise_start_allowed(state: &RecordingState, generation: u64) -> bool {
-    state.authorization_recovery.is_current(generation)
-        && crate::enterprise_policy::recording_authorized()
-        && !crate::process_exit::QUIT_REQUESTED.load(Ordering::SeqCst)
-        && !crate::db_relaunch::manual_recovery_required()
-}
-
 /// Schedule one paced native recovery request for this intent generation.
 /// Policy refresh remains free to revoke access while startup is retrying.
 #[cfg(feature = "enterprise-support")]
@@ -1306,7 +1296,12 @@ pub(crate) async fn resume_enterprise_recording(app: &tauri::AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<RecordingState>();
-        let allowed = || enterprise_start_allowed(&state, generation);
+        let allowed = || {
+            state.authorization_recovery.is_current(generation)
+                && crate::enterprise_policy::recording_authorized()
+                && !crate::process_exit::QUIT_REQUESTED.load(Ordering::SeqCst)
+                && !crate::db_relaunch::manual_recovery_required()
+        };
         let delays = [1, 5, 15, 30].map(std::time::Duration::from_secs);
         let result = state
             .authorization_recovery
@@ -1327,13 +1322,27 @@ pub(crate) async fn resume_enterprise_recording(app: &tauri::AppHandle) {
                                 || async {
                                     // Drop each slot guard before acquiring the other;
                                     // capture teardown can itself need the server slot.
-                                    let installed = if CaptureSession::wants_raw_only() {
-                                        state.capture.lock().await.is_some()
-                                    } else {
-                                        state.server.lock().await.is_some()
-                                    };
-                                    if installed {
-                                        return reconcile_enterprise_capture(&state, &app, generation).await;
+                                    let server_running = state.server.lock().await.is_some();
+                                    let raw_only_running = state
+                                        .capture
+                                        .lock()
+                                        .await
+                                        .as_ref()
+                                        .map(CaptureSession::runs_without_database);
+                                    let wants_raw_only = CaptureSession::wants_raw_only();
+                                    if wants_raw_only {
+                                        if raw_only_running == Some(true) {
+                                            return Ok(());
+                                        }
+                                        if raw_only_running == Some(false) {
+                                            return reconcile_enterprise_capture(&state, &app)
+                                                .await;
+                                        }
+                                    } else if server_running {
+                                        if raw_only_running == Some(false) {
+                                            return Ok(());
+                                        }
+                                        return reconcile_enterprise_capture(&state, &app).await;
                                     }
                                     let now = std::time::SystemTime::now()
                                         .duration_since(std::time::UNIX_EPOCH)
@@ -1404,18 +1413,7 @@ pub async fn retry_screenpipe(
     retry::run(
         &data_dir,
         &state.wants_recording,
-        async {
-            // The recovery window also uses this command. A raw session may
-            // already own the audio pipeline but have no screen manager.
-            #[cfg(all(feature = "enterprise-support", target_os = "macos"))]
-            if CaptureSession::wants_raw_only() {
-                let generation = state.authorization_recovery.generation();
-                if state.capture.lock().await.is_some() {
-                    return reconcile_enterprise_capture(&state, &app, generation).await;
-                }
-            }
-            spawn_screenpipe_inner(&state, app).await
-        },
+        spawn_screenpipe_inner(&state, app),
     )
     .await
 }
@@ -2071,11 +2069,9 @@ async fn spawn_screenpipe_after_migration(
 
     match result_rx.await {
         Ok(Ok(false)) => {
+            info!("Capture is running without the derived database");
             state.is_starting.store(false, Ordering::SeqCst);
             state.is_starting_capture.store(false, Ordering::SeqCst);
-            #[cfg(all(feature = "enterprise-support", target_os = "macos"))]
-            raw_vision::verify_start(state.capture.lock().await.as_ref())?;
-            info!("Capture is running without the derived database");
             Ok(())
         }
         Ok(Ok(true)) => {
@@ -2139,32 +2135,27 @@ async fn spawn_screenpipe_after_migration(
 /// while leaving any running `ServerCore` alive so pre-cutoff legacy sync
 /// backlog drains cleanly.
 #[cfg(feature = "enterprise-support")]
-async fn reconcile_enterprise_capture(
+pub(crate) async fn reconcile_enterprise_capture(
     state: &RecordingState,
     app: &tauri::AppHandle,
-    generation: u64,
 ) -> Result<(), String> {
+    let config = build_config(app)?;
     let mut slot = state.capture.lock().await;
-    let allowed = || state.capture_intended() && enterprise_start_allowed(state, generation);
+    let allowed = || state.capture_intended() && crate::enterprise_policy::recording_authorized();
     if !allowed() {
         return Ok(());
     }
     let wants_raw_only = CaptureSession::wants_raw_only();
-    #[cfg(target_os = "macos")]
-    let repair = raw_vision::repair_ready(
-        wants_raw_only && slot.as_ref().is_some_and(CaptureSession::missing_raw_vision),
-    )?;
-    #[cfg(not(target_os = "macos"))]
-    let repair = false;
-    if !repair
-        && slot.as_ref().is_some_and(|s| s.runs_without_database() == wants_raw_only)
+    if slot
+        .as_ref()
+        .is_some_and(|session| session.runs_without_database() == wants_raw_only)
     {
         return Ok(());
     }
-    let config = build_config(app)?;
     if let Some(session) = slot.take() {
-        let reason = if repair { "permission_change" } else { "enterprise_raw_cutover" };
-        session.stop_checked_with_reason(reason).await?;
+        session
+            .stop_checked_with_reason("enterprise_raw_cutover")
+            .await?;
     }
     if !allowed() {
         return Ok(());
@@ -2179,8 +2170,6 @@ async fn reconcile_enterprise_capture(
         CaptureSession::start(app, server, &config, false).await?
     };
     install_capture_session(&mut slot, session);
-    #[cfg(target_os = "macos")]
-    raw_vision::verify_start(slot.as_ref())?;
     crate::health::set_boot_phase("ready", None);
     Ok(())
 }
