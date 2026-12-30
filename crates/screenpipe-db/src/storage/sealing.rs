@@ -379,11 +379,10 @@ impl HybridStorage {
         super::diagnostics::stage("reading_frame_payloads");
         // Ordinary captures must not invalidate a read of older frames.
         // Reuse request snapshots, retaining deletion/privacy revocation.
-        let payloads: Vec<_> =
-            super::snapshot::run(self, pool, self.read(pool, &ids, Projection::All))
-                .await??
-                .into_values()
-                .collect();
+        let payloads: Vec<_> = super::snapshot::run(self, pool, self.read_for_archive(pool, &ids))
+            .await??
+            .into_values()
+            .collect();
         self.publish(pool, writer, payloads, None).await
     }
 
@@ -661,14 +660,23 @@ async fn frame_candidates(
     budget: &super::StorageBudget,
     scan_from: Option<&mut i64>,
 ) -> Result<(Vec<i64>, usize), sqlx::Error> {
-    let start = scan_from.as_deref().copied().unwrap_or(i64::MIN);
-    // Seek via (state,frame_id). Bound by staged row count, not ID distance:
-    // IDs can be sparse after deletion or archival.
-    let end: Option<i64> = if scan_from.is_some() {
-        sqlx::query_scalar("SELECT frame_id FROM frame_payloads WHERE state='staged' AND frame_id>=? ORDER BY frame_id LIMIT 1 OFFSET ?")
-            .bind(start).bind(SCAN_ROWS-1).fetch_optional(pool).await?
+    // Two index seeks instead of counting 16K rows before every batch.
+    // Anchor each bounded ID range at an actual staged row to skip gaps.
+    let (start, end, mut next) = if let Some(&cursor) = scan_from.as_deref() {
+        let bounds: (Option<i64>, Option<i64>) = sqlx::query_as(
+            "SELECT (SELECT frame_id FROM frame_payloads WHERE state='staged' AND frame_id>=? ORDER BY frame_id LIMIT 1),
+                    (SELECT frame_id FROM frame_payloads WHERE state='staged' ORDER BY frame_id DESC LIMIT 1)"
+        ).bind(cursor).fetch_one(pool).await?;
+        let (Some(first), Some(last)) = bounds else {
+            if let Some(cursor) = scan_from {
+                *cursor = i64::MIN;
+            }
+            return Ok((Vec::new(), 0));
+        };
+        let end = first.saturating_add(SCAN_ROWS - 1);
+        (first, end, if end < last { end + 1 } else { i64::MIN })
     } else {
-        None
+        (i64::MIN, i64::MAX, i64::MIN)
     };
     let rows: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT p.frame_id,p.bytes FROM frame_payloads p CROSS JOIN storage_metadata m
@@ -677,14 +685,13 @@ async fn frame_candidates(
          ORDER BY p.frame_id LIMIT ?",
     )
     .bind(start)
-    .bind(end.unwrap_or(i64::MAX))
+    .bind(end)
     .bind(budget.record_bytes as i64)
     .bind(budget.file_rows as i64)
     .fetch_all(pool)
     .await?;
     let mut ids = Vec::new();
     let mut bytes = 0;
-    let mut next = end.map_or(i64::MIN, |id| id.wrapping_add(1));
     let full = rows.len() == budget.file_rows;
     for (id, size) in rows {
         if !ids.is_empty() && bytes + size as usize > budget.file_bytes {
@@ -749,7 +756,15 @@ mod backlog_tests {
             .unwrap()
             .0
             .is_empty());
-        assert_eq!(cursor, 3 * SCAN_ROWS + 1);
+        assert_eq!(cursor, 3 + SCAN_ROWS);
+        // Two more partial ID ranges, then a large gap before the ready tail.
+        for _ in 0..2 {
+            assert!(frame_candidates(&pool, &budget, Some(&mut cursor))
+                .await
+                .unwrap()
+                .0
+                .is_empty());
+        }
         assert_eq!(
             frame_candidates(&pool, &budget, None).await.unwrap(),
             (vec![100003], 10)
@@ -785,5 +800,48 @@ mod backlog_tests {
                 .unwrap(),
             (vec![6], 10)
         );
+    }
+
+    #[tokio::test]
+    async fn malformed_staged_text_stays_intact_while_neighbors_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let db =
+            crate::DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
+                .await
+                .unwrap();
+        db.execute_raw_sql_write(
+            "INSERT INTO frames(id,timestamp,full_text) VALUES
+          (1,'2026-09-11','one'),(2,'2026-09-11',CAST(X'FF' AS TEXT)),(3,'2026-09-11','three')",
+        )
+        .await
+        .unwrap();
+        use crate::storage::Projection;
+        assert!(db
+            .frame_payloads(&[1, 2, 3], Projection::All)
+            .await
+            .is_err());
+        assert_eq!(db.seal_frame_payloads().await.unwrap(), 2);
+        let bad: (String, String) = sqlx::query_as(
+            "SELECT state,hex(full_text) FROM frames JOIN frame_payloads ON id=frame_id WHERE id=2",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(bad, ("staged".into(), "FF".into()));
+        db.close().await;
+        let db = crate::DatabaseManager::new(
+            root.path().join("db.sqlite").to_str().unwrap(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        assert!(db
+            .frame_payloads(&[1, 2, 3], Projection::All)
+            .await
+            .is_err());
+        let good = db.frame_payloads(&[1, 3], Projection::All).await.unwrap();
+        assert_eq!(good[&1].full_text.as_deref(), Some("one"));
+        assert_eq!(good[&3].full_text.as_deref(), Some("three"));
+        db.close().await;
     }
 }

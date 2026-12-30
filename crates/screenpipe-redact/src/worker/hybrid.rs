@@ -4,8 +4,7 @@
 
 use super::Worker;
 use crate::{RedactError, RedactionOutput, Redactor};
-use screenpipe_db::storage::{PrivacyPolicy, Projection, StorageMode};
-use sqlx::Row;
+use screenpipe_db::storage::{is_invalid_frame_text, PrivacyPolicy, Projection, StorageMode};
 use std::sync::Arc;
 
 struct CompleteRedactor<'a>(&'a dyn Redactor);
@@ -79,6 +78,12 @@ impl Worker {
                     Some(payload) => payload,
                     None => continue,
                 },
+                Err(error) if is_invalid_frame_text(&error) => {
+                    drop(token);
+                    self.defer_hybrid_frame(id, generation, &identity, "invalid frame text")
+                        .await?;
+                    continue;
+                }
                 // Frame storage reports decode and per-response budget errors
                 // as Protocol. Preserve typed SQLite errors for the DB owner.
                 Err(sqlx::Error::Protocol(message))
@@ -92,12 +97,23 @@ impl Worker {
                 }
                 Err(error) => return Err(error.into()),
             };
-            let row = sqlx::query("SELECT window_name,browser_url FROM frames WHERE id=?")
-                .bind(id)
-                .fetch_one(&db.pool)
-                .await?;
-            let mut window: Option<String> = row.try_get("window_name")?;
-            let mut url: Option<String> = row.try_get("browser_url")?;
+            let metadata = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+                "SELECT window_name,browser_url FROM frames WHERE id=?",
+            )
+            .bind(id)
+            .fetch_optional(&db.pool)
+            .await;
+            let (mut window, mut url) = match metadata {
+                Ok(Some(fields)) => fields,
+                Ok(None) => continue,
+                Err(error) if is_invalid_frame_text(&error) => {
+                    drop(token);
+                    self.defer_hybrid_frame(id, generation, &identity, "invalid frame metadata")
+                        .await?;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             {
                 let _admission = token.admit(&db.pool).await?;
             }

@@ -380,3 +380,44 @@ async fn unreadable_head_does_not_block_history_and_retries_without_loss() {
     }
     db.close().await;
 }
+
+#[tokio::test]
+async fn malformed_text_does_not_starve_old_frames_during_capture() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
+            .await
+            .unwrap(),
+    );
+    let worker = Worker::new_with_writer(
+        db.pool.clone(),
+        db.coordinated_writer(),
+        Arc::new(Pipeline::regex_only_with_policy(
+            TextRedactionPolicy::from_labels(&["email".into()]),
+        )),
+        WorkerConfig::default(),
+    )
+    .with_frame_storage(Arc::clone(&db));
+
+    db.execute_raw_sql_write(
+        "WITH RECURSIVE f(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM f WHERE i<21)
+        INSERT INTO frames(id,timestamp,full_text) SELECT i,'2026-09-11','original' FROM f;
+        UPDATE frames SET full_text=CAST(X'FF' AS TEXT) WHERE id=1;
+        UPDATE frames SET window_name=CAST(X'FF' AS TEXT) WHERE id=2;
+        UPDATE frames SET browser_url=CAST(X'FF' AS TEXT) WHERE id=3;
+        UPDATE frames SET accessibility_text=CAST(X'FF' AS TEXT) WHERE id=4;
+        UPDATE frames SET text_json=CAST(X'FF' AS TEXT) WHERE id=5;
+        UPDATE frames SET accessibility_tree_json=CAST(X'FF' AS TEXT) WHERE id=6;",
+    )
+    .await
+    .unwrap();
+    for _ in 0..14 {
+        db.execute_raw_sql_write("INSERT INTO frames(timestamp,full_text) VALUES('2026-09-12','new'),('2026-09-12','new'),('2026-09-12','new'),('2026-09-12','new')").await.unwrap();
+        worker.process_hybrid_frames(4).await.unwrap();
+    }
+    let deferred:i64=sqlx::query_scalar("SELECT count(*) FROM frame_payloads WHERE frame_id<=6 AND attempts=1 AND retry_at IS NOT NULL AND completed_surfaces=0 AND state='staged'").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(deferred, 6);
+    let ready:i64=sqlx::query_scalar("SELECT count(*) FROM frame_payloads CROSS JOIN storage_metadata WHERE frame_id BETWEEN 7 AND 21 AND (completed_surfaces & required_surfaces)=required_surfaces").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(ready, 15);
+    db.close().await;
+}
