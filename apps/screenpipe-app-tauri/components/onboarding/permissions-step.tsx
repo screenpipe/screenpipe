@@ -8,6 +8,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Monitor, Mic, Keyboard, Check, RefreshCw } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "@/lib/utils/tauri";
+import { usesProtectionOverride } from "@/lib/utils/mac-accessibility";
 import { requestPermissionWithFlow } from "@/lib/utils/permission-flow";
 import TrustDisclosure from "./trust-disclosure";
 import { usePlatform } from "@/lib/hooks/use-platform";
@@ -174,7 +175,9 @@ export default function PermissionsStep({
       id: "accessibility",
       icon: <Keyboard className="w-3.5 h-3.5" strokeWidth={1.5} />,
       title: ui("Read on-screen text"),
-      subtitle: ui("Lets Screenpipe understand app content without OCR"),
+      subtitle: isMac && usesProtectionOverride()
+        ? ui("Review System & App Protection Override for Screenpipe. No prompt? Click Grant again for Settings.")
+        : ui("Lets Screenpipe understand app content without OCR"),
       // Silent poll until the user asks for it, then the live tccd probe so a
       // grant made in Settings is seen without an app relaunch.
       check: () =>

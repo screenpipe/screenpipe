@@ -78,3 +78,22 @@ describe("permission flow TCC preparation", () => {
     ).toHaveLength(2);
   });
 });
+
+vi.mock("@tauri-apps/plugin-os", () => ({ type: () => "macos", version: vi.fn(() => "26.0") }));
+import { version } from "@tauri-apps/plugin-os";
+import { commands } from "@/lib/utils/tauri";
+import { openPermissionSettingsWithFlow } from "./permission-flow";
+
+it("uses native consent and Settings without resetting or dragging on Golden Gate", async () => {
+  vi.clearAllMocks();
+  vi.mocked(version).mockReturnValue("27.0.1");
+  await requestPermissionWithFlow("accessibility");
+  await requestPermissionWithFlow("accessibility");
+  expect(commands.openPermissionSettings).toHaveBeenCalledTimes(1);
+  await openPermissionSettingsWithFlow("accessibility");
+  expect(commands.openPermissionSettings).toHaveBeenCalledTimes(2);
+  expect(commands.requestPermission).toHaveBeenCalledWith("accessibility");
+  expect(commands.openPermissionSettings).toHaveBeenCalledWith("accessibility");
+  expect(mocks.resetPermission).not.toHaveBeenCalled();
+  expect(mocks.invoke.mock.calls.some(([key]) => String(key).endsWith("|start_flow"))).toBe(false);
+});
