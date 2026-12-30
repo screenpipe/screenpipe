@@ -62,7 +62,7 @@ function WarningTable() {
   );
 }
 
-function ProtectionOverrideGuide() {
+function ProtectionOverrideGuide({ onExpand }: { onExpand: () => void }) {
   const ui = useGT();
   const [expanded, setExpanded] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -94,7 +94,10 @@ function ProtectionOverrideGuide() {
           ref={toggle}
           aria-expanded={expanded}
           aria-controls="accessibility-warning-details"
-          onClick={() => setExpanded((open) => !open)}
+          onClick={() => {
+            setExpanded(!expanded);
+            if (!expanded) onExpand();
+          }}
           className="flex w-full items-center gap-1.5 py-3 text-left font-semibold hover:underline focus-visible:outline-ring"
         >
           <ChevronRight aria-hidden="true" className={expanded ? "h-4 w-4 shrink-0 rotate-90" : "h-4 w-4 shrink-0"} />
@@ -110,10 +113,12 @@ function ProtectionOverrideGuide() {
 
 export default function AccessibilityNotice({
   showsWarnings,
+  onExpand,
   onCancel,
   onContinue,
 }: {
   showsWarnings: boolean;
+  onExpand: () => void;
   onCancel: (method: "button" | "escape") => void;
   onContinue: () => void;
 }) {
@@ -134,7 +139,7 @@ export default function AccessibilityNotice({
           {showsWarnings ? ui("A heads-up about macOS permissions") : ui("Why Screenpipe needs Accessibility")}
         </AlertDialogTitle>
         <div tabIndex={0} className="min-h-0 space-y-4 overflow-y-auto overscroll-contain break-words px-6 pb-3 text-sm leading-5">
-          {showsWarnings ? <ProtectionOverrideGuide /> : (
+          {showsWarnings ? <ProtectionOverrideGuide onExpand={onExpand} /> : (
             <>
               <AlertDialogDescription className="text-foreground">
                 {ui("Screenpipe uses Accessibility to record on-screen text across apps so you can find it later.")}

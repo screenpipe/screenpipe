@@ -142,9 +142,15 @@ describe("onboarding permission wheel", () => {
     expect(mocks.checkAccessibilityPermissionLiveCmd).toHaveBeenCalled();
   });
 
-  it("links Continue and the later observed grant to the notice without counting a cancellation", async () => {
+  it.each([false, true])("attributes Continue and confirmation to warnings_expanded=%s", async (expanded) => {
     const dialog = await openNotice();
     const properties = { permission: "accessibility", notice_variant: "protectionOverride" };
+    const decision = { ...properties, warnings_expanded: expanded };
+    if (expanded) {
+      const toggle = dialog.getByRole("button", { name: /what each of Apple’s five warnings means/i });
+      // Opening twice is one expansion, even if the table is closed at Continue.
+      for (let i = 0; i < 4; i++) fireEvent.click(toggle);
+    }
     await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Continue" })); });
     mocks.checkAccessibilityPermissionLiveCmd.mockResolvedValue("granted");
     await advance(2000);
@@ -152,8 +158,9 @@ describe("onboarding permission wheel", () => {
       event.startsWith("onboarding_permission_")
     )).toEqual([
       ["onboarding_permission_notice_shown", properties],
-      ["onboarding_permission_grant_clicked", properties],
-      ["onboarding_permission_grant_confirmed", { ...properties, confirmation_latency_ms: 1000 }],
+      ...(expanded ? [["onboarding_permission_notice_expanded", properties]] : []),
+      ["onboarding_permission_grant_clicked", decision],
+      ["onboarding_permission_grant_confirmed", { ...decision, confirmation_latency_ms: 1000 }],
     ]);
   });
 
@@ -183,7 +190,9 @@ describe("onboarding permission wheel", () => {
 
   it("cancels immediately, reopens collapsed and allows Escape without a permission request", async () => {
     const dialog = await openNotice();
-    fireEvent.click(dialog.getByText(/what each of Apple’s five warnings means/i));
+    const toggle = dialog.getByRole("button", { name: /what each of Apple’s five warnings means/i });
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
     fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(accessibilityRow()).toBeEnabled();
@@ -198,9 +207,10 @@ describe("onboarding permission wheel", () => {
       event.startsWith("onboarding_permission_")
     )).toEqual([
       ["onboarding_permission_notice_shown", properties],
-      ["onboarding_permission_notice_cancelled", { ...properties, cancel_method: "button" }],
+      ["onboarding_permission_notice_expanded", properties],
+      ["onboarding_permission_notice_cancelled", { ...properties, warnings_expanded: true, cancel_method: "button" }],
       ["onboarding_permission_notice_shown", properties],
-      ["onboarding_permission_notice_cancelled", { ...properties, cancel_method: "escape" }],
+      ["onboarding_permission_notice_cancelled", { ...properties, warnings_expanded: false, cancel_method: "escape" }],
     ]);
   });
 
@@ -216,6 +226,10 @@ describe("onboarding permission wheel", () => {
     expect(dialog.getByRole("button", { name: "Continue" })).toBeEnabled();
     expect(dialog.getByRole("button", { name: "Cancel" })).toBeEnabled();
     expect(mocks.requestPermissionWithFlow).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(mocks.posthogCapture).toHaveBeenCalledWith("onboarding_permission_notice_cancelled", {
+      permission: "accessibility", notice_variant: "deviceControl", cancel_method: "button",
+    });
   });
 
   it("discards a stale notice if permission is granted externally", async () => {

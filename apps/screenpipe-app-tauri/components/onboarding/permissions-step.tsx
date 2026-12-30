@@ -26,7 +26,11 @@ interface PermissionsStepProps {
   onProgressChange?: (granted: number, total: number) => void;
 }
 
-type NoticeVariant = "deviceControl" | "protectionOverride";
+// Only the override notice offers the warning table. Keep its first expansion
+// for this opening, even if the user collapses the table before deciding.
+type Notice =
+  | { notice_variant: "deviceControl" }
+  | { notice_variant: "protectionOverride"; warnings_expanded: boolean };
 
 interface PermissionDef {
   id: string;
@@ -148,7 +152,7 @@ export default function PermissionsStep({
   const { settings, isSettingsLoaded } = useSettings();
   const { isMac, isLoading: isPlatformLoading } = usePlatform();
   const [statuses, setStatuses] = useState<Record<string, boolean>>({});
-  const [notice, setNotice] = useState<NoticeVariant | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [screenRestartRequired, setScreenRestartRequired] = useState(false);
   const [restarting, setRestarting] = useState(false);
@@ -158,7 +162,7 @@ export default function PermissionsStep({
   // The notice has closed by the time macOS confirms a grant.
   const pendingRequests = useRef<Record<string, {
     startedAt: number;
-    properties: { permission: string; notice_variant?: NoticeVariant };
+    properties: { permission: string } & Partial<Notice>;
   }>>({});
   const pollInFlightRef = useRef(false);
   const pollAgainRef = useRef(false);
@@ -378,7 +382,9 @@ export default function PermissionsStep({
     if (isMac && perm.id === "accessibility") {
       const pane = macAccessibilityPane();
       if (pane === "deviceControl" || pane === "protectionOverride") {
-        setNotice(pane);
+        setNotice(pane === "protectionOverride"
+          ? { notice_variant: pane, warnings_expanded: false }
+          : { notice_variant: pane });
         posthog.capture("onboarding_permission_notice_shown", {
           permission: perm.id,
           notice_variant: pane,
@@ -391,10 +397,7 @@ export default function PermissionsStep({
 
   const requestGrant = async (perm: PermissionDef) => {
     if (requesting || perm.id !== focusedPerm?.id) return;
-    const properties = {
-      permission: perm.id,
-      ...(notice ? { notice_variant: notice } : {}),
-    };
+    const properties = { permission: perm.id, ...notice };
     pendingRequests.current[perm.id] = { startedAt: Date.now(), properties };
     posthog.capture("onboarding_permission_grant_clicked", properties);
     setRequesting(true);
@@ -496,12 +499,20 @@ export default function PermissionsStep({
           <TrustDisclosure surface="permissions" />
           {notice && focusedPerm?.id === "accessibility" && (
             <AccessibilityNotice
-              showsWarnings={notice === "protectionOverride"}
+              showsWarnings={notice.notice_variant === "protectionOverride"}
+              onExpand={() => {
+                if (notice.notice_variant !== "protectionOverride" || notice.warnings_expanded) return;
+                setNotice({ ...notice, warnings_expanded: true });
+                posthog.capture("onboarding_permission_notice_expanded", {
+                  permission: focusedPerm.id,
+                  notice_variant: notice.notice_variant,
+                });
+              }}
               onCancel={(method) => {
                 setNotice(null);
                 posthog.capture("onboarding_permission_notice_cancelled", {
                   permission: focusedPerm.id,
-                  notice_variant: notice,
+                  ...notice,
                   cancel_method: method,
                 });
               }}
