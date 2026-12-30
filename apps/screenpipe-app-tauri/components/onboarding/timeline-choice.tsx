@@ -15,6 +15,7 @@ import { useGT } from "gt-react";
 
 
 interface TimelineChoiceProps {
+  replay?: boolean;
   handleNextSlide: () => void;
 }
 
@@ -157,7 +158,7 @@ const COSTS = [
 // step owns applying them to CaptureSession, including onboarding replay.
 
 export default function TimelineChoice({
-  handleNextSlide,
+  handleNextSlide, replay = false,
 }: TimelineChoiceProps) {
 
   const ui = useGT();
@@ -175,6 +176,7 @@ export default function TimelineChoice({
   const recommendEnabled = !lowTier;
 
   const choose = async (enabled: boolean) => {
+    if (replay) return handleNextSlide();
     // Refs, not state: state updates don't land between two rapid clicks, so
     // only a synchronous guard prevents a double persist. inFlight is separate
     // from hasAdvanced so a failed attempt stays retryable.

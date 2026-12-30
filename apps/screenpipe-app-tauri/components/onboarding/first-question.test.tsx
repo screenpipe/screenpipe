@@ -59,6 +59,23 @@ vi.mock("@/lib/open-external-url", () => ({ openExternalUrl: mock.open }));
 vi.mock("@/lib/utils/window", () => ({ openSettingsWindow: vi.fn() }));
 vi.mock("posthog-js", () => ({ default: { capture: vi.fn() } }));
 
+vi.mock("./particle-stream", () => ({
+  ParticleStream: () => null,
+  ProgressSteps: () => null,
+}));
+
+async function finishStartup() {
+  expect(await screen.findByTestId("onboarding-engine-startup")).toBeVisible();
+  expect(
+    await screen.findByText("add a payment method", {}, { timeout: 2500 }),
+  ).toBeVisible();
+  click(/monthly/i);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  click(/start 7 day trial/i);
+  await screen.findByText("Claude");
+  expect(screen.getByText("5 of 5")).toBeVisible();
+}
+
 const click = (name: RegExp) =>
   fireEvent.click(screen.getByRole("button", { name }));
 beforeEach(() => {
@@ -89,7 +106,7 @@ it("replays twice while signed in without mutating permissions or assistant conf
     click(/Read on-screen text/i);
     click(/Capture your screen/i);
     expect(screen.queryByText(/Restart required/i)).toBeNull();
-    await screen.findByText("Claude");
+    await finishStartup();
 
     expect(screen.queryByText(/replay|simulated/i)).toBeNull();
     fireEvent.keyDown(window, { key: "Escape", shiftKey: true });
@@ -109,7 +126,7 @@ it("replays twice while signed in without mutating permissions or assistant conf
   click(/Capture what you say/i);
   click(/Read on-screen text/i);
   click(/Capture your screen/i);
-  await screen.findByText("Claude");
+  await finishStartup();
   fireEvent.keyDown(window, { key: "Escape" });
   expect(mock.close).not.toHaveBeenCalled();
   click(/Skip for now/i);

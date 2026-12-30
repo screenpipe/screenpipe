@@ -46,10 +46,8 @@ function Icon({ id }: { id: Tool }) {
 
 export default function FirstQuestion({
   handleNextSlide,
-  replay = false,
 }: {
   handleNextSlide: () => Promise<void> | void;
-  replay?: boolean;
 }) {
   const ui = useGT();
   const [scan, rescan] = useState(0);
@@ -325,9 +323,7 @@ export default function FirstQuestion({
         }
       >
         {opened
-          ? replay
-            ? ui("Done")
-            : ui("Open my timeline")
+          ? ui("Open my timeline")
           : configured
             ? ui("Done")
             : ui("Skip for now")}

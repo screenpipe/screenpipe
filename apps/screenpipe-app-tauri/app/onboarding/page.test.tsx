@@ -277,6 +277,20 @@ describe("enterprise onboarding authentication", () => {
     mocks.isSettingsLoaded = true;
   });
 
+  it.each(["recommended-setup", "first-task"])(
+    "restores required checkout before a saved %s step",
+    async (step) => {
+      mocks.enterprisePolicy.isManagedDeployment = false;
+      mocks.settings.user = { token: "tok", has_payment_method: false, entitlement_source: "none" };
+      onboardingData.trialActivationFreshInstall = true;
+      onboardingData.currentStep = step;
+      window.sessionStorage.setItem(TRIAL_ACTIVATION_ASSIGNMENT_SESSION_KEY, "control");
+      render(<OnboardingPage />);
+      expect(await screen.findByText("plan selection")).toBeInTheDocument();
+      expect(mocks.completeOnboarding).not.toHaveBeenCalled();
+    },
+  );
+
   it("resumes the first-task choice and opens Workflows without writing priorities", async () => {
     mocks.enterprisePolicy.isManagedDeployment = false;
     onboardingData.currentStep = "first-task";

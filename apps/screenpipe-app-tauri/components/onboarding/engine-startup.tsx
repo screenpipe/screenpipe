@@ -22,7 +22,7 @@ import {
   version as osVersion,
   platform as osPlatform,
 } from "@tauri-apps/plugin-os";
-import { ParticleStream, ProgressSteps } from "./particle-stream";
+import { StartupProgress } from "./startup-progress";
 import { screenpipeWebBase } from "@/lib/web-url";
 import { onboardingFunnel } from "@/lib/analytics/onboarding-funnel";
 import { useGT } from "gt-react";
@@ -785,31 +785,8 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
       className="w-full flex flex-col items-center justify-center min-h-[400px]"
       data-testid="onboarding-engine-startup"
     >
-      {/* Branding */}
-      <motion.div
-        className="flex flex-col items-center mb-4"
-        initial={{ opacity: 0, y: -10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4 }}
-      >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img className="w-12 h-12 mb-2" src="/128x128.png" alt={ui("Screenpipe")} />
-        <h1 className="text-2xl tracking-tight font-semibold text-foreground">
-          Screenpipe
-        </h1>
-      </motion.div>
-
-      {/* Particle animation */}
-      <motion.div
-        className="flex flex-col items-center"
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.6 }}
-      >
-        <ParticleStream progress={animatedProgress} width={440} height={220} />
-
-        <ProgressSteps steps={progressSteps} className="mt-3" />
-
+      <StartupProgress progress={animatedProgress} steps={progressSteps} />
+      <div className="flex flex-col items-center">
         {/* Phase-aware status line — prefer backend-provided message when
             present (e.g. "updating database — may take several minutes on
             large installs"), else the generic "starting engine..." hint. */}
@@ -1033,7 +1010,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
             </motion.div>
           )}
         </AnimatePresence>
-      </motion.div>
+      </div>
     </div>
   );
 }

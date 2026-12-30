@@ -112,6 +112,7 @@ const ALL_SETTINGS_FIELDS: IndexedSettingsField[] = [
   ...referralSearchIndex.map((f) => ({ ...f, section: "referral" })),
 ];
 import { useSettings } from "@/lib/hooks/use-settings";
+import { useWorkflowsRolloutEnabled } from "@/lib/workflows/rollout";
 import { useManagedPolicy } from "@/lib/hooks/use-managed-policy";
 import { usePlatform } from "@/lib/hooks/use-platform";
 import posthog from "posthog-js";
@@ -432,6 +433,7 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
     : mode === "cloud" && model === "Deepgram" ? gt("Cloud · Deepgram")
     : model;
   const sync = dataMode(settings);
+  const workflowsRolloutEnabled = useWorkflowsRolloutEnabled();
   const [replay, setReplay] = useState(false);
   const showReplay = root && !detail && !isManagedDeployment && searchQuery.trim() === ":onboarding";
   const filterOverview = root && !detail;
@@ -497,7 +499,10 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
     )}>
       {inOnboarding ? <div className="flex min-h-0 h-[680px] w-full flex-col">
         <Dialog.Title className="sr-only">{gt("Onboarding")}</Dialog.Title>
-        <OnboardingReplay close={() => { setReplay(false); setSearchQuery(""); }} />
+        <OnboardingReplay
+          timelineChoiceVisible={settings.deviceTier === "low" && !["disableScreenshots", "disableVision", "screen_recording"].some(key => isSettingLocked(key))}
+          workflowsRolloutEnabled={workflowsRolloutEnabled}
+          close={() => { setReplay(false); setSearchQuery(""); }} />
       </div> : <>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-5">
         {(!root || detail) && <button aria-label={gt("Back")} data-testid="settings-back" className="rounded-md p-1.5 hover:bg-accent" onClick={() => detail ? setDetail(undefined) : setSection("overview")}><ChevronLeft className="size-4"/></button>}
