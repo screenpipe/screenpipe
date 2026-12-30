@@ -1086,6 +1086,7 @@ impl ShowRewindWindow {
                 let clamped_min = (min.0.min(width), min.1.min(height));
                 let builder = self
                     .window_builder(app, "/onboarding")
+                    .closable(false)
                     .visible_on_all_workspaces_gated(true)
                     .min_inner_size(clamped_min.0, clamped_min.1)
                     .inner_size(width, height)

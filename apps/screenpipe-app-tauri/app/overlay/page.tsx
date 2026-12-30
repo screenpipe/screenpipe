@@ -177,6 +177,7 @@ export default function OverlayPage() {
 
   useEffect(() => {
     const dismissTopSurfaceOrClose = () => {
+      if (document.querySelector("[data-onboarding-preview]")) return;
       if (document.querySelector("[data-starred-history]")) {
         setStarredOpen(false);
         return;

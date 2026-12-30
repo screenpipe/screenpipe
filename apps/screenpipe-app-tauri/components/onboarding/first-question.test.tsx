@@ -161,7 +161,9 @@ it("recovers from empty results and clipboard errors without opening an empty ch
 it("replays twice while signed in without mutating permissions or assistant configuration", async () => {
   render(<Replay close={mock.close} />);
   for (let attempt = 0; attempt < 2; attempt++) {
-    click(/Get started/i);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(mock.close).not.toHaveBeenCalled();
+    click(/^Sign in$/i);
     click(/Capture what you say/i);
     click(/Read on-screen text/i);
     click(/Capture your screen/i);
@@ -183,8 +185,15 @@ it("replays twice while signed in without mutating permissions or assistant conf
   ]) {
     expect(fn).not.toHaveBeenCalled();
   }
+  click(/^Sign in$/i);
+  click(/Capture what you say/i);
+  click(/Read on-screen text/i);
+  click(/Capture your screen/i);
+  await screen.findByRole("button", { name: /Claude/ });
   fireEvent.keyDown(window, { key: "Escape" });
-  expect(mock.close).toHaveBeenCalledOnce();
+  expect(mock.close).not.toHaveBeenCalled();
+  click(/Skip for now/i);
+  await waitFor(() => expect(mock.close).toHaveBeenCalledOnce());
 });
 
 it.each(["Claude", "ChatGPT"])(

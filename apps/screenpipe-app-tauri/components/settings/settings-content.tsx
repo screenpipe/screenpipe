@@ -483,16 +483,19 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
     {searchQuery.trim() && <p className="hidden only:block py-4 text-center text-sm text-muted-foreground">{gt("No matching settings")}</p>}
     {pending && <p className="my-2 text-xs text-muted-foreground">{gt("Restart to apply recording changes.")}</p>}
   </>;
-  return <Dialog.Root open onOpenChange={open => { if (!open) close(); }}>
+  const inOnboarding = replay && showReplay;
+  return <Dialog.Root open onOpenChange={open => { if (!open && !inOnboarding) close(); }}>
     <Dialog.Portal>
-    <Dialog.Overlay data-testid="settings-backdrop" data-settings-dialog data-native-timeline-occluder="true"
+    <Dialog.Overlay data-testid="settings-backdrop" data-onboarding-preview={inOnboarding || undefined} data-settings-dialog data-native-timeline-occluder="true"
       className="fixed inset-0 z-[50] flex items-center justify-center bg-black/45 p-3 pt-7 backdrop-blur-sm">
-    <Dialog.Content asChild aria-describedby={undefined}>
+    <Dialog.Content asChild aria-describedby={undefined}
+      onInteractOutside={event => { if (inOnboarding) event.preventDefault(); }}
+      onEscapeKeyDown={event => { if (inOnboarding) event.preventDefault(); }}>
     <section aria-label={gt("Settings")} data-testid="settings-panel" className={cn(
       "flex max-h-full w-full flex-col overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-xl",
-      replay && showReplay ? "max-w-[500px]" : root || section === "connections" ? "max-w-[560px]" : "max-w-2xl"
+      inOnboarding ? "max-w-[500px]" : root || section === "connections" ? "max-w-[560px]" : "max-w-2xl"
     )}>
-      {replay && showReplay ? <div className="flex min-h-0 h-[680px] w-full flex-col">
+      {inOnboarding ? <div className="flex min-h-0 h-[680px] w-full flex-col">
         <Dialog.Title className="sr-only">{gt("Onboarding")}</Dialog.Title>
         <OnboardingReplay close={() => { setReplay(false); setSearchQuery(""); }} />
       </div> : <>

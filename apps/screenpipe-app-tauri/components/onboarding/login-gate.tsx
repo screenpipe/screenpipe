@@ -6,7 +6,7 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { msg, useGT, useMessages } from "gt-react";
 import { useSettings } from "@/lib/hooks/use-settings";
-import { commands } from "@/lib/utils/tauri";
+import { commands, type LoginMode } from "@/lib/utils/tauri";
 import posthog from "posthog-js";
 import { isDevLoginSkipEnabled } from "@/lib/app-entitlement";
 import { ArrowRight } from "lucide-react";
@@ -62,7 +62,9 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
     }
   }, [handleNextSlide, isLoggedIn, isSettingsLoaded, suppressAutoAdvance]);
 
-  const handleLogin = useCallback(() => {
+  const [authMode, setAuthMode] = useState<LoginMode>("sign-in");
+  const handleLogin = useCallback((mode: LoginMode) => {
+    setAuthMode(mode);
     if (replay) return handleNextSlide();
     posthog.capture("onboarding_login_clicked");
     setBrowserFailure(null);
@@ -70,15 +72,14 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
     // with Google/etc. instead of asking them to re-type credentials in a cold
     // embedded browser. The token comes back on the versioned app-specific
     // deep link; nothing is typed by hand.
-    const authMode = suppressAutoAdvance ? "sign-in" : "sign-up";
     void commands
-      .openLoginWindow(null, authMode)
+      .openLoginWindow(null, mode)
       .then((result) => {
         if (result.status === "ok") setAwaitingBrowser(true);
         else setBrowserFailure("failed");
       })
       .catch(() => setBrowserFailure("failed"));
-  }, [suppressAutoAdvance, replay, handleNextSlide]);
+  }, [replay, handleNextSlide]);
 
   // Escape hatch when the default browser is unusable or the user never
   // returns to it — falls back to the in-app WebView.
@@ -86,9 +87,8 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
     posthog.capture("onboarding_login_webview_fallback_clicked");
     setAwaitingBrowser(false);
     setBrowserFailure(null);
-    const authMode = suppressAutoAdvance ? "sign-in" : "sign-up";
     void commands.openLoginWindow(true, authMode);
-  }, [suppressAutoAdvance]);
+  }, [authMode]);
 
   const handleSkip = useCallback(() => {
     posthog.capture("onboarding_login_skipped_dev");
@@ -118,7 +118,7 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
             <p className="text-sm leading-relaxed text-muted-foreground">
               {gt("Finish signing in there, then come back. This window updates on its own.")}
             </p>
-            <button type="button" onClick={handleLogin} className={action}>
+            <button type="button" onClick={() => handleLogin(authMode)} className={action}>
               {gt("Open browser again")}
             </button>
             <button type="button" data-testid="login-webview-fallback" onClick={handleUseAppWindow}
@@ -128,14 +128,9 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
           </div>
         ) : (
           <>
-            <div className="space-y-3">
-              <h1 className="text-balance text-[34px] font-semibold leading-[1.08] tracking-tight">
-                {gt("Ask your AI about your day.")}
-              </h1>
-              <p className="text-sm leading-relaxed text-muted-foreground">
-                {gt("Screenpipe remembers what you saw and heard. Ask your AI what you promised in a meeting, even if you never took notes.")}
-              </p>
-            </div>
+            <h1 className="text-balance text-[34px] font-semibold leading-[1.08] tracking-tight">
+              {gt("Sign in to Screenpipe")}
+            </h1>
             {browserFailure && (
               <p role="alert" data-testid="login-browser-failure" className="text-sm text-destructive">
                 {FAILURE_COPY[browserFailure] ? m(FAILURE_COPY[browserFailure]) : gt("Sign in did not finish.")}{" "}
@@ -143,18 +138,19 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
               </p>
             )}
             <div className="space-y-3 text-center">
-              <button type="button" data-testid="login-cta" onClick={handleLogin}
+              <button type="button" data-testid="login-cta" onClick={() => handleLogin("sign-in")}
                 className={`${action} flex items-center justify-center gap-3`}>
-                {suppressAutoAdvance ? gt("Sign in") : (
-                  <>
-                    {gt("Get started")}
-                    <ArrowRight data-testid="login-cta-icon" className="h-4 w-4" aria-hidden="true" />
-                  </>
-                )}
+                {gt("Sign in")}
+                <ArrowRight data-testid="login-cta-icon" className="h-4 w-4" aria-hidden="true" />
               </button>
-              <p className="text-xs text-muted-foreground">
-                {suppressAutoAdvance ? gt("Sign in with your enterprise account") : gt("Sign in or create a free account")}
-              </p>
+              {suppressAutoAdvance ? (
+                <p className="text-xs text-muted-foreground">{gt("Sign in with your enterprise account")}</p>
+              ) : (
+                <button type="button" className="text-sm underline underline-offset-4"
+                  onClick={() => handleLogin("sign-up")}>
+                  {gt("Create a free account")}
+                </button>
+              )}
               <p data-testid="login-locality" className="text-xs text-muted-foreground">
                 {gt("your recordings are stored on this computer")} · {gt("pause anytime")}
               </p>

@@ -20,13 +20,11 @@ export default function Replay({ close }: { close: () => void }) {
       if (event.shiftKey) {
         setSession((n) => n + 1);
         setStep(0);
-      } else {
-        close();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [close]);
+  }, []);
 
   return (
     <div
