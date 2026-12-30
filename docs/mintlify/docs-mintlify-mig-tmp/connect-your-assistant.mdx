@@ -1,52 +1,75 @@
 ---
-title: "Give your assistant access to Screenpipe history"
-sidebarTitle: "Connect your assistant"
-description: "Connect Claude, Codex, or another AI assistant to your Screenpipe history through MCP, then verify it can search recent screen and audio recordings."
+title: "Connect your AI to Screenpipe"
+sidebarTitle: "Choose a connection"
+description: "Connect Claude, ChatGPT, Codex, OpenCode, Cursor, or n8n to Screenpipe through MCP or REST, and choose which recordings the tool can access."
 icon: "bot"
 ---
 
-An assistant needs an actual connection to retrieve Screenpipe history. Pasting a prompt into a separate chat does not grant access to your computer. Connecting a model account to Screenpipe and connecting an assistant to Screenpipe’s tools are different directions.
+{/* screenpipe — AI that knows everything you've seen, said, or heard */}
+{/* https://screenpipe.com */}
+
+Pick the recordings you want to search and the tool you already use. Every connection should end with a real result you can verify.
 
 ## Start here
 
-Use the [MCP setup guide](/mcp-server) for a supported local client such as Claude Desktop, Claude Code, or Codex. Keep Screenpipe running on the recording computer and verify the connection with a narrow recent search.
+| Which recordings do you need? | Where to connect |
+| --- | --- |
+| Your own recording on this computer | Use Screenpipe chat or connect the [personal MCP server](/mcp-server#choose-your-mcp-setup) to a client on the recording computer. |
+| Your own recordings from devices you chose to sync | Use [Screenpipe Cloud](#connect-to-your-synced-recordings) in a compatible AI client. |
+| Recordings shared by your team | Use the [workspace's hosted MCP or API](/teams#connect-an-ai-to-the-workspace) with the workspace account and permissions you were given. |
+
+If you want to use your ChatGPT subscription **inside** Screenpipe, follow [ChatGPT model sign-in](/chatgpt).
+
+## Find your tool
+
+| Tool | Guide |
+| --- | --- |
+| Claude Desktop or Claude Code | [Claude Desktop setup](/mcp-server#claude-desktop) or [Claude Code setup](/claude-code) |
+| Codex or Cursor | [Codex setup](/mcp-server#codex) or [Cursor setup](/mcp-server#cursor) |
+| Antigravity or OpenCode | [Antigravity setup](/mcp-server#antigravity-cline-kiro-and-perplexity) or [OpenCode setup](/opencode) |
+| Hermes or OpenClaw | [Hermes setup](/hermes) or [OpenClaw setup](/openclaw) |
+| ChatGPT or Claude in the browser | [Connect to your synced recordings](#connect-to-your-synced-recordings) or [connect to a shared workspace](/teams#connect-an-ai-to-the-workspace) |
+| n8n or your own app | [n8n setup](https://screenpipe.com/integrations/n8n) or [REST API recipes](/api-recipes) |
+
+For tools without a verified native connection, give the tool a reviewed excerpt. See [using Screenpipe alongside Hark](https://screenpipe.com/integrations/hark) for an example.
+
+## Connect to your synced recordings
+
+If your Screenpipe account has Data Sync, enable it on the devices you choose and wait for the records you want to be synced. In a supported client, connect **Screenpipe Cloud** and sign in to the same Screenpipe account. Follow the current [Claude](https://screenpipe.com/integrations/claude-duet) or [ChatGPT](https://screenpipe.com/integrations/chatgpt) steps for your client. Where the client and workspace allow custom OAuth connections, the personal Data Sync endpoint is `https://screenpipe.com/api/user/data-sync/mcp`.
+
+Start by asking which devices have synced. Then ask for a specific phrase and a short time range from one synced device. This connector reads personal records already synced to your account. A team workspace has [its own connection](/teams#connect-an-ai-to-the-workspace). Review [privacy data flow](/privacy-data-flow) before making recordings available to an external AI.
 
 ## Copy this prompt
 
-Use this in Screenpipe chat or an assistant with the required connections. Replace the brackets with your details. If the assistant lacks access, provide a reviewed excerpt; a prompt alone does not connect it to your history.
+Use this in Screenpipe chat or an assistant with the required connection. Replace the brackets with your details.
 
 ```text
-Before answering, list whether you have a working Screenpipe tool.
-If available, search my history for [harmless phrase] in [five-minute window,
-timezone] and cite the returned source. Do not use a general web search as
-proof of my activity. If no tool is connected, say so and ask for a small
-reviewed excerpt. Do not invent local access or request an API token in chat.
+Search Screenpipe for [harmless phrase] in [five-minute window and timezone].
+Give me the source app and timestamp from the matching tool result.
+If you have no Screenpipe connection or nothing matches, tell me which.
 ```
 
 ## Check the result
 
-Ask the assistant to quote one harmless test phrase and give its source time. A confident summary without a tool result is not a connection test.
+Confirm that the tool actually ran, returned the phrase, and identified the app and time you expected. For shared records, also check that the result came from the intended workspace. If the tool returned an empty list, check whether the moment was recorded or synced before widening the query.
 
 <AccordionGroup>
 <Accordion title="See a worked example" id="worked-example">
 
 | Situation | Next step |
 | --- | --- |
-| Local assistant has Screenpipe tools | Test a bounded query. |
-| Tool exists but returns an error | Check the local service, connection and authentication. |
-| Tool returns no matches | Check the time window and recording coverage. |
-| Separate chat has no Screenpipe tool | Paste a reviewed excerpt or configure a supported connection. |
+| The tool reports an authentication error | Check which connection you added and which account or workspace authorized it. |
+| The tool returns no matches | Verify recording in the [timeline](/quickstart) or check Data Sync and the selected device. |
+| The client has no Screenpipe tool | Follow the setup above or paste a short, reviewed excerpt with the source app and time. |
 
 </Accordion>
 <Accordion title="Go deeper: setup choices and edge cases" id="details">
 
-A remote service cannot reach your computer’s `localhost` just because you put that address in a prompt. Do not expose the local API publicly as a shortcut. Use the documented client connection and keep authentication credentials out of prompts.
-
-For a chat that has no connection, export a short reviewed note containing the time range, relevant facts, source labels, and open questions. Say explicitly that the assistant should answer only from that excerpt. This works as a portable context handoff without claiming direct access.
+A remote workflow needs a connection it can reach. Use the documented hosted route for synced or shared recordings. Keep API credentials in the client configuration and review what the model can see.
 
 </Accordion>
 </AccordionGroup>
 
 ## Continue
 
-[MCP server](/mcp-server) · [ChatGPT](/chatgpt) · [agent memory workflow](/agent-memory-workflow)
+[MCP server](/mcp-server) · [REST API recipes](/api-recipes) · [Team rollout and trust](/team-rollout-and-trust)

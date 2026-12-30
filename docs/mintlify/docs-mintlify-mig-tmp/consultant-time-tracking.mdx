@@ -13,7 +13,7 @@ Use Screenpipe to reconstruct work across calls, documents, code, email, and bro
 
 ## A good first pilot
 
-For IT support, start with [remote-support job logs and billing reports](/remote-support-job-reports): ten copyable prompts, a sample service entry, and instructions for controlling scheduled reports.
+For IT support, start with [remote-support job logs and billing reports](/remote-support-job-reports): ten copyable prompts, a sample service entry, and instructions for reviewing job reports.
 
 | Scope | Recommendation |
 | --- | --- |
@@ -75,30 +75,6 @@ curl -H "Authorization: Bearer $SCREENPIPE_API_KEY" \
 
 Relative ranges such as `4h ago` and `now` are convenient for a first test. Use ISO 8601 UTC timestamps when the report must match an exact calendar or billing window, and replace the project code with your own value.
 
-## Build it without code
-
-<Steps>
-  <Step title="Open the scheduled task builder">
-    Go to **Scheduled tasks → My tasks** and scroll to **new scheduled task**.
-  </Step>
-  <Step title="Describe the first version">
-    Paste: “Create a manual scheduled task that writes a local client work report. Use `/activity-summary` for numeric totals, bounded `/search` results for context, put ambiguous time in needs review, and never send or invoice automatically.”
-  </Step>
-  <Step title="Let Screenpipe build it">
-    The app opens Home, asks the agent to create the scheduled task, and installs the result. When it finishes, return to **Scheduled tasks → My tasks**.
-  </Step>
-  <Step title="Run and inspect">
-    Open the new scheduled task, run it once, and inspect its Markdown artifact and execution log. Confirm that an empty window produces an explicit no-data report.
-  </Step>
-  <Step title="Add a schedule later">
-    Keep the first version manual. Add a daily or weekly schedule only after several reports have correct totals and project labels.
-  </Step>
-</Steps>
-
-<Note>
-The generated automation is a `pipe.md` file under `~/.screenpipe/pipes/`. Advanced users can inspect and version that file; the [scheduled tasks guide](/scheduled-tasks) explains its schedule, permissions, and artifacts.
-</Note>
-
 ## Prompt for the report
 
 ```markdown
@@ -121,7 +97,7 @@ Output:
 
 ## What not to automate first
 
-Do not start by sending reports, creating invoices, writing to a client's system, or synchronizing every inferred block to a time tracker. Save a local draft and review it first. Once the labels are stable, an optional store scheduled task can copy reviewed entries into another system.
+Do not start by sending reports, creating invoices, writing to a client's system, or synchronizing every inferred block to a time tracker. Save a local draft and review it first. Once the labels are stable, export only the reviewed entries to your tracking system.
 
 <Tip>
 For a daily personal view, use [daily work review](/daily-work-review). For finding repeated client processes, continue with [workflow discovery](/workflow-discovery).

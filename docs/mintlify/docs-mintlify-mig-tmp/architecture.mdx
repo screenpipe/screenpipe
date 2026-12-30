@@ -57,7 +57,7 @@ graph LR
     DB --> MCP
     FS --> REST
 
-    REST --> P[scheduled tasks / AI agents]
+    REST --> P[AI clients]
     MCP --> AI[Claude · Cursor · etc.]
 ```
 
@@ -107,7 +107,7 @@ graph TD
     DB[screenpipe-db<br/><i>SQLite · types</i>]
     VISION[screenpipe-vision<br/><i>screen capture · OCR fallback</i>]
     AUDIO[screenpipe-audio<br/><i>audio capture · STT</i>]
-    CORE[screenpipe-core<br/><i>scheduled tasks · config</i>]
+    CORE[screenpipe-core<br/><i>config</i>]
     EVENTS[screenpipe-events<br/><i>event system</i>]
     A11Y[screenpipe-accessibility<br/><i>UI events · accessibility tree</i>]
     INT[screenpipe-integrations<br/><i>MCP · reminders</i>]
@@ -183,13 +183,7 @@ REST API on `localhost:3030`:
 
 See [API reference](/cli-reference) for the full endpoint list.
 
-### 5. Scheduled tasks
-
-[Scheduled tasks](/scheduled-tasks) are AI agents (`.md` prompt files) that run on your screen data. They're executed by an AI agent that reads the prompt, queries the Screenpipe API, and takes action.
-
-Scheduled tasks live in `~/.screenpipe/pipes/{name}/` and run on cron-like schedules.
-
-### 6. Desktop app
+### 5. Desktop app
 
 The desktop app is built with **Tauri** (Rust backend) + **Next.js** (React frontend):
 
@@ -255,6 +249,5 @@ Runs 24/7 on a MacBook Pro M3 (32 GB) or a $400 Windows laptop:
 | Screen capture | [screenpipe-vision/src/core.rs](https://github.com/screenpipe/screenpipe/blob/main/crates/screenpipe-vision/src/core.rs) |
 | Audio capture | [screenpipe-audio/src/](https://github.com/screenpipe/screenpipe/tree/main/crates/screenpipe-audio/src) |
 | Database | [screenpipe-db/src/db.rs](https://github.com/screenpipe/screenpipe/blob/main/crates/screenpipe-db/src/db.rs) |
-| Scheduled tasks | [screenpipe-core/src/pipes/](https://github.com/screenpipe/screenpipe/tree/main/crates/screenpipe-core/src/pipes) |
 | MCP server | [screenpipe-mcp/src/index.ts](https://github.com/screenpipe/screenpipe/blob/main/packages/screenpipe-mcp/src/index.ts) |
 | Desktop app | [screenpipe-app-tauri/](https://github.com/screenpipe/screenpipe/tree/main/apps/screenpipe-app-tauri) |

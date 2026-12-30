@@ -104,14 +104,22 @@ export function RetentionSettings({
   const mode: RetentionMode =
     (settings.localRetentionMode as RetentionMode | undefined) ?? "media";
   const effective: EffectiveMode = enabled ? mode : "off";
+  const [unreachable, setUnreachable] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const drift = status && (status.enabled !== enabled ||
+    (enabled && (status.retention_days !== retentionDays || status.mode !== mode)));
+  const pollId = React.useRef(0);
   const fetchStatus = useCallback(async () => {
+    const id = ++pollId.current;
     try {
       const res = await localFetch("/retention/status");
-      if (res.ok) {
-        setStatus(await res.json());
-      }
+      if (!res.ok) throw new Error("status unavailable");
+      const next = await res.json();
+      if (id !== pollId.current) return;
+      setStatus(next);
+      setUnreachable(false);
     } catch {
-      // server not ready yet
+      if (id === pollId.current) setUnreachable(true);
     }
   }, []);
 
@@ -240,10 +248,28 @@ export function RetentionSettings({
     }
   };
 
+  const retrySavedSettings = async () => {
+    // Keep the existing destructive-mode confirmation for full deletion.
+    if (enabled && mode === "all") {
+      setDraftDays(retentionDays);
+      setPendingMode(mode);
+      return;
+    }
+    setRetrying(true);
+    try {
+      await applyConfig(enabled ? { enabled, mode, retention_days: retentionDays } : { enabled });
+    } catch (e: any) {
+      toast({ title: ui("Failed to update retention"), description: e.message, variant: "destructive" });
+    } finally {
+      await fetchStatus();
+      setRetrying(false);
+    }
+  };
+
   const cutoff = (days: number, onChange: (days: number) => void) => (
     <label className="flex flex-wrap items-center justify-between gap-2 text-sm">
       {ui("Older than")}
-      <select className="h-8 rounded-md bg-muted px-2 text-sm" value={days}
+      <select disabled={pendingMode === null && (retrying || unreachable || !!drift)} className="h-8 rounded-md bg-muted px-2 text-sm" value={days}
         onChange={event => onChange(Number(event.target.value))}>
         {!RETENTION_OPTIONS.some(opt => Number(opt.value) === days) &&
           <option value={days}>{ui("{days} days", { days })}</option>}
@@ -391,6 +417,7 @@ export function RetentionSettings({
             {ui("Auto-delete")}
             <select
               data-testid="retention-policy"
+              disabled={retrying}
               className="h-8 max-w-full rounded-md bg-muted px-2 text-sm"
               value={effective}
               onChange={event => void handleSelectMode(event.target.value as EffectiveMode)}
@@ -401,6 +428,24 @@ export function RetentionSettings({
               <option value="all">{ui("Delete all data")}</option>
             </select>
           </label>
+          {(unreachable || drift) && (
+            <div role="alert" className="space-y-2 text-xs text-destructive">
+              <p>
+                {unreachable
+                  ? ui("Cannot verify cleanup settings. Waiting for the recorder to reconnect.")
+                  : status?.enabled
+                    ? ui("Recorder is using {value1} cleanup after {value2} days. Saved settings differ.", {
+                        value1: status.mode ?? "media", value2: status.retention_days,
+                      })
+                    : ui("Automatic cleanup is off on the recorder. Your saved settings are not active.")}
+              </p>
+              {!unreachable && (
+                <Button variant="outline" size="sm" disabled={retrying} onClick={retrySavedSettings}>
+                  {ui("Retry saved settings")}
+                </Button>
+              )}
+            </div>
+          )}
           {effective !== "off" && <>
             {cutoff(retentionDays, days => {
               if (days === retentionDays) return;
@@ -411,7 +456,7 @@ export function RetentionSettings({
               <span className="text-xs text-muted-foreground">
                 {status?.last_cleanup && ui("Last cleanup {time}", { time: formatRelativeTime(status.last_cleanup, uiLocale) })}
               </span>
-              <Button variant="outline" size="sm" className="h-8 text-xs" onClick={handleRunNow} disabled={running}>
+              <Button variant="outline" size="sm" className="h-8 text-xs" onClick={handleRunNow} disabled={!status || running || retrying || unreachable || !!drift}>
                 {running ? <Loader2 className="mr-1.5 size-3 animate-spin" /> : <Play className="mr-1.5 size-3" />}
                 {ui("Clean up now")}
               </Button>

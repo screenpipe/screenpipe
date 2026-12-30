@@ -8,7 +8,7 @@
     "dark": "#333333"
   },
   "announcement": {
-    "title": "Get Screenpipe — AI that knows everything you've seen, said, or heard →",
+    "title": "Download Screenpipe",
     "href": "https://screenpi.pe/onboarding"
   },
   "favicon": {
@@ -29,162 +29,170 @@
             "group": "Get started",
             "pages": [
               "home",
-              "video-walkthroughs",
               "quickstart",
-              "first-useful-result",
-              "recording-memory-and-automation",
               "getting-started",
-              "use-cases",
+              "first-useful-result"
+            ]
+          },
+          {
+            "group": "Recording and privacy",
+            "pages": [
+              "recording-controls",
+              "privacy-data-flow",
+              "local-or-cloud-ai",
+              "privacy-filter",
+              "storage-and-retention",
               "architecture"
             ]
           },
           {
-            "group": "Recording and data",
+            "group": "Help",
             "pages": [
-              "recording-controls",
+              "troubleshooting",
               "missing-recordings",
-              "storage-and-retention",
-              "local-or-cloud-ai",
-              "connect-your-assistant"
+              "permissions",
+              "faq",
+              "changelog",
+              "contributing",
+              "docs-maintenance"
             ]
           },
           {
-            "group": "Scheduled tasks",
+            "group": "Build with Screenpipe",
             "pages": [
-              "task-library",
-              "scheduled-tasks",
-              "reliable-reports",
-              "ai-usage-and-controls",
-              "task-troubleshooting",
-              "task-permissions"
+              "for-developers",
+              "api-recipes",
+              "cli-reference"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "AI and integrations",
+        "groups": [
+          {
+            "group": "Connect your AI",
+            "pages": [
+              "connect-your-assistant",
+              "mcp-server"
             ]
           },
           {
-            "group": "Connect",
+            "group": "Coding agents",
             "pages": [
-              "mcp-server",
+              "claude-code",
+              "opencode",
+              "cline",
+              "continue",
+              "gemini-cli",
+              "copilot-cli"
+            ]
+          },
+          {
+            "group": "Chat and assistants",
+            "pages": [
+              "chatgpt",
+              "hermes",
+              "openclaw",
+              "ollama",
+              "msty"
+            ]
+          },
+          {
+            "group": "Connect an app",
+            "pages": [
               "connections",
               "connection-reference",
-              "privacy-data-flow",
-              "privacy-filter",
-              "teams"
+              "obsidian"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Work guides",
+        "groups": [
+          {
+            "group": "Start a workflow",
+            "pages": [
+              "use-cases",
+              "video-walkthroughs",
+              "recording-memory-and-automation",
+              "search-screen-history",
+              "ai-memory",
+              "agent-memory-workflow",
+              "second-brain",
+              "backup-memory"
             ]
           },
           {
-            "group": "Use cases",
+            "group": "Meetings and follow-up",
             "pages": [
-              "consultant-time-tracking",
-              "remote-support-job-reports",
-              "client-weekly-report",
-              "workflow-discovery",
-              "workflow-handoff",
-              "daily-work-review",
-              "daily-project-brief",
-              "research-brief",
-              "relationship-follow-up",
-              "meeting-follow-up",
-              "backup-memory",
-              "sales",
-              "meeting-to-crm",
-              "incident-reconstruction",
-              "focused-monitoring",
-              "agent-memory-workflow",
-              "team-sop-capture",
-              "search-screen-history",
               "meeting-intelligence",
               "meeting-transcription",
               "private-meeting-notes",
+              "meeting-preparation",
+              "meeting-follow-up",
               "meeting-recovery",
-              "ai-memory",
-              "second-brain",
-              "for-developers"
+              "relationship-follow-up",
+              "meeting-to-engineering-tickets"
             ]
           },
           {
-            "group": "Personal and team knowledge",
+            "group": "Sales and client work",
             "pages": [
-              "meeting-preparation",
+              "sales",
+              "meeting-to-crm",
+              "consultant-time-tracking",
+              "remote-support-job-reports",
+              "client-weekly-report"
+            ]
+          },
+          {
+            "group": "Projects and reviews",
+            "pages": [
+              "daily-work-review",
+              "daily-project-brief",
               "weekly-work-review",
+              "research-brief",
               "engineering-decision-log",
+              "incident-reconstruction",
+              "focused-monitoring"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Teams",
+        "groups": [
+          {
+            "group": "Set up a workspace",
+            "pages": [
+              "teams",
+              "team-rollout-and-trust"
+            ]
+          },
+          {
+            "group": "Map and document work",
+            "pages": [
+              "workflow-discovery",
+              "team-sop-capture",
+              "workflow-handoff",
               "share-team-knowledge",
               "role-handoffs",
-              "support-knowledge-base"
-            ]
-          },
-          {
-            "group": "Workflow playbooks",
-            "pages": [
+              "support-knowledge-base",
               "spreadsheet-workflow-documentation",
               "browser-workflow-documentation",
-              "meeting-to-engineering-tickets",
               "automation-prioritization",
               "automation-validation"
             ]
           },
           {
-            "group": "Enterprise guides",
+            "group": "Enterprise deployment",
             "pages": [
               "enterprise-pilot",
-              "team-rollout-and-trust",
               "enterprise-device-coverage",
-              "enterprise-security-review"
-            ]
-          },
-          {
-            "group": "Integrations",
-            "pages": [
-              "chatgpt",
-              "ollama",
-              "claude-code",
-              "opencode",
-              "openclaw",
-              "hermes",
-              "cline",
-              "continue",
-              "gemini-cli",
-              "copilot-cli",
-              "obsidian",
-              "msty"
-            ]
-          },
-          {
-            "group": "Reference",
-            "pages": [
-              "api-recipes",
-              "cli-reference"
-            ]
-          },
-          {
-            "group": "Deployment",
-            "pages": [
+              "enterprise-security-review",
               "intune-deployment"
-            ]
-          },
-          {
-            "group": "Compare",
-            "pages": [
-              "vs-pieces",
-              "vs-littlebird",
-              "vs-omi",
-              "vs-granola",
-              "vs-grain",
-              "vs-rewind",
-              "vs-recall",
-              "vs-limitless",
-              "vs-otter",
-              "vs-fathom",
-              "vs-fireflies"
-            ]
-          },
-          {
-            "group": "Resources",
-            "pages": [
-              "troubleshooting",
-              "permissions",
-              "faq",
-              "contributing",
-              "docs-maintenance",
-              "changelog"
             ]
           }
         ]
@@ -192,6 +200,32 @@
       {
         "tab": "API reference",
         "openapi": "openapi.yaml"
+      },
+      {
+        "tab": "Compare",
+        "groups": [
+          {
+            "group": "Computer history and AI memory",
+            "pages": [
+              "vs-pieces",
+              "vs-littlebird",
+              "vs-omi",
+              "vs-rewind",
+              "vs-recall",
+              "vs-limitless"
+            ]
+          },
+          {
+            "group": "Meeting notes",
+            "pages": [
+              "vs-granola",
+              "vs-grain",
+              "vs-otter",
+              "vs-fathom",
+              "vs-fireflies"
+            ]
+          }
+        ]
       }
     ]
   },
@@ -207,7 +241,7 @@
     "links": [
       {
         "label": "Videos",
-        "href": "https://www.youtube.com/@screen_pipe/videos"
+        "href": "/video-walkthroughs"
       },
       {
         "label": "Templates",
@@ -251,19 +285,51 @@
   "redirects": [
     {
       "source": "/pipes",
-      "destination": "/scheduled-tasks"
+      "destination": "/use-cases"
     },
     {
       "source": "/pipe-store",
-      "destination": "/task-library"
+      "destination": "/use-cases"
     },
     {
       "source": "/pipe-debugging",
-      "destination": "/task-troubleshooting"
+      "destination": "/troubleshooting"
     },
     {
       "source": "/pipe-permissions",
-      "destination": "/task-permissions"
+      "destination": "/privacy-data-flow"
+    },
+    {
+      "source": "/scheduled-tasks",
+      "destination": "/use-cases"
+    },
+    {
+      "source": "/task-library",
+      "destination": "/use-cases"
+    },
+    {
+      "source": "/task-troubleshooting",
+      "destination": "/troubleshooting"
+    },
+    {
+      "source": "/task-permissions",
+      "destination": "/privacy-data-flow"
+    },
+    {
+      "source": "/reliable-reports",
+      "destination": "/daily-project-brief"
+    },
+    {
+      "source": "/ai-usage-and-controls",
+      "destination": "/local-or-cloud-ai"
+    },
+    {
+      "source": "/api-reference/cloud-sync/pull-scheduled-task-configs-from-cloud",
+      "destination": "/api-reference/cloud-sync/get-sync-status"
+    },
+    {
+      "source": "/api-reference/cloud-sync/push-scheduled-task-configs-to-cloud",
+      "destination": "/api-reference/cloud-sync/get-sync-status"
     }
   ],
   "icons": {

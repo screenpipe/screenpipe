@@ -827,6 +827,32 @@ impl AnalyticsManager {
     }
 }
 
+// Replacement processes inherit argv, including old login and deep-link flags.
+// An update marker alone identifies the first boot after an install, not who
+// started it. A failed attempt can survive an aborted install.
+pub(crate) fn startup_type(
+    remote_restart: bool,
+    relaunch: Option<&'static str>,
+    update: Option<crate::updates::UpdateAttemptOutcome>,
+    autostart: bool,
+    deep_link: bool,
+) -> &'static str {
+    use crate::updates::UpdateAttemptOutcome::Applied;
+    if remote_restart {
+        "cloud_restart"
+    } else if let Some(kind) = relaunch {
+        kind
+    } else if update == Some(Applied) {
+        "post_update"
+    } else if autostart {
+        "autostart"
+    } else if deep_link {
+        "deep_link"
+    } else {
+        "unknown"
+    }
+}
+
 pub fn start_analytics(
     unique_id: String,
     clerk_id: Option<String>,
@@ -837,6 +863,7 @@ pub fn start_analytics(
     local_api_key: Option<String>,
     screenpipe_dir_path: PathBuf,
     analytics_enabled: bool,
+    startup_type: &'static str,
 ) -> Result<Arc<AnalyticsManager>, Box<dyn std::error::Error>> {
     let is_debug = std::env::var("TAURI_ENV_DEBUG").unwrap_or("false".to_string()) == "true";
 
@@ -879,8 +906,12 @@ pub fn start_analytics(
             // Signed-out installs stay anonymous on machine_id until login.
             analytics_manager.send_identify().await;
 
-            // Include feature config in app_started event
-            let feature_config = analytics_manager.read_feature_config();
+            // One event per boot, after attribution and identity are ready.
+            let mut feature_config = analytics_manager.read_feature_config();
+            let cpu = screenpipe_core::cpu_features::snapshot();
+            feature_config["startup_type"] = json!(startup_type);
+            feature_config["cpu_avx2"] = json!(cpu.avx2);
+            feature_config["cpu_features"] = json!(cpu.as_log_string());
             if let Err(e) = analytics_manager
                 .send_event("app_started", Some(feature_config))
                 .await
@@ -912,6 +943,35 @@ pub fn start_analytics(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn startup_type_prioritizes_restarts_over_inherited_arguments() {
+        use super::startup_type;
+        use crate::process_exit::{APP_RESTART, UPDATE_RESTART};
+        use crate::updates::UpdateAttemptOutcome::{Applied, Failed};
+        assert_eq!(
+            startup_type(true, None, Some(Applied), true, true),
+            "cloud_restart"
+        );
+        assert_eq!(
+            startup_type(false, Some(UPDATE_RESTART), Some(Failed), true, true),
+            "update_restart"
+        );
+        assert_eq!(
+            startup_type(false, Some(APP_RESTART), None, true, true),
+            "app_restart"
+        );
+        assert_eq!(
+            startup_type(false, None, Some(Applied), true, false),
+            "post_update"
+        );
+        assert_eq!(
+            startup_type(false, None, Some(Failed), true, false),
+            "autostart"
+        );
+        assert_eq!(startup_type(false, None, None, false, true), "deep_link");
+        assert_eq!(startup_type(false, None, None, false, false), "unknown");
+    }
+
     use super::*;
 
     #[test]

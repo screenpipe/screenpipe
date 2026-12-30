@@ -47,21 +47,6 @@ For reports organized around support tickets, use [remote-support job logs and b
   </Step>
 </Steps>
 
-## Create the reusable scheduled task
-
-Under **Scheduled tasks → My tasks → NEW**, paste:
-
-```text
-Create a manual scheduled task that writes a weekly client report to a local Markdown file.
-Use /activity-summary for numeric time totals and bounded /search results for context.
-Include outcomes, deliverables, accepted decisions, risks, next steps, capture gaps,
-and needs-review items. Separate observed facts from inferred project labels.
-Exclude unrelated clients and personal activity. Never send the report or update
-the client's systems.
-```
-
-Run the generated scheduled task manually for one week, inspect the artifact and execution log, then correct its project terms before adding a schedule.
-
 ## Report prompt
 
 ```markdown

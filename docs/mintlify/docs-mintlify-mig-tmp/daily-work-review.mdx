@@ -1,7 +1,7 @@
 ---
 title: "Daily work review"
 sidebarTitle: "Daily work review"
-description: "Turn a day of screen and meeting activity into a private recap, standup draft, or open-loops list using Screenpipe timeline search and Home scheduled tasks."
+description: "Turn a day of screen and meeting activity into a private recap, standup draft, or open-loops list using Screenpipe timeline search and AI chat."
 icon: "list-checks"
 ---
 
@@ -26,8 +26,8 @@ A daily review helps when work is spread across terminals, documents, browsers, 
   <Step title="Check the day">
     Open the timeline and confirm the expected work periods were captured. Gaps should appear as gaps in the report.
   </Step>
-  <Step title="Run a manual scheduled task">
-    Use **Day Recap** on Home. Use **Time Breakdown** when you need an app and project view, or **Missed To-Dos** when you need open loops. Review the result before turning it into a recurring scheduled task.
+  <Step title="Ask for a review">
+    Use one of the prompts below in Screenpipe chat or a connected assistant. Review the cited activity against the timeline.
   </Step>
   <Step title="Ask for observed work and open loops">
     Include completed work, decisions, blockers, unfinished tasks, and likely next actions. Require the result to distinguish direct evidence from inference.
@@ -39,23 +39,6 @@ A daily review helps when work is spread across terminals, documents, browsers, 
     Keep a personal recap in a local file, or copy the shorter standup into your team's tool. A generated draft should not post itself on the first run.
   </Step>
 </Steps>
-
-## Current Home shortcuts
-
-<CardGroup cols={2}>
-  <Card title="Day Recap" icon="calendar-days">
-    Accomplishments, key moments, and unfinished work
-  </Card>
-  <Card title="Time Breakdown" icon="clock">
-    App, category, and project breakdown for a bounded day
-  </Card>
-  <Card title="Missed To-Dos" icon="list-checks">
-    Likely unresolved commitments from recent work
-  </Card>
-  <Card title="Automate My Work" icon="zap">
-    One repeated workflow and a testable automation candidate
-  </Card>
-</CardGroup>
 
 ## Prompt for a private recap
 
@@ -88,11 +71,3 @@ Include only work appropriate for my team channel.
 Do not include personal activity, unrelated clients, or uncertain commitments.
 Return a draft for review; do not send it.
 ```
-
-## Schedule it later
-
-After several accurate runs, schedule the scheduled task near the end of your workday. Save the full result locally and keep external posting as a separate, reviewed step.
-
-<Tip>
-If the report needs billable totals, use [consultant time tracking](/consultant-time-tracking). If it should become long-term AI context, use [local agent memory](/agent-memory-workflow).
-</Tip>

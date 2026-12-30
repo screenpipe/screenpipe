@@ -47,8 +47,8 @@ flowchart TD
   <Step title="Teach agents how to use it">
     Add one line to the project's agent instructions telling tools to read the file at the start of relevant work and update it only under your chosen policy.
   </Step>
-  <Step title="Schedule only after it is stable">
-    Once manual updates are reliable, run the scheduled task hourly or daily. Keep a last-updated time and an explicit “no new evidence” state.
+  <Step title="Review before reuse">
+    Rerun the prompt when you want to refresh the memory. Keep a last-updated time and an explicit “no new evidence” state.
   </Step>
 </Steps>
 
@@ -92,5 +92,5 @@ Never store secrets, tokens, raw private conversations, or unrelated personal da
 ```
 
 <Warning>
-A memory file concentrates context. Keep it local or in an access-controlled repository, exclude secrets, and define retention before scheduling recurring updates.
+A memory file concentrates context. Keep it local or in an access-controlled repository, exclude secrets, and define retention before reusing the prompt.
 </Warning>

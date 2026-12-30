@@ -143,9 +143,7 @@ fn restore_at(root: &Path, from_autostart: bool, remote_restart: bool) -> Result
 
 /// Resolve Quit's pause before startup publishes capture intent. Only launches
 /// that retain search-only mode stay paused; normal launches start recording.
-pub fn initialize(from_autostart: bool) -> bool {
-    let remote_restart = std::env::var(REMOTE_RESTART).as_deref() == Ok("1");
-    std::env::remove_var(REMOTE_RESTART);
+pub fn initialize(from_autostart: bool, remote_restart: bool) -> bool {
     let session = restore_at(
         &crate::config::app_data_dir(),
         from_autostart,

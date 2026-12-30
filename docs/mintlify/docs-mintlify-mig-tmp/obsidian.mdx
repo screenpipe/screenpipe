@@ -5,15 +5,7 @@ description: "Sync Screenpipe's screen history and meeting transcripts into Obsi
 icon: "gem"
 ---
 
-[Obsidian](https://obsidian.md) is a knowledge base built on local Markdown files. With Screenpipe, you can query your screen history and meeting transcriptions directly from Obsidian using AI plugins or write scheduled daily summaries into your vault.
-
-<iframe
-  src="https://www.youtube-nocookie.com/embed/FjE9B_1-tUg"
-  title="Write a daily work summary to Obsidian"
-  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-  allowFullScreen
-  style={{ width: "100%", aspectRatio: "16 / 9", borderRadius: "8px", border: "0" }}
-></iframe>
+[Obsidian](https://obsidian.md) is a knowledge base built on local Markdown files. With Screenpipe, you can query your screen history and meeting transcriptions directly from Obsidian using AI plugins or copy reviewed summaries into your vault.
 
 ## Setup with Copilot plugin
 
@@ -53,7 +45,7 @@ curl "http://localhost:3030/search?content_type=audio&limit=20"
 
 ## Use cases
 
-- **Daily notes**: automatically pull what you worked on into daily notes
+- **Daily notes**: use reviewed work summaries in your daily notes
 - **Meeting notes**: capture transcriptions and screen context from meetings
 - **Research**: recall articles and documentation you've read
 - **Project logs**: track what you've done across different apps
@@ -79,13 +71,6 @@ curl "http://localhost:3030/search?content_type=audio&limit=20"
 - Screenpipe hasn't indexed yet (wait 30+ seconds)
 - Recording is paused — check Settings → Recording
 - Try broad queries first: "what did I do today?"
-
-### Sync scheduled task fails to write
-
-1. Verify vault path in scheduled task settings
-2. Check Screenpipe has file permissions to vault folder
-3. Restart both apps
-4. Check logs: `SCREENPIPE_LOG=debug screenpipe`
 
 ### "Unauthorized" error from Copilot
 

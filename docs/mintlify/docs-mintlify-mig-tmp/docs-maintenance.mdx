@@ -20,7 +20,6 @@ For every release PR or feature PR, check:
 | New setting or UI flow | Relevant guide plus screenshot if it changes the user path |
 | New API route or parameter | OpenAPI plus [API recipes](/api-recipes) if user-facing |
 | New connection | [Connections](/connections) and [connection reference](/connection-reference) |
-| New scheduled task behavior | [Scheduled tasks](/scheduled-tasks), [scheduled task debugging](/task-troubleshooting), or [scheduled task permissions](/task-permissions) |
 | Meeting feature | [Meeting intelligence](/meeting-intelligence) |
 | privacy/security behavior | [Privacy data flow](/privacy-data-flow) and [privacy filter](/privacy-filter) |
 | Platform reliability fix | [Troubleshooting](/troubleshooting) |
@@ -52,8 +51,7 @@ Screenshots come from app e2e specs:
 cd apps/screenpipe-app-tauri
 bun run wdio run e2e/wdio.conf.ts \
   --spec e2e/specs/home-window.spec.ts \
-  --spec e2e/specs/settings-sections.spec.ts \
-  --spec e2e/specs/pipes.spec.ts
+  --spec e2e/specs/settings-sections.spec.ts
 ```
 
 Copy selected images from `apps/screenpipe-app-tauri/e2e/screenshots/` into:
@@ -75,7 +73,6 @@ Then reference them as:
 | Get started | First value, permissions, desktop vs CLI |
 | MCP | Client setup, auth, restart requirements, troubleshooting |
 | API | Generated OpenAPI, tested recipes, auth examples |
-| Scheduled tasks | Lifecycle, permissions, logs, store, publishing |
 | Connections | Registry drift, OAuth, proxy paths, multi-account |
 | Meetings | Transcript, speakers, summaries, calendar context |
 | Privacy | local/cloud data flow, PII, deletion, LAN access |
@@ -86,14 +83,12 @@ Then reference them as:
 
 - If a route is added to code, OpenAPI and docs should mention it or intentionally keep it reference-only.
 - If a connection is added to `screenpipe-connect`, docs must include it in the reference.
-- If release notes mention a feature, the durable guide should also explain how to use it.
+- Keep release notes version-specific and write how-to guides for the current release.
 - If a screenshot changes materially, update the image in the same PR.
 
 ## Match current product terminology
 
-Use **scheduled task** in page titles, navigation, prompts, descriptions, and UI instructions. The app uses **Scheduled tasks**, **My tasks**, **Discover**, and **NEW**; an empty task list offers examples and a creation form.
-
-Keep executable identifiers unchanged: `screenpipe pipe`, `/pipes`, `pipe.md`, configuration keys, and source filenames still use technical names. Explain that distinction in reference material. When renaming a docs route, update internal links and add a redirect so saved links continue to work. Remove or replace screenshots that display retired labels.
+Use the terms shown in the current product. Keep executable identifiers exact. When retiring a docs route, point its redirect to the closest current guide, update internal links, and remove or replace media that demonstrates retired controls.
 
 
 ## Casing, icons, and visual style

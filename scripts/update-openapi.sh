@@ -63,6 +63,19 @@ with open(sys.argv[1], 'w') as f:
     f.write(content)
 " "$TMP"
 
+# The current docs omit the legacy task sync API, even when generated from an older recorder.
+python3 - "$TMP" <<'PYTHON'
+from pathlib import Path
+import re
+import sys
+
+spec = Path(sys.argv[1])
+text = spec.read_text()
+text = re.sub(r"(?m)^  /sync/pipes/[^:\n]+:\n(?:    .*\n)*", "", text)
+text = re.sub(r"(?m)^    PipeSyncResponse:\n(?:      .*\n)*", "", text)
+spec.write_text(text)
+PYTHON
+
 # Step 3: Enrich with tags, summaries, descriptions (requires PyYAML)
 if python3 -c "import yaml" 2>/dev/null; then
   python3 "${REPO_ROOT}/scripts/enrich-openapi.py" "$TMP"
