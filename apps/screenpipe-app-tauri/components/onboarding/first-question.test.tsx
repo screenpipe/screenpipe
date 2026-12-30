@@ -161,7 +161,8 @@ it("replays twice while signed in without mutating permissions or assistant conf
     expect(screen.queryByText(/Restart required/i)).toBeNull();
     await screen.findByRole("button", { name: /Claude/ });
     click(/Claude/);
-    click(/^Restart$/);
+    expect(screen.queryByText(/replay|simulated/i)).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape", shiftKey: true });
   }
   expect(screen.getByTestId("login-cta")).toBeVisible();
   for (const fn of [
@@ -175,4 +176,6 @@ it("replays twice while signed in without mutating permissions or assistant conf
   ]) {
     expect(fn).not.toHaveBeenCalled();
   }
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(mock.close).toHaveBeenCalledOnce();
 });

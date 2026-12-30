@@ -54,11 +54,11 @@ if (recording) {
     for (let i = 0; i < 2; i++) {
       const search = await panel.$('[data-testid="settings-search-input"]');
       await search.setValue(":onboarding");
-      const replay = await panel.$("button*=Replay onboarding");
+      const replay = await panel.$("button*=Preview onboarding");
       await replay.waitForClickable();
       await replay.click();
       await panel.$('[data-testid="login-cta"]').waitForDisplayed();
-      await panel.$("button=Exit").click();
+      await browser.keys("Escape");
       await panel.$('[data-testid="settings-search-input"]').waitForDisplayed();
     }
     await click("settings-nav-recording");

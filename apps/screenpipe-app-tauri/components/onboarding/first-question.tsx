@@ -346,7 +346,7 @@ export default function FirstQuestion({
                           if (replay) {
                             setError(
                               ui(
-                                "Connect Claude Desktop in Settings → Connections first. Replay leaves connections unchanged.",
+                                "Connect Claude Desktop in Settings → Connections first.",
                               ),
                             );
                             return;
@@ -431,11 +431,11 @@ export default function FirstQuestion({
           }, ui("Couldn’t finish setup. Try again."))
         }
       >
-        {replay
-          ? ui("End replay")
-          : opened
-            ? ui("Open my timeline")
-            : ui("Skip for now")}
+        {opened
+          ? replay
+            ? ui("Done")
+            : ui("Open my timeline")
+          : ui("Skip for now")}
       </Button>
     </div>
   );

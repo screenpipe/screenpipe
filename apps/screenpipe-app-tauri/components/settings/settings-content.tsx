@@ -490,10 +490,10 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
     <Dialog.Content asChild aria-describedby={undefined}>
     <section aria-label={gt("Settings")} data-testid="settings-panel" className={cn(
       "flex max-h-full w-full flex-col overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-xl",
-      root || section === "connections" ? "max-w-[560px]" : "max-w-2xl"
+      replay && showReplay ? "max-w-[500px]" : root || section === "connections" ? "max-w-[560px]" : "max-w-2xl"
     )}>
-      {replay && showReplay ? <div className="flex min-h-0 h-[680px] flex-col">
-        <Dialog.Title className="sr-only">{gt("Onboarding replay")}</Dialog.Title>
+      {replay && showReplay ? <div className="flex min-h-0 h-[680px] w-full flex-col">
+        <Dialog.Title className="sr-only">{gt("Onboarding")}</Dialog.Title>
         <OnboardingReplay close={() => { setReplay(false); setSearchQuery(""); }} />
       </div> : <>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-5">
@@ -547,7 +547,7 @@ export function SettingsContent({ section, setSection, focus, consumeFocus, clos
         </PopoverPrimitive.Root>
       </div>}
       <div key={section} className="min-h-0 overflow-y-auto overscroll-contain px-5 pb-4">
-        {showReplay ? <button className="w-full py-4 text-left text-sm" onClick={() => setReplay(true)}>{gt("Replay onboarding")} ↵</button> : root ? detail === "exclusions" ? (!isSettingsSectionHidden("privacy") && <div className="pt-4"><PrivacySection exclusionsOnly/></div>)
+        {showReplay ? <button className="w-full py-4 text-left text-sm" onClick={() => setReplay(true)}>{gt("Preview onboarding")} ↵</button> : root ? detail === "exclusions" ? (!isSettingsSectionHidden("privacy") && <div className="pt-4"><PrivacySection exclusionsOnly/></div>)
           : detail === "retention" ? (!isSettingsSectionHidden("storage") && <div className="pt-4"><DiskUsageSection compact/></div>)
           : isSettingsSectionHidden("recording") ? compact(() => {}, false)
           : <RecordingSettings section="screen" overview={compact} detail={detail}
