@@ -4,7 +4,7 @@
 
 "use client";
 
-import React, { useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { useGT } from "gt-react";
 import {
@@ -64,6 +64,13 @@ function WarningTable() {
 
 function ProtectionOverrideGuide() {
   const ui = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (expanded) toggle.current?.scrollIntoView?.({ block: "start" });
+  }, [expanded]);
+
   return (
     <>
       <AlertDialogDescription className="text-foreground">
@@ -81,19 +88,22 @@ function ProtectionOverrideGuide() {
           <li>{ui("You can exclude apps and websites, including banking, healthcare and personal messaging, using built-in privacy presets.")}</li>
         </ul>
       </div>
-      <details
-        className="group border-t"
-        onToggle={(event) => {
-          const details = event.currentTarget;
-          if (details.open) details.scrollIntoView?.({ block: "start" });
-        }}
-      >
-        <summary className="flex cursor-pointer list-none items-center gap-1.5 py-3 font-semibold hover:underline focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-          <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0 group-open:rotate-90" />
+      <div className="border-t">
+        <button
+          type="button"
+          ref={toggle}
+          aria-expanded={expanded}
+          aria-controls="accessibility-warning-details"
+          onClick={() => setExpanded((open) => !open)}
+          className="flex w-full items-center gap-1.5 py-3 text-left font-semibold hover:underline focus-visible:outline-ring"
+        >
+          <ChevronRight aria-hidden="true" className={expanded ? "h-4 w-4 shrink-0 rotate-90" : "h-4 w-4 shrink-0"} />
           {ui("What each of Apple’s five warnings means")}
-        </summary>
-        <WarningTable />
-      </details>
+        </button>
+        <div id="accessibility-warning-details" hidden={!expanded}>
+          <WarningTable />
+        </div>
+      </div>
     </>
   );
 }

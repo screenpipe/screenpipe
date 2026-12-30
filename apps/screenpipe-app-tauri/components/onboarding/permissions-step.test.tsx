@@ -128,7 +128,8 @@ describe("onboarding permission wheel", () => {
     expect(dialog.getByText(/banking, healthcare and personal messaging/)).toBeVisible();
     expect(dialog.queryByRole("checkbox")).toBeNull();
     expect(dialog.queryByRole("timer")).toBeNull();
-    expect(dialog.getByText(/what each of Apple’s five warnings means/i).closest("details")).not.toHaveAttribute("open");
+    expect(dialog.getByRole("button", { name: /what each of Apple’s five warnings means/i }))
+      .toHaveAttribute("aria-expanded", "false");
     expect(dialog.getByRole("button", { name: "Cancel" })).toBeEnabled();
     const next = dialog.getByRole("button", { name: "Continue" });
     expect(next).toBeEnabled();
@@ -143,9 +144,10 @@ describe("onboarding permission wheel", () => {
 
   it("reveals the five warnings on demand without opening Settings", async () => {
     const dialog = await openNotice("27.3.0");
-    const toggle = dialog.getByText(/what each of Apple’s five warnings means/i);
+    const toggle = dialog.getByRole("button", { name: /what each of Apple’s five warnings means/i });
     expect(dialog.getByText(/doesn’t scan your photo library/i)).not.toBeVisible();
     fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     const table = dialog.getByRole("table");
     expect(table).toBeVisible();
     expect(within(table).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
@@ -158,6 +160,7 @@ describe("onboarding permission wheel", () => {
     expect(dialog.getByRole("button", { name: "Continue" })).toBeEnabled();
     expect(dialog.getByRole("button", { name: "Cancel" })).toBeEnabled();
     fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(table).not.toBeVisible();
     expect(mocks.requestPermissionWithFlow).not.toHaveBeenCalled();
     expect(mocks.checkAccessibilityPermissionLiveCmd).not.toHaveBeenCalled();
