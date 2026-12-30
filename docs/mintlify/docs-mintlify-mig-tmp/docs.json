@@ -219,19 +219,27 @@
               "vs-omi",
               "vs-rewind",
               "vs-recall",
+              "vs-screenmemory",
               "vs-limitless"
             ]
           },
           {
             "group": "Screen capture and SOPs",
             "pages": [
-              "compare-screen-capture"
+              "vs-scribe",
+              "vs-tango",
+              "vs-loom",
+              "vs-guidde"
             ]
           },
           {
             "group": "Workflow discovery and task mining",
             "pages": [
-              "compare-workflow-discovery"
+              "vs-celonis",
+              "vs-skan-ai",
+              "vs-mimica",
+              "vs-uipath",
+              "vs-automation-anywhere"
             ]
           },
           {
