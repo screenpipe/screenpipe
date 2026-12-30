@@ -1890,7 +1890,8 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
         }
         return;
       }
-      if (commandEnter && canSearchMoments && inputFocused && !gridNavModeRef.current) {
+      // Arrow keys move the selection without moving focus out of the query.
+      if (commandEnter && canSearchMoments && inputFocused) {
         e.preventDefault();
         void startMomentSearch();
         return;
@@ -2557,6 +2558,14 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     const busy = state.loadingMore || state.phase === "finding" || state.phase === "searching";
     return (
       <>
+        {state.answer && (
+          <section aria-live="polite" className="mx-2 my-3 border-b pb-4">
+            <h3 className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
+              <Sparkles size={14}/>{ui("AI answer")}
+            </h3>
+            <p className="select-text whitespace-pre-wrap break-words text-sm leading-relaxed">{state.answer}</p>
+          </section>
+        )}
         {(busy || searchSteps.length > 0) && (
           <details className="group mx-2 my-1 text-xs text-muted-foreground">
             <summary className="flex items-center gap-2 cursor-pointer py-1.5 hover:text-foreground">

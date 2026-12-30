@@ -66,6 +66,47 @@ describe("desktop moment search", () => {
     result: { details: { hits, searched: true } }, ...options,
   });
 
+  it("answers a daily recap with local-day evidence without backfilling more searches", async () => {
+    const at = new Date();
+    runAgent.mockImplementation(async ({ onEvent }) => {
+      const event = toolResult([{ ref: "1", row: { ...screen, content: { ...screen.content, timestamp: at.toISOString() } } }]);
+      onEvent({ ...event, result: { details: { ...event.result.details, hasMore: true } } });
+      return '{"answer":"You reviewed the export toolbar in Linear.","refs":["1"]}';
+    });
+    const result = await searchWithScreenpipeAuto("what did i work on today?", scope, signal(), vi.fn());
+    expect(result.answer).toBe("You reviewed the export toolbar in Linear.");
+    expect(result.moments[0].id).toBe("screen-42");
+    expect(runAgent).toHaveBeenCalledTimes(1);
+    const launch = runAgent.mock.calls[0][0];
+    expect(JSON.parse(launch.prompt).scope.start).toBe(new Date(at.setHours(0,0,0,0)).toISOString());
+    expect(launch.config.systemPrompt).toContain("omit query");
+  });
+
+  it("preserves a selected date and app when the question says today", async () => {
+    runAgent.mockImplementation(async ({ onEvent }) => {
+      onEvent(toolResult([]));
+      return '{"answer":"Unsupported","refs":[]}';
+    });
+    const filters = { ...scope, app: "Linear", date: "2026-11-30" };
+    const result = await searchWithScreenpipeAuto("What did I work on today?", filters, signal(), vi.fn());
+    expect(result.answer).toBeUndefined();
+    expect(JSON.parse(runAgent.mock.calls[0][0].prompt).scope).toMatchObject({
+      app: "Linear",
+      start: new Date("2026-11-30T00:00:00").toISOString(),
+      end: new Date("2026-11-30T23:59:59.999").toISOString(),
+    });
+  });
+
+  it("never shows a generated answer without valid references", async () => {
+    runAgent.mockImplementation(async ({ onEvent }) => {
+      onEvent(toolResult([{ ref: "1", row: screen }]));
+      return '{"answer":"Unverified claim","refs":["1","missing"]}';
+    });
+    const result = await searchWithScreenpipeAuto("Where is export?", scope, signal(), vi.fn());
+    expect(result.answer).toBeUndefined();
+    expect(result.moments).toHaveLength(1);
+  });
+
   it("uses Auto and opens only references from its capture search tool", async () => {
     runAgent.mockImplementation(async ({ onEvent }) => {
       onEvent(toolResult([{ ref: "other-tool", row: screen }], { toolName: "read" }));
