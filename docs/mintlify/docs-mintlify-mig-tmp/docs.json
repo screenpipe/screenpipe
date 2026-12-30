@@ -205,13 +205,40 @@
         "tab": "Compare",
         "groups": [
           {
+            "group": "Overview",
+            "pages": [
+              "compare"
+            ]
+          },
+          {
+            "group": "Workflow discovery and documentation",
+            "pages": [
+              "vs-scribe",
+              "vs-mimica",
+              "vs-skan-ai",
+              "vs-celonis",
+              "vs-uipath",
+              "vs-automation-anywhere"
+            ]
+          },
+          {
+            "group": "Screen capture and SOPs",
+            "pages": [
+              "vs-tango",
+              "vs-loom",
+              "vs-guidde"
+            ]
+          },
+          {
             "group": "Computer history and AI memory",
             "pages": [
+              "vs-chatgpt-computer-history",
               "vs-pieces",
               "vs-littlebird",
               "vs-omi",
               "vs-rewind",
               "vs-recall",
+              "vs-screenmemory",
               "vs-limitless"
             ]
           },
