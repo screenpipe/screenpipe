@@ -52,7 +52,35 @@ fn overlay(source: &WebviewWindow) -> tauri::Result<WebviewWindow> {
     .always_on_top_gated(true)
     .visible_on_all_workspaces_gated(true)
     .focused_gated(false);
-    builder.build()
+    let pill = builder.build()?;
+    #[cfg(target_os = "macos")]
+    {
+        let win = pill.clone();
+        pill.run_on_main_thread(move || {
+            use objc::{msg_send, sel, sel_impl};
+            use tauri_nspanel::{
+                cocoa::base::id,
+                objc_foundation::INSObject,
+                raw_nspanel::{object_setClass, RawNSPanel},
+            };
+            if let Ok(ptr) = win.ns_window() {
+                // Same native class transition as Search. An ordinary NSWindow
+                // can remain on the originating desktop even with all-Spaces flags.
+                unsafe {
+                    let ns = ptr as id;
+                    let class: id = msg_send![RawNSPanel::class(), class];
+                    object_setClass(ns, class);
+                    let style: usize = msg_send![ns, styleMask];
+                    let _: () = msg_send![ns,setStyleMask:style | 128usize];
+                    crate::window::ns::set_level_gated(ns, 1002);
+                    crate::window::ns::set_collection_behavior_gated(ns, 257);
+                    let _: () = msg_send![ns,setHidesOnDeactivate:false];
+                    let _: () = msg_send![ns,setBecomesKeyOnlyIfNeeded:true];
+                }
+            }
+        })?;
+    }
+    Ok(pill)
 }
 
 mod placement;
@@ -115,7 +143,6 @@ impl Anchor {
                     if let Ok(ptr) = win.ns_window() {
                         let ns = ptr as tauri_nspanel::cocoa::base::id;
                         unsafe {
-                            crate::window::ns::set_collection_behavior_gated(ns, 1 | (1 << 8));
                             let _: () = msg_send![ns, orderFrontRegardless];
                         }
                     }
@@ -141,6 +168,8 @@ pub(super) async fn launch(source: WebviewWindow, assistant: String, prompt: Str
     if app.get_webview_window(LABEL).is_some() {
         return false;
     }
+    // Prepare the hidden panel before launching the other Space.
+    let panel = overlay(&source);
     let claude = assistant == "Claude";
     let web = if claude {
         "https://claude.ai/new"
@@ -172,9 +201,12 @@ pub(super) async fn launch(source: WebviewWindow, assistant: String, prompt: Str
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let native = false;
     if !native && app.opener().open_url(web, None::<&str>).is_err() {
+        if let Ok(pill) = panel {
+            let _ = pill.destroy();
+        }
         return false;
     }
-    let Ok(pill) = overlay(&source) else {
+    let Ok(pill) = panel else {
         return true;
     };
     let origin = source.clone();
@@ -191,6 +223,29 @@ pub(super) async fn launch(source: WebviewWindow, assistant: String, prompt: Str
         let _ = guard.destroy();
     }
     true
+}
+
+// App identity only controls the generic pill. Draft insertion and answer
+// detection still require the privacy-filtered accessibility snapshot.
+fn native_target(assistant: &str) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    return objc2::rc::autoreleasepool(|_| {
+        let pid = screenpipe_a11y::platform::macos::get_focused_pid_fresh()?;
+        let app =
+            objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+        let bundle = app.bundleIdentifier()?.to_string();
+        matches!(
+            (assistant, bundle.as_str()),
+            ("ChatGPT", "com.openai.codex" | "com.openai.chat")
+                | ("Claude", "com.anthropic.claudefordesktop")
+        )
+        .then_some(pid as u32)
+    });
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = assistant;
+        None
+    }
 }
 
 fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt: &str) {
@@ -249,6 +304,10 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
                             return;
                         }
                     }
+                    None if native_target(assistant) == Some(pid) => {
+                        progress = progress::Progress::default();
+                        break;
+                    }
                     _ => {
                         anchor.hide(pill);
                         owner = None;
@@ -258,10 +317,20 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
                 }
             }
         }
-        if last_confirmed.elapsed() > Duration::from_secs(if seen { 3 } else { 12 }) {
+        let target = native_target(assistant);
+        if !placement::keep_waiting(target.is_some(), seen, last_confirmed.elapsed().as_secs()) {
             return;
         }
         let before = foreground_frame();
+        if let Some(pid) = target {
+            last_confirmed = Instant::now();
+            if let Some((_, bounds)) = before.filter(|v| v.0 == pid) {
+                if anchor.update(pill, bounds).is_err() {
+                    return;
+                }
+                owner = Some(pid);
+            }
+        }
         // Avoid walking unrelated apps while waiting for the launch.
         use screenpipe_a11y::tree::{check_focused_window_filters, FocusedWindowFilterResult};
         let eligible = matches!(
@@ -279,8 +348,17 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
         let s = match snapshot {
             Some(TreeWalkResult::Found(s)) if same_assistant(&s, assistant) && active() => s,
             _ => {
-                anchor.hide(pill);
-                owner = None;
+                if target.is_none() || native_target(assistant) != target {
+                    anchor.hide(pill);
+                    owner = None;
+                } else {
+                    let msg = if drafted {
+                        "Review your question and send"
+                    } else {
+                        "Paste the question and send"
+                    };
+                    let _ = pill.eval(format!("window.statusLine?.('{msg}')"));
+                }
                 progress = progress::Progress::default();
                 continue;
             }
@@ -288,8 +366,10 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
         let Some((pid, bounds)) =
             foreground_frame().filter(|(id, _)| before.map(|v| v.0) == Some(*id))
         else {
-            anchor.hide(pill);
-            owner = None;
+            if target.is_none() || native_target(assistant) != target {
+                anchor.hide(pill);
+                owner = None;
+            }
             progress = progress::Progress::default();
             continue;
         };

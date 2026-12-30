@@ -20,9 +20,21 @@ pub(super) fn position(
     )
 }
 
+pub(super) fn keep_waiting(native_active: bool, seen: bool, elapsed_secs: u64) -> bool {
+    native_active || elapsed_secs < if seen { 15 } else { 20 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fullscreen_transition_keeps_native_assistant_alive_without_chat_tree() {
+        assert!(keep_waiting(true, true, 5));
+        assert!(keep_waiting(false, true, 5));
+        assert!(!keep_waiting(false, true, 16));
+        assert!(!keep_waiting(false, false, 21));
+    }
+
     #[test]
     fn follows_drag_and_resize() {
         let area = [0., 0., 1440., 900.];
