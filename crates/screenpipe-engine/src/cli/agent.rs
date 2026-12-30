@@ -765,7 +765,9 @@ impl DesktopAgentReconciler {
         api_url: &str,
         opted_out: &BTreeSet<String>,
     ) -> DesktopAgentSetupReport {
-        self.reconcile_allowed(home, bun_path, api_key, api_url, |id| !opted_out.contains(id))
+        self.reconcile_allowed(home, bun_path, api_key, api_url, |id| {
+            !opted_out.contains(id)
+        })
     }
 
     pub fn reconcile_allowed(
