@@ -8,15 +8,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Monitor, Mic, Keyboard, Check, RefreshCw } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "@/lib/utils/tauri";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Checkbox } from "@/components/ui/checkbox";
+import AccessibilityNotice from "./accessibility-notice";
 import { macAccessibilityPane } from "@/lib/utils/mac-accessibility";
 import { requestPermissionWithFlow } from "@/lib/utils/permission-flow";
 import TrustDisclosure from "./trust-disclosure";
@@ -142,86 +134,6 @@ function PermissionRow({
         ) : null}
       </div>
     </button>
-  );
-}
-
-const READ_SECONDS = 5;
-
-function AccessibilityNotice({
-  showsWarnings,
-  onCancel,
-  onContinue,
-}: {
-  showsWarnings: boolean;
-  onCancel: () => void;
-  onContinue: () => void;
-}) {
-  const ui = useGT();
-  const title = useRef<HTMLHeadingElement>(null);
-  const [remaining, setRemaining] = useState(READ_SECONDS);
-  const [confirmed, setConfirmed] = useState(false);
-  const waiting = remaining > 0;
-
-  useEffect(() => {
-    if (!waiting) return;
-    const timer = window.setInterval(() => {
-      setRemaining((seconds) => Math.max(0, seconds - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [waiting]);
-
-  return (
-    <AlertDialog open>
-      <AlertDialogContent
-        className="max-h-[90vh] w-[calc(100%-2rem)] max-w-md overflow-y-auto"
-        onOpenAutoFocus={(event) => {
-          event.preventDefault();
-          title.current?.focus();
-        }}
-        onEscapeKeyDown={(event) => {
-          event.preventDefault();
-          if (!waiting) onCancel();
-        }}
-      >
-        <AlertDialogTitle ref={title} tabIndex={-1} className="text-base outline-none">
-          {showsWarnings ? ui("Why does macOS mention hidden photos?") : ui("Why Screenpipe needs Accessibility")}
-        </AlertDialogTitle>
-        <AlertDialogDescription asChild>
-          <div className="space-y-3 text-sm leading-relaxed text-foreground">
-            {showsWarnings && (
-              <p>
-                <strong>{ui("Screenpipe’s recorder doesn’t scan your photo library or open your Hidden or Recently Deleted albums.")}</strong>{" "}
-                {ui("Photos you display on screen can appear in recordings.")}
-              </p>
-            )}
-            <p>{ui("Screenpipe uses Accessibility to record on-screen text across apps so you can find it later.")}</p>
-            <p>
-              {showsWarnings
-                ? ui("macOS shows five warnings because this permission gives apps full control of your Mac. Apple lists everything an app could do with that access.")
-                : ui("macOS calls this permission Device Control and Data Access. It gives apps control of your Mac.")}
-            </p>
-            <p>{ui("Continue opens System Settings. Only you can approve access there.")}</p>
-          </div>
-        </AlertDialogDescription>
-        <label className="flex items-center gap-2 border-t pt-4 text-sm">
-          <Checkbox checked={confirmed} onCheckedChange={(value) => setConfirmed(value === true)} />
-          {ui("I’ve read this explanation")}
-        </label>
-        <div className="flex items-center justify-end gap-2">
-          {waiting && (
-            <span role="timer" className="mr-1 font-mono text-xs tabular-nums text-muted-foreground">
-              ({remaining})
-            </span>
-          )}
-          <AlertDialogCancel disabled={waiting} className="mt-0" onClick={onCancel}>
-            {ui("Cancel")}
-          </AlertDialogCancel>
-          <AlertDialogAction disabled={waiting || !confirmed} onClick={onContinue}>
-            {ui("Continue")}
-          </AlertDialogAction>
-        </div>
-      </AlertDialogContent>
-    </AlertDialog>
   );
 }
 

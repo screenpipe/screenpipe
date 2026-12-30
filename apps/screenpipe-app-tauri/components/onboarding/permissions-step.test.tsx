@@ -24,6 +24,9 @@ const mocks = vi.hoisted(() => ({
   requestPermission: vi.fn(async () => undefined),
   requestPermissionWithFlow: vi.fn(async () => undefined),
   windowSetFocus: vi.fn(async () => undefined),
+  currentMonitor: vi.fn(),
+  setSize: vi.fn(async (_size: { width: number; height: number }) => {}),
+  setPosition: vi.fn(async (_point: { x: number; y: number }) => {}),
   posthogCapture: vi.fn(),
   getActiveDataDir: vi.fn(async () => ({
     status: "ok",
@@ -62,7 +65,13 @@ vi.mock("@/lib/utils/permission-flow", () => ({
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
+  currentMonitor: mocks.currentMonitor,
   getCurrentWindow: () => ({
+    outerPosition: async () => ({ x: -1300, y: 100 }),
+    innerSize: async () => ({ width: 1000, height: 1360 }),
+    outerSize: async () => ({ width: 1000, height: 1360 }),
+    setSize: mocks.setSize,
+    setPosition: mocks.setPosition,
     show: vi.fn(async () => undefined),
     unminimize: vi.fn(async () => undefined),
     setFocus: mocks.windowSetFocus,
@@ -84,6 +93,7 @@ const screenRow = () =>
 describe("onboarding permission wheel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.currentMonitor.mockResolvedValue(null);
     mocks.osVersion.mockReturnValue("26.6.2");
     mocks.settings.disableAudio = false;
     mocks.isSettingsLoaded = true;
@@ -102,6 +112,7 @@ describe("onboarding permission wheel", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -119,14 +130,64 @@ describe("onboarding permission wheel", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   };
 
+  it("explains all five warnings, redaction and optional filters before requesting access", async () => {
+    const dialog = await openNotice();
+    const rows = within(dialog.getByRole("table")).getAllByRole("rowheader");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Reading, changing, deleting and exporting your data",
+      "Viewing hidden and recently deleted photos",
+      "Browsing history, banking and medical accounts",
+      "Controlling your Mac, apps and settings",
+      "Reading and monitoring everything",
+    ]);
+    expect(dialog.getByText(/detected passwords, API keys, credit card numbers/)).toBeVisible();
+    expect(dialog.getByText(/banking and finance, health and medical services, and personal messaging/)).toBeVisible();
+    expect(dialog.getByText("Settings → Privacy → Content filters")).toBeVisible();
+    expect(dialog.getByText("Allow System & App Protection Override")).toBeVisible();
+    expect(mocks.requestPermissionWithFlow).not.toHaveBeenCalled();
+  });
+
+  it("fits the review inside the current Retina work area and restores the previous bounds on cancel", async () => {
+    mocks.currentMonitor.mockResolvedValue({
+      scaleFactor: 2,
+      workArea: { position: { x: -2560, y: 60 }, size: { width: 2560, height: 1440 } },
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(896);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(850);
+    const dialog = await openNotice();
+    await advance(5000);
+    expect(mocks.setSize).toHaveBeenCalledWith(expect.objectContaining({ width: 1792, height: 1440 }));
+    expect(mocks.setPosition).toHaveBeenCalledWith(expect.objectContaining({ x: -1792, y: 60 }));
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Cancel" })); });
+    expect(mocks.setSize).toHaveBeenLastCalledWith({ width: 1000, height: 1360 });
+    expect(mocks.setPosition).toHaveBeenLastCalledWith({ x: -1300, y: 100 });
+  });
+
+  it("restores the exact size and position on Continue", async () => {
+    mocks.currentMonitor.mockResolvedValue({
+      scaleFactor: 2,
+      workArea: { position: { x: -3200, y: 0 }, size: { width: 3200, height: 2000 } },
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(896);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(750);
+    const dialog = await openNotice();
+    await advance(5000);
+    expect(mocks.setSize).toHaveBeenCalledWith(expect.objectContaining({ width: 1792, height: 1500 }));
+    fireEvent.click(dialog.getByRole("checkbox"));
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Continue" })); });
+    expect(mocks.setSize).toHaveBeenLastCalledWith({ width: 1000, height: 1360 });
+    expect(mocks.setPosition).toHaveBeenLastCalledWith({ x: -1300, y: 100 });
+    expect(mocks.requestPermissionWithFlow).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the five-second countdown before opening Accessibility on Golden Gate", async () => {
     const dialog = await openNotice();
-    expect(dialog.getByRole("heading", { name: /hidden photos/i })).toHaveFocus();
-    expect(dialog.getByText(/doesn’t scan your photo library/)).toBeInTheDocument();
-    expect(dialog.getByText(/five warnings/)).toBeInTheDocument();
+    expect(dialog.getByRole("heading", { name: /what to expect in system settings/i })).toHaveFocus();
+    expect(dialog.getByText(/doesn’t scan your photo library/i)).toBeInTheDocument();
+    expect(dialog.getByText(/five security warnings/)).toBeInTheDocument();
     const cancel = dialog.getByRole("button", { name: "Cancel" });
     const next = dialog.getByRole("button", { name: "Continue" });
-    fireEvent.click(dialog.getByRole("checkbox", { name: /read this explanation/i }));
+    fireEvent.click(dialog.getByRole("checkbox", { name: /read and understand what Screenpipe records/i }));
     for (const seconds of [5, 4, 3, 2, 1]) {
       expect(dialog.getByRole("timer")).toHaveTextContent(`(${seconds})`);
       expect(cancel).toBeDisabled();
