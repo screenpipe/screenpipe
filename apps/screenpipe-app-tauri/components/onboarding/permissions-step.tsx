@@ -9,7 +9,6 @@ import { Monitor, Mic, Keyboard, Check, RefreshCw } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "@/lib/utils/tauri";
 import { requestPermissionWithFlow } from "@/lib/utils/permission-flow";
-import TrustDisclosure from "./trust-disclosure";
 import { usePlatform } from "@/lib/hooks/use-platform";
 import { useSettings } from "@/lib/hooks/use-settings";
 import { isMicrophoneRequired } from "@/lib/utils/permission-requirements";
@@ -448,34 +447,23 @@ export default function PermissionsStep({
           </button>
         </div>
       ) : (
-        <>
-          {/* Permission wheel — rows recede the further they are from the
-              focused step; only the focused row is interactive */}
-          <div
-            data-testid="permission-wheel"
-            className="space-y-2 w-full max-w-sm"
-          >
-            {activePermissions.map((perm, i) => (
-              <PermissionRow
-                key={perm.id}
-                icon={perm.icon}
-                title={perm.title}
-                subtitle={perm.subtitle}
-                granted={statuses[perm.id] === true}
-                focused={focusIndex === i}
-                distance={focusIndex === -1 ? 0 : Math.abs(i - focusIndex)}
-                onGrant={() => handleGrant(perm)}
-              />
-            ))}
-          </div>
-
-          {/* Trust sits BELOW the wheel and collapsed by default: the
-              permissions are the task, and the reassurance should not
-              outweigh them. The login gate carries the same promise as plain
-              copy, because this step auto-advances on non-mac and would leave
-              Windows and Linux told nothing. */}
-          <TrustDisclosure surface="permissions" />
-        </>
+        <div
+          data-testid="permission-wheel"
+          className="space-y-2 w-full max-w-sm"
+        >
+          {activePermissions.map((perm, i) => (
+            <PermissionRow
+              key={perm.id}
+              icon={perm.icon}
+              title={perm.title}
+              subtitle={perm.subtitle}
+              granted={statuses[perm.id] === true}
+              focused={focusIndex === i}
+              distance={focusIndex === -1 ? 0 : Math.abs(i - focusIndex)}
+              onGrant={() => handleGrant(perm)}
+            />
+          ))}
+        </div>
       )}
     </motion.div>
   );

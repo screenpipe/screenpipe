@@ -11,7 +11,6 @@ import posthog from "posthog-js";
 import { isDevLoginSkipEnabled } from "@/lib/app-entitlement";
 import { ArrowRight } from "lucide-react";
 import { SampleDay } from "./sample-day";
-import { LOCALITY_DETAIL } from "./trust-disclosure";
 
 
 const FAILURE_COPY: Record<string, string> = {
@@ -168,7 +167,7 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
                 </button>
               )}
               <p data-testid="login-locality" className="text-xs text-muted-foreground">
-                {m(LOCALITY_DETAIL)} · {gt("pause anytime")}
+                {gt("your recordings are stored on this computer")} · {gt("pause anytime")}
               </p>
             </div>
           </>
