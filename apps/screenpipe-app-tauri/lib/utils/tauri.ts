@@ -1336,10 +1336,10 @@ async oauthStatus(integrationId: string, instance: string | null) : Promise<Resu
 }
 },
 /**
- * Open a new chat. Only the fictional sample may be prefilled.
+ * Open a blank assistant window and guide the user through their first question.
  */
-async openDesktopAssistant(assistant: string, samplePrompt: string | null) : Promise<boolean> {
-    return await TAURI_INVOKE("open_desktop_assistant", { assistant, samplePrompt });
+async openDesktopAssistant(assistant: string, prompt: string) : Promise<boolean> {
+    return await TAURI_INVOKE("open_desktop_assistant", { assistant, prompt });
 },
 /**
  * Open Google Calendar OAuth inside an in-app WebView.

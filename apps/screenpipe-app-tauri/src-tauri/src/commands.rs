@@ -5281,32 +5281,13 @@ pub async fn read_clipboard_text() -> Result<String, String> {
     Ok(clipboard.get_text().unwrap_or_default())
 }
 
-/// Open a new chat. Only the fictional sample may be prefilled.
+mod assistant_handoff;
+
+/// Open a blank assistant window and guide the user through their first question.
 #[tauri::command]
 #[specta::specta]
-pub async fn open_desktop_assistant(assistant: String, sample_prompt: Option<String>) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        let (bundle, route) = match assistant.as_str() {
-            "Claude" => ("com.anthropic.claudefordesktop", "claude://claude.ai/new?q="),
-            "ChatGPT" => ("com.openai.codex", "codex://threads/new?prompt="),
-            _ => return false,
-        };
-        let draft = urlencoding::encode(sample_prompt.as_deref().unwrap_or_default());
-        let mut open = tokio::process::Command::new("/usr/bin/open");
-        open.args(["-b", bundle])
-            .arg(format!("{route}{draft}"))
-            .kill_on_drop(true);
-        matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), open.output()).await,
-            Ok(Ok(out)) if out.status.success()
-        )
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (assistant, sample_prompt);
-        false
-    }
+pub async fn open_desktop_assistant(window: tauri::WebviewWindow, assistant: String, prompt: String) -> bool {
+    assistant_handoff::launch(window, assistant, prompt).await
 }
 
 /// Copy arbitrary text to the system clipboard (native API, works in Tauri webview).

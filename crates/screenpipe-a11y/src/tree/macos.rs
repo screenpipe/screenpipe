@@ -3773,3 +3773,59 @@ mod tests {
         }
     }
 }
+
+pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str) -> Option<()> {
+    let (app, pid, name, bundle) = resolve_focused_ax_app(true)?;
+    let expected = if assistant == "Claude" {
+        "com.anthropic.claudefordesktop"
+    } else {
+        "com.openai.codex"
+    };
+    if name != snapshot.app_name || bundle.as_deref()? != expected {
+        return None;
+    }
+    let mut field = app.focused_ui_element().ok()?;
+    if !matches!(
+        get_string_attr(&field, ax::attr::role())?.as_str(),
+        "AXTextArea" | "AXTextField"
+    ) || field.pid().ok()? != pid
+        || !get_string_attr(&field, ax::attr::value())?.is_empty()
+        || !field.is_settable(ax::attr::selected_text()).ok()?
+    {
+        return None;
+    }
+    let known = [
+        "AXPlaceholderValue",
+        "AXDescription",
+        "AXTitle",
+        "AXDOMIdentifier",
+    ]
+    .iter()
+    .any(|key| {
+        get_string_attr(&field, ax::Attr::with_string(&cf::String::from_str(key)))
+            .is_some_and(|v| super::composer_label(assistant, &v))
+    });
+    if !known || crate::platform::macos::get_focused_pid_fresh()? != pid {
+        return None;
+    }
+    // Animate the question, then insert the context in one operation. Abort on
+    // any user edit, focus change, or editor that can't confirm the last write.
+    let (question, _) = prompt.split_once('\n')?;
+    let mut written = String::new();
+    for piece in question
+        .split_inclusive(' ')
+        .chain(std::iter::once(&prompt[question.len()..]))
+    {
+        if !get_bool_attr(&field, ax::attr::focused())?
+            || get_string_attr(&field, ax::attr::value())? != written
+        {
+            return None;
+        }
+        field
+            .set_attr(ax::attr::selected_text(), &cf::String::from_str(piece))
+            .ok()?;
+        written.push_str(piece);
+        std::thread::sleep(Duration::from_millis(65));
+    }
+    Some(())
+}

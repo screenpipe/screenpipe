@@ -416,7 +416,7 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
     expect(text).toContain("chatgpt");
     expect(text).not.toContain("connect gmail");
     await $("button*=ChatGPT").click();
-    await waitForBodyText("what did i promise sam");
+    await waitForBodyText("where did i leave off");
     await saveScreenshot("onboarding-first-question");
     const match = text.match(/setup[^0-9]*(\d+)\s*of\s*(\d+)/);
     if (match) {

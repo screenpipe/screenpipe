@@ -2326,3 +2326,67 @@ mod tests {
         assert!(blocked, "blocked committed document was not detected");
     }
 }
+
+pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str) -> Option<()> {
+    use windows::Win32::System::Com::{CoCreateInstance, CoUninitialize, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_ValuePatternId,
+    };
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+        let _com = Com;
+        let hwnd = GetForegroundWindow();
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let exe = executable_key(pid)?;
+        let file = exe.rsplit('\\').next()?;
+        if crate::platform::windows::get_effective_app_name(hwnd, pid) != snapshot.app_name
+            || !matches!(
+                (assistant, file),
+                ("ChatGPT", "chatgpt.exe" | "codex.exe") | ("Claude", "claude.exe")
+            )
+        {
+            return None;
+        }
+        let uia: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let field = uia.GetFocusedElement().ok()?;
+        if field.CurrentIsPassword().ok()?.as_bool()
+            || ![
+                field.CurrentName(),
+                field.CurrentAutomationId(),
+                field.CurrentHelpText(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|v| super::composer_label(assistant, &v.to_string()))
+        {
+            return None;
+        }
+        let value: IUIAutomationValuePattern =
+            field.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+        let (question, _) = prompt.split_once('\n')?;
+        let mut written = String::new();
+        for piece in question
+            .split_inclusive(' ')
+            .chain(std::iter::once(&prompt[question.len()..]))
+        {
+            if GetForegroundWindow() != hwnd
+                || !field.CurrentHasKeyboardFocus().ok()?.as_bool()
+                || value.CurrentValue().ok()?.to_string() != written
+            {
+                return None;
+            }
+            written.push_str(piece);
+            value.SetValue(&windows::core::BSTR::from(written.as_str())).ok()?;
+            std::thread::sleep(Duration::from_millis(65));
+        }
+        Some(())
+    }
+}

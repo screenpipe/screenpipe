@@ -1723,3 +1723,47 @@ mod tests {
         assert!(!json.contains("\"lines\""));
     }
 }
+
+/// Fill only a recognized empty chat composer. Never send keyboard events:
+/// the user may switch windows between a focus check and an input event.
+pub fn fill_assistant_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str) -> bool {
+    if !matches!(assistant, "Claude" | "ChatGPT") || prompt.is_empty() || prompt.len() > 2048 {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    return macos::fill_draft(assistant, snapshot, prompt).is_some();
+    #[cfg(target_os = "linux")]
+    return linux::fill_draft(assistant, snapshot, prompt).is_some();
+    #[cfg(target_os = "windows")]
+    return windows::fill_draft(assistant, snapshot, prompt).is_some();
+    #[allow(unreachable_code)]
+    false
+}
+
+fn composer_label(assistant: &str, name: &str) -> bool {
+    let label = name
+        .trim()
+        .trim_end_matches(['.', '…', '?'])
+        .to_ascii_lowercase();
+    match assistant {
+        "ChatGPT" => matches!(
+            label.as_str(),
+            "prompt-textarea"
+                | "ask anything"
+                | "message chatgpt"
+                | "ask chatgpt"
+                | "ask codex anything"
+        ),
+        "Claude" => matches!(
+            label.as_str(),
+            "what's on your mind"
+                | "what’s on your mind"
+                | "chat with claude"
+                | "message claude"
+                | "how can i help you today"
+                | "write your prompt to claude"
+                | "reply to claude"
+        ),
+        _ => false,
+    }
+}

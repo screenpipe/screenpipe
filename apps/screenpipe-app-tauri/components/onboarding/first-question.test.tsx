@@ -53,19 +53,25 @@ const click = (name: RegExp) =>
 beforeEach(() => {
   vi.clearAllMocks();
   mock.settings.mockReturnValue({ user: { token: "fixture", id: "test" } });
+  mock.fetch.mockImplementation(async () =>
+    Response.json({
+      windows: [{ app_name: "Notes", window_name: "Release checklist" }],
+    }),
+  );
   mock.desktop.mockResolvedValue(true);
   mock.copy.mockResolvedValue({ status: "ok" });
 });
 
 it.each(["Claude", "ChatGPT"])(
-  "opens %s only after explicit handoff and uses sample evidence",
+  "opens %s only after explicit handoff and uses recent titles",
   async (name) => {
     render(<FirstQuestion handleNextSlide={mock.close} />);
     click(new RegExp(name));
     expect(screen.queryByText(/search my history directly/i)).toBeNull();
     expect(mock.copy).not.toHaveBeenCalled();
     expect(mock.open).not.toHaveBeenCalled();
-    click(/copy and open/i);
+    await screen.findByText("Release checklist");
+    click(/^Open (Claude|ChatGPT)/i);
     await waitFor(() =>
       expect(mock.desktop).toHaveBeenCalledWith(
         name,
@@ -77,17 +83,20 @@ it.each(["Claude", "ChatGPT"])(
     expect(mock.open).not.toHaveBeenCalled();
     expect(
       screen
-        .getByRole("button", { name: /copy and open/i })
+        .getByRole("button", { name: /^Open (Claude|ChatGPT)/i })
         .querySelector("img"),
     ).toHaveAttribute(
       "src",
       name === "Claude" ? "/images/claude-ai.svg" : "/images/openai.svg",
     );
     expect(mock.copy).toHaveBeenCalledWith(
-      expect.stringContaining("invoice 4821"),
+      expect.stringContaining("Notes · Release checklist"),
     );
-    expect(mock.fetch).not.toHaveBeenCalled();
+    expect(mock.fetch).toHaveBeenCalledOnce();
     expect(mock.close).not.toHaveBeenCalled();
+    fireEvent(window, new Event("screenpipe-first-answer"));
+    expect(await screen.findByText("You’re all set")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent(name);
     click(/open my timeline/i);
     await waitFor(() => expect(mock.close).toHaveBeenCalledOnce());
   },
@@ -116,7 +125,6 @@ it("only copies reviewed edits and never puts recordings in the URL", async () =
   );
   render(<FirstQuestion handleNextSlide={mock.close} />);
   click(/ChatGPT/);
-  click(/my recent activity/i);
   await screen.findByText("Private draft of an agenda");
   expect(screen.getAllByRole("checkbox")).toHaveLength(3);
   expect(screen.queryByRole("textbox")).toBeNull();
@@ -128,11 +136,14 @@ it("only copies reviewed edits and never puts recordings in the URL", async () =
   fireEvent.blur(input);
   fireEvent.click(screen.getByLabelText("Include Team follow-up"));
   expect(mock.copy).not.toHaveBeenCalled();
-  click(/copy and open/i);
+  click(/^Open (Claude|ChatGPT)/i);
   await waitFor(() =>
     expect(mock.open).toHaveBeenCalledWith("https://chatgpt.com/"),
   );
-  expect(mock.desktop).toHaveBeenCalledWith("ChatGPT", null);
+  expect(mock.desktop).toHaveBeenCalledWith(
+    "ChatGPT",
+    mock.copy.mock.calls[0][0],
+  );
   expect(mock.copy.mock.calls[0][0]).toContain("Edited draft");
   expect(mock.copy.mock.calls[0][0]).toContain("Project brief");
   expect(mock.copy.mock.calls[0][0]).not.toMatch(
@@ -145,13 +156,14 @@ it("recovers from empty results and clipboard errors without opening an empty ch
   mock.copy.mockResolvedValueOnce({ status: "error" });
   render(<FirstQuestion handleNextSlide={mock.close} />);
   click(/ChatGPT/);
-  click(/my recent activity/i);
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "No recent activity",
   );
   mock.desktop.mockResolvedValueOnce(false);
-  click(/sample day/i);
-  click(/copy and open/i);
+  expect(screen.queryByText(/sample day|promise Sam/i)).toBeNull();
+  click(/Refresh activity/i);
+  await screen.findByText("Release checklist");
+  click(/^Open (Claude|ChatGPT)/i);
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "paste it manually",
   );
@@ -180,7 +192,6 @@ it("replays twice while signed in without mutating permissions or assistant conf
     mock.restart,
     mock.connect,
     mock.close,
-    mock.fetch,
     mock.copy,
   ]) {
     expect(fn).not.toHaveBeenCalled();
@@ -218,27 +229,22 @@ it.each(["Claude", "ChatGPT"])(
     render(<FirstQuestion handleNextSlide={mock.close} />);
     click(new RegExp(name));
     expect(screen.queryByText(/search my history directly/i)).toBeNull();
-    expect(screen.getByRole("button", { name: /sample day/i })).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: /my recent activity/i }),
-    ).toBeVisible();
+    expect(screen.queryByText(/sample day|promise Sam/i)).toBeNull();
+    expect(await screen.findByText("Release checklist")).toBeVisible();
     expect(mock.connect).not.toHaveBeenCalled();
   },
 );
 
 it.each(["Claude", "ChatGPT"])(
-  "opens the sample draft in %s even when clipboard access fails",
+  "does not launch %s when copying fails",
   async (name) => {
     mock.copy.mockRejectedValueOnce(new Error("clipboard unavailable"));
     render(<FirstQuestion handleNextSlide={mock.close} />);
     click(new RegExp(name));
-    click(/copy and open/i);
-    await waitFor(() =>
-      expect(mock.desktop).toHaveBeenCalledWith(
-        name,
-        expect.stringContaining("invoice 4821"),
-      ),
-    );
-    expect(screen.getByRole("status")).not.toHaveTextContent(/copied/i);
+    await screen.findByText("Release checklist");
+    click(/^Open (Claude|ChatGPT)/i);
+    await screen.findByRole("alert");
+    expect(mock.desktop).not.toHaveBeenCalled();
+    expect(mock.open).not.toHaveBeenCalled();
   },
 );

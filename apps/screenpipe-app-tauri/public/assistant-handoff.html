@@ -1,0 +1,92 @@
+<!doctype html>
+<!-- screenpipe — AI that knows everything you've seen, said, or heard -->
+<!-- https://screenpipe.com -->
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Screenpipe</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: transparent;
+      font: 14px system-ui;
+      color: white;
+      overflow: hidden;
+    }
+    main {
+      background: #17181c;
+      border: 1px solid #ffffff30;
+      border-radius: 27px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 10px 0 14px;
+      height: 54px;
+    }
+    img {
+      width: 28px;
+    }
+    div {
+      flex: 1;
+      position: relative;
+    }
+    button {
+      cursor: pointer;
+      border: 0;
+      color: white;
+      background: #37383c;
+      border-radius: 19px;
+      padding: 9px 12px;
+      font: inherit;
+    }
+    button:hover {
+      background: #515255;
+    }
+    .return::after {
+      content: "";
+      position: absolute;
+      bottom: -7px;
+      left: 0;
+      height: 2px;
+      background: #c4ff4a;
+      width: 90%;
+      transform-origin: left;
+      animation: count 3s linear forwards;
+    }
+    @keyframes count {
+      to {
+        transform: scaleX(0);
+      }
+    }
+  </style>
+  <main>
+    <button
+      id="back"
+      title="Back to Screenpipe"
+      aria-label="Back to Screenpipe"
+      style="background: none; padding: 0; display: flex"
+    >
+      <img src="/images/onboarding-mark.svg" alt="" />
+    </button>
+    <div role="status">Opening chat…</div>
+    <button>Stay here</button>
+  </main>
+  <script>
+    const pill = window.__TAURI__.webviewWindow.getCurrentWebviewWindow();
+    const text = document.querySelector("div");
+    window.statusLine = (message) => {
+      if (text.textContent === message) return;
+      text.textContent = message;
+      text.classList.toggle("return", message.startsWith("Returning"));
+    };
+    document.querySelector("#back").onclick = async () => {
+      await pill.emitTo(pill.label, "back-to-screenpipe");
+      await pill.destroy();
+    };
+    document.querySelector("main > button:last-child").onclick = () =>
+      pill.destroy();
+    setTimeout(() => pill.destroy(), 121000);
+  </script>
+</html>
