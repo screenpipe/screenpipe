@@ -178,6 +178,8 @@ impl FrameComparer {
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(pixel_count).ok()?;
         let mut color_hasher = DefaultHasher::new();
+        // A rotation can change the thumbnail shape without changing its pixel stream.
+        (w, h).hash(&mut color_hasher);
 
         let source_width = image.width();
         let source_height = image.height();
@@ -474,6 +476,18 @@ mod tests {
             }
         });
         DynamicImage::ImageRgb8(img)
+    }
+
+    #[test]
+    fn rotated_solid_frame_invalidates_thumbnail_before_hash_exit() {
+        let mut comparer = FrameComparer::new(FrameComparisonConfig::default());
+        let landscape = create_solid_image(1920, 1080, 32, 32, 32);
+        let portrait = create_solid_image(1080, 1920, 32, 32, 32);
+
+        assert_eq!(comparer.compare(&landscape), 1.0);
+        assert_eq!(comparer.compare(&portrait), 1.0);
+        assert_eq!(comparer.compare(&portrait), 0.0);
+        assert_eq!(comparer.stats().hash_hits, 1);
     }
 
     #[test]
