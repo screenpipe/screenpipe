@@ -1816,11 +1816,16 @@ pub(crate) mod tests {
                 .join(".cursor/skills/screenpipe-api/SKILL.md")
                 .is_file());
 
-            set_ai_tool_auto_connect_opt_out_serialized_in(opt_out_dir, "cursor".into(), true)
+            set_ai_tool_auto_connect_opt_out_serialized_in(opt_out_dir.clone(), "cursor".into(), true)
                 .await
                 .unwrap();
             std::fs::remove_file(&cursor_config).unwrap();
             std::fs::create_dir_all(home.join(".runner")).unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!home.join(".runner/mcp.json").exists(), "consent is per tool");
+            set_ai_tool_auto_connect_opt_out_serialized_in(opt_out_dir, "runner".into(), false)
+                .await
+                .unwrap();
             while !home.join(".runner/mcp.json").is_file() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
