@@ -13,26 +13,13 @@ import {
   Loader2,
 } from "lucide-react";
 import { useGT } from "gt-react";
-import { useSettings } from "@/lib/hooks/use-settings";
-import {
-  canUseDataSync,
-  isBusinessSubscriptionPlan,
-  isSignedInCloudSubscriber,
-} from "@/lib/app-entitlement";
 import { localFetch } from "@/lib/api";
 import { commands } from "@/lib/utils/tauri";
 import { openExternalUrl } from "@/lib/open-external-url";
-import { isHandoffReady } from "@/lib/first-run/use-agent-handoff";
-import { connectAiTool } from "@/lib/ai-tools-mcp";
-import {
-  agentHandoffTargetForPrompt,
-  handoffTargetById,
-} from "@/lib/first-run/agent-handoff";
-import { CLOUD_AI_CONNECTIONS } from "../settings/cloud-ai-panel";
 import { Button } from "../ui/button";
 
 type Assistant = "Claude" | "ChatGPT";
-type Mode = "sample" | "recent" | "connected" | "cloud";
+type Mode = "sample" | "recent";
 
 function AssistantIcon({ name }: { name: Assistant }) {
   return (
@@ -51,8 +38,6 @@ const sample = [
 ];
 
 export function questionFor(mode: Mode, sources: string[]) {
-  if (mode === "connected" || mode === "cloud")
-    return "Use Screenpipe to check my last meeting. What did I promise to do? Cite the source. If there is no meeting yet, summarize my last five minutes instead.";
   const question =
     mode === "sample"
       ? "What did I promise Sam and what still needs approval?"
@@ -101,27 +86,12 @@ export default function FirstQuestion({
   replay?: boolean;
 }) {
   const ui = useGT();
-  const { settings } = useSettings();
-  const synced =
-    settings.dataSyncEnabled &&
-    settings.user?.id &&
-    settings.dataSyncAccountId === settings.user.id &&
-    isSignedInCloudSubscriber(settings.user) &&
-    isBusinessSubscriptionPlan(settings.user.subscription_plan) &&
-    canUseDataSync(settings.user);
   const [assistant, choose] = useState<Assistant>();
   const [mode, setMode] = useState<Mode>("sample");
   const [sources, setSources] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [opened, setOpened] = useState(false);
   const [error, setError] = useState("");
-  const [listing, setListing] = useState<string>();
-  const direct = mode === "connected" || mode === "cloud";
-  const cloudReady = synced && listing === settings.user?.id;
-  const cloudApp = CLOUD_AI_CONNECTIONS.find(
-    (app) =>
-      app.id === (assistant === "Claude" ? "claude-duet" : "chatgpt-dots"),
-  );
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
 
@@ -166,20 +136,11 @@ export default function FirstQuestion({
   const prompt = questionFor(mode, mode === "sample" ? sample : sources);
   const ready = mode !== "recent" || sources.some((text) => text.trim());
   async function launch() {
-    if (!assistant || (mode === "cloud" && !cloudReady)) return;
+    if (!assistant) return;
     const result = await commands.copyTextToClipboard(prompt);
     if (result.status !== "ok") throw new Error("copy");
     // Never include captured content in a URL or submit a question automatically.
-    if (assistant === "Claude" && mode === "connected") {
-      const target = agentHandoffTargetForPrompt(
-        handoffTargetById("claude")!,
-        prompt,
-      );
-      const { openUrl } = await import("@tauri-apps/plugin-opener");
-      await openUrl(target.deeplink!);
-    } else if (
-      !(await commands.openDesktopAssistant(assistant).catch(() => false))
-    ) {
+    if (!(await commands.openDesktopAssistant(assistant).catch(() => false))) {
       await openExternalUrl(
         assistant === "Claude"
           ? "https://claude.ai/new"
@@ -229,7 +190,6 @@ export default function FirstQuestion({
               choose(undefined);
               select("sample");
               setSources([]);
-              setListing(undefined);
             }}
           >
             <ChevronLeft size={14} />
@@ -302,20 +262,16 @@ export default function FirstQuestion({
             ))}
           {ready && (
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {direct
-                ? ui(
-                    "Your assistant can search Screenpipe history when you send this question.",
-                  )
-                : ui(
-                    "Paste the question and excerpts in {app} to get your answer.",
-                    { app: assistant },
-                  )}
+              {ui(
+                "Paste the question and excerpts in {app} to get your answer.",
+                { app: assistant },
+              )}
             </p>
           )}
           {ready && (
             <Button
               className="w-full gap-2"
-              disabled={busy || (mode === "cloud" && !cloudReady)}
+              disabled={busy}
               onClick={() =>
                 void run(
                   launch,
@@ -348,90 +304,6 @@ export default function FirstQuestion({
                 "Question copied. If the message is empty, paste it before sending.",
               )}
             </p>
-          )}
-          {!direct && (
-            <details key={assistant} className="text-xs">
-              <summary className="cursor-pointer">
-                {ui("Search my history directly")}
-              </summary>
-              {assistant === "Claude" && !synced ? (
-                <>
-                  <p className="my-2 text-muted-foreground">
-                    {ui(
-                      "Allow Claude Desktop to search your recordings. Restart Claude after connecting. Disconnect anytime in Settings → Connections.",
-                    )}
-                  </p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() =>
-                      void run(async () => {
-                        if (!(await isHandoffReady("claude"))) {
-                          if (replay) {
-                            setError(
-                              ui(
-                                "Connect Claude Desktop in Settings → Connections first.",
-                              ),
-                            );
-                            return;
-                          }
-                          await connectAiTool("claude");
-                          if (!(await isHandoffReady("claude")))
-                            throw new Error("connection unavailable");
-                        }
-                        select("connected");
-                      }, ui("Check that Claude Desktop is installed and try again."))
-                    }
-                  >
-                    {replay
-                      ? ui("Use existing Claude connection")
-                      : ui("Connect Claude Desktop")}
-                  </Button>
-                </>
-              ) : synced && cloudApp?.listing ? (
-                <>
-                  <p className="my-2">
-                    {ui(
-                      "Add Screenpipe to {app} to search synced history. Return here once connected.",
-                      { app: assistant },
-                    )}
-                  </p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() =>
-                      void run(
-                        async () => {
-                          await openExternalUrl(cloudApp.listing);
-                          setListing(settings.user?.id ?? undefined);
-                        },
-                        ui("Couldn’t open {app} setup.", { app: assistant }),
-                      )
-                    }
-                  >
-                    {ui("Open {app} setup", { app: assistant })}
-                  </Button>
-                  {cloudReady && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => select("cloud")}
-                    >
-                      {ui("I connected it")}
-                    </Button>
-                  )}
-                </>
-              ) : (
-                <p className="mt-2">
-                  {ui(
-                    "ChatGPT needs synced history for direct search. You can still share the excerpts above.",
-                  )}
-                </p>
-              )}
-            </details>
           )}
         </>
       )}

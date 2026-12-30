@@ -15,8 +15,6 @@ const mock = vi.hoisted(() => ({
   copy: vi.fn(),
   open: vi.fn(),
   connect: vi.fn(),
-  ready: vi.fn(),
-  opener: vi.fn(),
   close: vi.fn(),
   login: vi.fn(),
   permissions: vi.fn(),
@@ -46,11 +44,7 @@ vi.mock("@/lib/utils/permission-flow", () => ({
   requestPermissionWithFlow: mock.permissions,
 }));
 vi.mock("@/lib/ai-tools-mcp", () => ({ connectAiTool: mock.connect }));
-vi.mock("@/lib/first-run/use-agent-handoff", () => ({
-  isHandoffReady: mock.ready,
-}));
 vi.mock("@/lib/open-external-url", () => ({ openExternalUrl: mock.open }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mock.opener }));
 vi.mock("@/lib/utils/window", () => ({ openSettingsWindow: vi.fn() }));
 vi.mock("posthog-js", () => ({ default: { capture: vi.fn() } }));
 
@@ -68,6 +62,7 @@ it.each(["Claude", "ChatGPT"])(
   async (name) => {
     render(<FirstQuestion handleNextSlide={mock.close} />);
     click(new RegExp(name));
+    expect(screen.queryByText(/search my history directly/i)).toBeNull();
     expect(mock.copy).not.toHaveBeenCalled();
     expect(mock.open).not.toHaveBeenCalled();
     click(/copy and open/i);
@@ -147,21 +142,6 @@ it("recovers from empty results and clipboard errors without opening an empty ch
   expect(mock.open).not.toHaveBeenCalled();
 });
 
-it("connects Claude before handing off a Screenpipe question", async () => {
-  mock.ready.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-  render(<FirstQuestion handleNextSlide={mock.close} />);
-  click(/Claude/);
-  fireEvent.click(screen.getByText("Search my history directly"));
-  click(/Connect Claude Desktop/);
-  await screen.findByText(/Use Screenpipe to check/);
-  expect(mock.connect).toHaveBeenCalledWith("claude");
-  click(/copy and open/i);
-  await waitFor(() => expect(mock.opener).toHaveBeenCalledOnce());
-  expect(decodeURIComponent(mock.opener.mock.calls[0][0])).toContain(
-    "claude://claude.ai/new?q=Use Screenpipe",
-  );
-});
-
 it("replays twice while signed in without mutating permissions or assistant configuration", async () => {
   render(<Replay close={mock.close} />);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -192,7 +172,7 @@ it("replays twice while signed in without mutating permissions or assistant conf
 });
 
 it.each(["Claude", "ChatGPT"])(
-  "offers synced search for %s only after setup",
+  "omits direct history setup for %s even with cloud sync enabled",
   async (name) => {
     mock.settings.mockReturnValue({
       dataSyncEnabled: true,
@@ -212,34 +192,11 @@ it.each(["Claude", "ChatGPT"])(
     });
     render(<FirstQuestion handleNextSlide={mock.close} />);
     click(new RegExp(name));
-    fireEvent.click(screen.getByText("Search my history directly"));
-    click(new RegExp("Open " + name + " setup"));
-    await screen.findByText("I connected it");
-    expect(mock.open).toHaveBeenCalledWith(
-      expect.stringContaining(
-        name === "Claude" ? "claude.ai/directory/" : "chatgpt.com/plugins/",
-      ),
-    );
-    expect(mock.desktop).not.toHaveBeenCalled();
-    click(/I connected it/);
-    click(/copy and open/i);
-    await waitFor(() => expect(mock.desktop).toHaveBeenCalledWith(name));
+    expect(screen.queryByText(/search my history directly/i)).toBeNull();
+    expect(screen.getByRole("button", { name: /sample day/i })).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /my recent activity/i }),
+    ).toBeVisible();
     expect(mock.connect).not.toHaveBeenCalled();
-    expect(mock.copy).toHaveBeenCalledWith(
-      expect.stringContaining("Use Screenpipe"),
-    );
-  },
-);
-it.each(["other", "test"])(
-  "does not offer cloud setup from a sync flag alone (%s)",
-  (account) => {
-    mock.settings.mockReturnValue({
-      dataSyncEnabled: true,
-      dataSyncAccountId: account,
-      user: { token: "fixture", id: "test", subscription_plan: "standard" },
-    });
-    render(<FirstQuestion handleNextSlide={mock.close} />);
-    click(/ChatGPT/);
-    expect(screen.queryByText("Open ChatGPT setup")).toBeNull();
   },
 );
