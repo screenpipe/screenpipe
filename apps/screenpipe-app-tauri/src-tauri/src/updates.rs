@@ -1527,6 +1527,20 @@ impl UpdatesManager {
                 }
             }
 
+            // Do this before adopting the version or stopping capture. The
+            // normal updater poll can retry the same offer after unlock.
+            #[cfg(target_os = "macos")]
+            if auto_update
+                && enterprise_route == EnterpriseUpdateRoute::Tauri
+                && crate::staged_update::defer_automatic_update()
+            {
+                crate::update_diagnostics::record(
+                    "automatic_update_deferred",
+                    &format!("target={} cause=locked_bundle_requires_authorization outcome=retry_on_next_check", update.version),
+                );
+                return Ok(false);
+            }
+
             // Cooldown gate: if this exact version recently failed to
             // download/install, don't auto-re-download it every 5 min. A
             // user-initiated check (`force`) always bypasses this so "click to

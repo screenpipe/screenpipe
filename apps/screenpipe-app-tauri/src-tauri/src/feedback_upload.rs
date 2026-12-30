@@ -1797,6 +1797,9 @@ mod tests {
                 .unwrap();
         for bundle in [&redacted, &unattended] {
             for expected in [
+                "staged_install_deferred",
+                "cause=bundle_replacement_requires_authorization",
+                "outcome=continue_without_install",
                 "installer_failed",
                 "os error 2",
                 "target=99.0.0",
