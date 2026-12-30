@@ -205,14 +205,33 @@
         "tab": "Compare",
         "groups": [
           {
+            "group": "Overview",
+            "pages": [
+              "compare"
+            ]
+          },
+          {
             "group": "Computer history and AI memory",
             "pages": [
+              "vs-chatgpt-computer-history",
               "vs-pieces",
               "vs-littlebird",
               "vs-omi",
               "vs-rewind",
               "vs-recall",
               "vs-limitless"
+            ]
+          },
+          {
+            "group": "Screen capture and SOPs",
+            "pages": [
+              "compare-screen-capture"
+            ]
+          },
+          {
+            "group": "Workflow discovery and task mining",
+            "pages": [
+              "compare-workflow-discovery"
             ]
           },
           {
