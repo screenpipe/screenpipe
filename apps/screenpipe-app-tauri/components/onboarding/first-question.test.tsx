@@ -66,7 +66,13 @@ it.each(["Claude", "ChatGPT"])(
     expect(mock.copy).not.toHaveBeenCalled();
     expect(mock.open).not.toHaveBeenCalled();
     click(/copy and open/i);
-    await waitFor(() => expect(mock.desktop).toHaveBeenCalledWith(name));
+    await waitFor(() =>
+      expect(mock.desktop).toHaveBeenCalledWith(
+        name,
+        mock.copy.mock.calls[0][0],
+      ),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(/paste/i);
     expect(mock.open).not.toHaveBeenCalled();
     expect(
       screen
@@ -120,6 +126,7 @@ it("only copies reviewed edits and never puts recordings in the URL", async () =
   await waitFor(() =>
     expect(mock.open).toHaveBeenCalledWith("https://chatgpt.com/"),
   );
+  expect(mock.desktop).toHaveBeenCalledWith("ChatGPT", null);
   expect(mock.copy.mock.calls[0][0]).toContain("Edited draft");
   expect(mock.copy.mock.calls[0][0]).toContain("Schedule a follow-up");
   expect(mock.copy.mock.calls[0][0]).not.toMatch(/Private|onboarding text/);
@@ -134,6 +141,7 @@ it("recovers from empty results and clipboard errors without opening an empty ch
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "No recent activity",
   );
+  mock.desktop.mockResolvedValueOnce(false);
   click(/sample day/i);
   click(/copy and open/i);
   expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -200,3 +208,31 @@ it.each(["Claude", "ChatGPT"])(
     expect(mock.connect).not.toHaveBeenCalled();
   },
 );
+
+it.each(["Claude", "ChatGPT"])(
+  "opens the sample draft in %s even when clipboard access fails",
+  async (name) => {
+    mock.copy.mockRejectedValueOnce(new Error("clipboard unavailable"));
+    render(<FirstQuestion handleNextSlide={mock.close} />);
+    click(new RegExp(name));
+    click(/copy and open/i);
+    await waitFor(() =>
+      expect(mock.desktop).toHaveBeenCalledWith(
+        name,
+        expect.stringContaining("invoice 4821"),
+      ),
+    );
+    expect(screen.getByRole("status")).not.toHaveTextContent(/copied/i);
+  },
+);
+
+it("offers a browser fallback when macOS accepted the launch but no chat appeared", async () => {
+  render(<FirstQuestion handleNextSlide={mock.close} />);
+  click(/Claude/);
+  click(/copy and open/i);
+  await screen.findByRole("status");
+  click(/open in browser/i);
+  await waitFor(() =>
+    expect(mock.open).toHaveBeenCalledWith("https://claude.ai/new"),
+  );
+});

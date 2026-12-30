@@ -1336,10 +1336,10 @@ async oauthStatus(integrationId: string, instance: string | null) : Promise<Resu
 }
 },
 /**
- * Launch only the two desktop assistants. Never pass clipboard data to open.
+ * Open a new chat. Only the fictional sample may be prefilled.
  */
-async openDesktopAssistant(assistant: string) : Promise<boolean> {
-    return await TAURI_INVOKE("open_desktop_assistant", { assistant });
+async openDesktopAssistant(assistant: string, samplePrompt: string | null) : Promise<boolean> {
+    return await TAURI_INVOKE("open_desktop_assistant", { assistant, samplePrompt });
 },
 /**
  * Open Google Calendar OAuth inside an in-app WebView.

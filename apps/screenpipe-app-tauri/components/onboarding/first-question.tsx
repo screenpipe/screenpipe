@@ -90,7 +90,9 @@ export default function FirstQuestion({
   const [mode, setMode] = useState<Mode>("sample");
   const [sources, setSources] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [opened, setOpened] = useState(false);
+  const [opened, setOpened] = useState<false | "desktop" | "browser" | "draft">(
+    false,
+  );
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -135,19 +137,33 @@ export default function FirstQuestion({
 
   const prompt = questionFor(mode, mode === "sample" ? sample : sources);
   const ready = mode !== "recent" || sources.some((text) => text.trim());
+  async function openBrowser() {
+    await openExternalUrl(
+      assistant === "Claude" ? "https://claude.ai/new" : "https://chatgpt.com/",
+    );
+    setOpened("browser");
+  }
+
   async function launch() {
     if (!assistant) return;
-    const result = await commands.copyTextToClipboard(prompt);
-    if (result.status !== "ok") throw new Error("copy");
-    // Never include captured content in a URL or submit a question automatically.
-    if (!(await commands.openDesktopAssistant(assistant).catch(() => false))) {
-      await openExternalUrl(
-        assistant === "Claude"
-          ? "https://claude.ai/new"
-          : "https://chatgpt.com/",
-      );
+    setOpened(false);
+    // Only the fixed sample may go into the launch URL. Real excerpts stay on the clipboard.
+    const samplePrompt = mode === "sample" ? prompt : null;
+    const copied = await commands
+      .copyTextToClipboard(prompt)
+      .then((result) => result.status === "ok")
+      .catch(() => false);
+    if (!copied && !samplePrompt) throw new Error("copy");
+    if (
+      await commands
+        .openDesktopAssistant(assistant, samplePrompt)
+        .catch(() => false)
+    ) {
+      setOpened(copied ? "desktop" : "draft");
+      return;
     }
-    setOpened(true);
+    if (!copied) throw new Error("copy");
+    await openBrowser();
   }
 
   return (
@@ -262,10 +278,14 @@ export default function FirstQuestion({
             ))}
           {ready && (
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {ui(
-                "Paste the question and excerpts in {app} to get your answer.",
-                { app: assistant },
-              )}
+              {mode === "sample"
+                ? ui("Review the draft in {app} before sending.", {
+                    app: assistant,
+                  })
+                : ui(
+                    "Paste the copied question and excerpts into a new chat in {app}.",
+                    { app: assistant },
+                  )}
             </p>
           )}
           {ready && (
@@ -298,12 +318,40 @@ export default function FirstQuestion({
             />
           )}
           {opened && (
-            <p role="status" className="flex gap-2 text-xs">
-              <Check size={15} />
-              {ui(
-                "Question copied. If the message is empty, paste it before sending.",
+            <div className="space-y-2 text-xs">
+              <p role="status" className="flex items-center gap-2">
+                <Check size={15} />
+                {opened === "draft"
+                  ? ui("Check the draft in {app} before sending.", {
+                      app: assistant,
+                    })
+                  : mode === "recent" || opened === "browser"
+                    ? ui("Question copied. Paste it in a new chat and send.")
+                    : ui(
+                        "Question copied. If the draft is empty, paste it before sending.",
+                      )}
+              </p>
+              {opened !== "browser" && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="underline underline-offset-2"
+                  onClick={() =>
+                    void run(async () => {
+                      if (
+                        opened === "draft" &&
+                        (await commands.copyTextToClipboard(prompt)).status !==
+                          "ok"
+                      )
+                        throw new Error("copy");
+                      await openBrowser();
+                    }, ui("Couldn’t copy or open the browser. Select the question and paste it manually."))
+                  }
+                >
+                  {ui("Open in browser")}
+                </button>
               )}
-            </p>
+            </div>
           )}
         </>
       )}

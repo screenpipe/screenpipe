@@ -5281,23 +5281,32 @@ pub async fn read_clipboard_text() -> Result<String, String> {
     Ok(clipboard.get_text().unwrap_or_default())
 }
 
-/// Launch only the two desktop assistants. Never pass clipboard data to open.
+/// Open a new chat. Only the fictional sample may be prefilled.
 #[tauri::command]
 #[specta::specta]
-pub async fn open_desktop_assistant(assistant: String) -> bool {
-    if !matches!(assistant.as_str(), "Claude" | "ChatGPT") {
-        return false;
-    }
+pub async fn open_desktop_assistant(assistant: String, sample_prompt: Option<String>) -> bool {
     #[cfg(target_os = "macos")]
     {
-        return tokio::process::Command::new("/usr/bin/open")
-            .args(["-a", &assistant])
-            .output()
-            .await
-            .is_ok_and(|out| out.status.success());
+        let (bundle, route) = match assistant.as_str() {
+            "Claude" => ("com.anthropic.claudefordesktop", "claude://claude.ai/new?q="),
+            "ChatGPT" => ("com.openai.codex", "codex://threads/new?prompt="),
+            _ => return false,
+        };
+        let draft = urlencoding::encode(sample_prompt.as_deref().unwrap_or_default());
+        let mut open = tokio::process::Command::new("/usr/bin/open");
+        open.args(["-b", bundle])
+            .arg(format!("{route}{draft}"))
+            .kill_on_drop(true);
+        matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), open.output()).await,
+            Ok(Ok(out)) if out.status.success()
+        )
     }
     #[cfg(not(target_os = "macos"))]
-    false
+    {
+        let _ = (assistant, sample_prompt);
+        false
+    }
 }
 
 /// Copy arbitrary text to the system clipboard (native API, works in Tauri webview).
