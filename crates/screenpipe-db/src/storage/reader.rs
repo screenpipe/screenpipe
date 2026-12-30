@@ -9,6 +9,18 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard};
 
+// Partial results are allowed only for archival of independent staged rows.
+// All user-facing reads (including previews) stay fail-closed.
+enum ReadMode {
+    Strict,
+    Preview(usize),
+    Archive,
+}
+
+fn is_invalid_frame_text(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::ColumnDecode { source, .. } if source.is::<std::str::Utf8Error>())
+}
+
 impl Projection {
     fn sqlite_columns(self) -> &'static str {
         match self {
@@ -238,7 +250,12 @@ impl DatabaseManager {
             return Ok(BTreeMap::new());
         };
         self.consistent_read(|| {
-            storage.read_with_preview(&self.pool, ids, Projection::Search, Some(chars))
+            storage.read_inner(
+                &self.pool,
+                ids,
+                Projection::Search,
+                ReadMode::Preview(chars),
+            )
         })
         .await
     }
@@ -371,21 +388,35 @@ impl HybridStorage {
         ids: &[i64],
         projection: Projection,
     ) -> Result<BTreeMap<i64, FramePayload>, sqlx::Error> {
-        self.read_with_preview(pool, ids, projection, None).await
+        self.read_inner(pool, ids, projection, ReadMode::Strict)
+            .await
     }
 
-    async fn read_with_preview(
+    pub(super) async fn read_for_archive(
+        self: &Arc<Self>,
+        pool: &SqlitePool,
+        ids: &[i64],
+    ) -> Result<BTreeMap<i64, FramePayload>, sqlx::Error> {
+        self.read_inner(pool, ids, Projection::All, ReadMode::Archive)
+            .await
+    }
+
+    async fn read_inner(
         self: &Arc<Self>,
         pool: &SqlitePool,
         ids: &[i64],
         projection: Projection,
-        preview_chars: Option<usize>,
+        mode: ReadMode,
     ) -> Result<BTreeMap<i64, FramePayload>, sqlx::Error> {
         if ids.is_empty() {
             return Ok(BTreeMap::new());
         }
         let token = self.read_token(pool).await?;
         let mut snapshot = super::snapshot::frame_snapshot(pool).await?;
+        let preview_chars = match mode {
+            ReadMode::Preview(chars) => Some(chars),
+            _ => None,
+        };
         debug_assert!(preview_chars.is_none() || projection == Projection::Search);
         let columns = match preview_chars {
             // Legacy records retained in SQLite can exceed even the response
@@ -417,23 +448,36 @@ impl HybridStorage {
             .fetch_all(&mut *snapshot)
             .await?;
         let mut out = BTreeMap::new();
+        let mut invalid_text = None;
         let mut files: HashMap<String, (String, String, String, String, Vec<(i64, i64)>)> =
             HashMap::new();
         for row in rows {
             let id: i64 = row.try_get("id")?;
             let generation: i64 = row.try_get("generation")?;
             if row.try_get::<&str, _>("state")? == "staged" {
-                out.insert(
-                    id,
-                    FramePayload {
+                let payload = || -> Result<FramePayload, sqlx::Error> {
+                    Ok(FramePayload {
                         id,
                         generation,
                         full_text: row.try_get("full_text")?,
                         accessibility_text: row.try_get("accessibility_text")?,
                         accessibility_tree_json: row.try_get("accessibility_tree_json")?,
                         text_json: row.try_get("text_json")?,
-                    },
-                );
+                    })
+                };
+                match payload() {
+                    Ok(value) => {
+                        out.insert(id, value);
+                    }
+                    Err(error)
+                        if matches!(mode, ReadMode::Archive) && is_invalid_frame_text(&error) =>
+                    {
+                        // No lossy conversion. The original bytes remain staged
+                        // and will be reconsidered on the next pass.
+                        invalid_text = Some(error);
+                    }
+                    Err(error) => return Err(error),
+                }
             } else {
                 let key: String = row.try_get("file_id")?;
                 let entry = files.entry(key).or_insert((
@@ -533,6 +577,12 @@ impl HybridStorage {
         }
         if !super::snapshot::in_snapshot(pool) {
             let _admission = token.admit(pool).await?;
+        }
+        // An invalid-only batch must not signal exhaustion to explicit drains.
+        if out.is_empty() {
+            if let Some(error) = invalid_text {
+                return Err(error);
+            }
         }
         Ok(out)
     }

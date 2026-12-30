@@ -245,7 +245,7 @@ async fn windows_smb_fresh_hybrid_init_reopens_same_generation() {
 }
 
 #[tokio::test]
-async fn privacy_completion_and_reader_leases_own_original_file_removal() {
+async fn privacy_replacement_and_reader_leases_own_original_file_removal() {
     let root = tempfile::tempdir().unwrap();
     let options = MigrationOptions {
         privacy: PrivacyPolicy {
@@ -259,7 +259,7 @@ async fn privacy_completion_and_reader_leases_own_original_file_removal() {
         .unwrap();
     seed(&db, 1, Some("secret"), Some("secret")).await;
     seed(&db, 2, Some("keep"), Some("keep")).await;
-    assert_eq!(db.seal_frame_payloads().await.unwrap(), 0);
+    assert_eq!(db.seal_frame_payloads().await.unwrap(), 2);
     for p in db
         .frame_payloads(&[1, 2], Projection::All)
         .await
@@ -272,6 +272,7 @@ async fn privacy_completion_and_reader_leases_own_original_file_removal() {
             .unwrap());
     }
     assert_eq!(db.seal_frame_payloads().await.unwrap(), 2);
+    db.reclaim_frame_payloads().await.unwrap();
     let original: String =
         sqlx::query_scalar("SELECT search_path FROM payload_files WHERE state='published'")
             .fetch_one(&db.pool)

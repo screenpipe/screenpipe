@@ -4,7 +4,7 @@
 use super::{names, TABLE};
 use crate::{
     storage::{
-        bulk::{codec, Kind, Record, Value, FILE_ROWS},
+        bulk::{codec, Kind, Record, Table, Value, FILE_ROWS},
         storage_error, sync_directory, HybridStorage,
     },
     DatabaseManager,
@@ -12,7 +12,11 @@ use crate::{
 use futures::TryStreamExt;
 use screenpipe_sqlite_coordinator::SqliteWritePool;
 use sqlx::{Connection, Row, SqlitePool, ValueRef};
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::{atomic::Ordering, Arc},
+};
 
 struct Encoded {
     id: i64,
@@ -50,7 +54,38 @@ pub(crate) async fn seal(
     pool: &SqlitePool,
     writer: &SqliteWritePool,
 ) -> Result<usize, sqlx::Error> {
-    Ok(seal_after(storage, pool, writer, None).await?.0)
+    // Prefer fresh records without decoding dirty files to check their
+    // neighbors. The writer attaches every edit within an existing range to
+    // its file, and the per-storage job lock serializes range publication.
+    let id: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM _bulk_element_rows INDEXED BY {} WHERE {}
+         AND _archive_file IS NULL AND ({})<=(SELECT record_limit FROM storage_metadata)
+         ORDER BY id LIMIT 1",
+        super::LIVE_INDEX,
+        super::LIVE_PREDICATE,
+        TABLE.all_bytes("")
+    )))
+    .fetch_optional(pool)
+    .await?;
+    let (count, _) = if let Some(id) = id {
+        rewrite(storage, pool, writer, id, None, TABLE.local_archive()).await?
+    } else {
+        // Explicit drains also consolidate complete ranges. Background
+        // reclamation visits dirty files regardless of fresh arrivals.
+        seal_after(storage, pool, writer, None).await?
+    };
+    Ok(count)
+}
+
+fn candidate_index(table: Table, required_surfaces: i64) -> (&'static str, &'static str) {
+    if table.eligible == "1" || required_surfaces == 0 {
+        (super::LIVE_INDEX, super::LIVE_PREDICATE)
+    } else {
+        (
+            super::SEALABLE_REDACTED_INDEX,
+            super::SEALABLE_REDACTED_PREDICATE,
+        )
+    }
 }
 
 // Only the exclusive offline owner carries a cursor across calls. Live
@@ -76,14 +111,7 @@ pub(crate) async fn seal_after(
             sqlx::query_as("SELECT required_surfaces,record_limit FROM storage_metadata")
                 .fetch_one(pool)
                 .await?;
-        let (index_name, predicate) = if required_surfaces == 0 {
-            (super::LIVE_INDEX, super::LIVE_PREDICATE)
-        } else {
-            (
-                super::SEALABLE_REDACTED_INDEX,
-                super::SEALABLE_REDACTED_PREDICATE,
-            )
-        };
+        let (index_name, predicate) = candidate_index(TABLE, required_surfaces);
         let lower = after.map_or_else(|| "1".to_owned(), |id| format!("id>{id}"));
         let id: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT id FROM _bulk_element_rows INDEXED BY {index_name} WHERE {predicate} AND {lower} AND ({})<=? ORDER BY id LIMIT 1",
@@ -96,21 +124,43 @@ pub(crate) async fn seal_after(
         let range: Option<(i64, i64, i64)> = sqlx::query_as("SELECT first_id,last_id,file_id FROM _bulk_element_ranges WHERE first_id=(SELECT max(first_id) FROM _bulk_element_ranges WHERE first_id<=?1) AND last_id>=?1")
             .bind(id).fetch_optional(pool).await?;
         if let Some((first, last, _)) = range {
-            if range_blocked(pool, first, last).await? {
+            if range_blocked(pool, first, last, TABLE).await? {
                 after = Some(last);
                 continue;
             }
         }
         // A concurrent edit invalidating publication is retried next tick,
         // rather than spinning over a stream of newly arriving records.
-        return rewrite(storage, pool, writer, id, range).await;
+        return rewrite(storage, pool, writer, id, range, TABLE).await;
     }
 }
 
-async fn range_blocked(pool: &SqlitePool, first: i64, last: i64) -> Result<bool, sqlx::Error> {
+async fn range_blocked(
+    pool: &SqlitePool,
+    first: i64,
+    last: i64,
+    table: Table,
+) -> Result<bool, sqlx::Error> {
+    if table.eligible != "1" {
+        if let Some(policy) = crate::storage::bulk::receipt_policy(pool).await? {
+            let pending: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM _bulk_element_lookup e WHERE e.id BETWEEN ? AND ?
+                 AND NOT EXISTS(SELECT 1 FROM _privacy_release r WHERE r.kind='elements'
+                 AND r.id=CAST(e.id AS TEXT) AND r.policy=?))",
+            )
+            .bind(first)
+            .bind(last)
+            .bind(policy)
+            .fetch_one(pool)
+            .await?;
+            if pending {
+                return Ok(true);
+            }
+        }
+    }
     sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS(SELECT 1 FROM elements WHERE id BETWEEN ? AND ? AND NOT ({}))",
-        TABLE.sealable()
+        table.sealable()
     )))
     .bind(first)
     .bind(last)
@@ -224,6 +274,7 @@ async fn rewrite(
     writer: &SqliteWritePool,
     id: i64,
     range: Option<(i64, i64, i64)>,
+    table: Table,
 ) -> Result<(usize, Option<i64>), sqlx::Error> {
     let _token = storage.read_token(pool).await?;
     let version: i64 = sqlx::query_scalar("SELECT version FROM _bulk_element_state")
@@ -234,7 +285,7 @@ async fn rewrite(
             .fetch_one(pool)
             .await?;
     let (first, last) = if let Some((first, last, _)) = range {
-        if range_blocked(pool, first, last).await? {
+        if range_blocked(pool, first, last, table).await? {
             return Ok((0, None));
         }
         (first, last)
@@ -275,21 +326,14 @@ async fn rewrite(
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT id,{} FROM elements WHERE id BETWEEN ? AND ? AND {lower} AND ({}) ORDER BY id LIMIT {FILE_ROWS}",
                 TABLE.all_bytes(""),
-                TABLE.eligible
+                table.eligible
             )))
             .bind(first)
             .bind(last)
             .fetch_all(pool)
             .await?
         } else {
-            let (index_name, predicate) = if policy.1 == 0 {
-                (super::LIVE_INDEX, super::LIVE_PREDICATE)
-            } else {
-                (
-                    super::SEALABLE_REDACTED_INDEX,
-                    super::SEALABLE_REDACTED_PREDICATE,
-                )
-            };
+            let (index_name, predicate) = candidate_index(table, policy.1);
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT id,{} FROM _bulk_element_rows INDEXED BY {index_name} WHERE {predicate} AND id BETWEEN ? AND ? AND {lower} ORDER BY id LIMIT {FILE_ROWS}",
                 TABLE.all_bytes("")
@@ -363,9 +407,11 @@ async fn rewrite(
     // Only mutations inside the range being published can invalidate it.
     // Retain the O(1) check when nothing changed; otherwise compare resident
     // generations, including tombstones and newly eligible gap inserts.
+    let sealable = table.sealable();
     let valid = current_policy == policy
         && (current == version
-            || resident_range_unchanged(&mut tx, first, last, &files, range.is_some()).await?);
+            || resident_range_unchanged(&mut tx, first, last, &files, range.is_some(), &sealable)
+                .await?);
     if !valid {
         for file in files {
             sqlx::query("UPDATE _bulk_files SET state='retired' WHERE id=?")
@@ -379,7 +425,7 @@ async fn rewrite(
     let selection = if range.is_some() {
         "1".into()
     } else {
-        format!("_archive_deleted=1 OR ({})", TABLE.sealable())
+        format!("_archive_deleted=1 OR ({sealable})")
     };
     let freed:i64=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COALESCE(SUM({}),0) FROM _bulk_element_rows WHERE id BETWEEN ? AND ? AND ({selection})",TABLE.all_bytes("")))).bind(first).bind(last).fetch_one(&mut *tx).await?;
     // Moving the same logical rows into Parquet does not edit their content.
@@ -443,10 +489,10 @@ async fn resident_range_unchanged(
     last: i64,
     files: &[Encoded],
     whole_range: bool,
+    sealable: &str,
 ) -> Result<bool, sqlx::Error> {
     let mut rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT id,_archive_generation,_archive_deleted,({}) AS sealable FROM _bulk_element_rows WHERE id BETWEEN ? AND ? ORDER BY id",
-        TABLE.sealable()
+        "SELECT id,_archive_generation,_archive_deleted,({sealable}) AS sealable FROM _bulk_element_rows WHERE id BETWEEN ? AND ? ORDER BY id"
     )))
     .bind(first).bind(last).fetch(&mut *conn);
     while let Some(row) = rows.try_next().await? {
@@ -478,9 +524,37 @@ pub(crate) async fn reclaim(
     pool: &SqlitePool,
     writer: &SqliteWritePool,
 ) -> Result<(), sqlx::Error> {
-    let range:Option<(i64,i64,i64)>=sqlx::query_as("SELECT r.first_id,r.last_id,r.file_id FROM _bulk_element_ranges r JOIN _bulk_files p ON p.id=r.file_id WHERE p.state='dirty' ORDER BY r.first_id LIMIT 1").fetch_optional(pool).await?;
-    if let Some(range) = range {
-        rewrite(storage, pool, writer, range.0, Some(range)).await?;
+    // A dirty range can still contain pending peers. Rotate even when its
+    // rewrite is deferred so we inspect only one archive per reclamation turn.
+    let cursor = &storage.bulk.last_dirty_element;
+    // Element edits shadow rows in place. Once at least half of an
+    // archive has overrides, their count pays for copying the survivors.
+    let range: Option<(i64, i64, i64, bool)> = sqlx::query_as(
+        "SELECT r.first_id,r.last_id,r.file_id,
+                2*(SELECT count(*) FROM _bulk_element_rows WHERE _archive_file=p.id)>=p.rows
+         FROM _bulk_files p
+         JOIN _bulk_element_ranges r ON p.id=r.file_id
+         WHERE p.state='dirty' AND p.id>? ORDER BY p.id LIMIT 1",
+    )
+    .bind(cursor.load(Ordering::Relaxed))
+    .fetch_optional(pool)
+    .await?;
+    cursor.store(range.map_or(0, |r| r.2), Ordering::Relaxed);
+    if let Some((first, last, file, coalesced)) = range {
+        let table = if coalesced {
+            TABLE.local_archive()
+        } else {
+            TABLE
+        };
+        rewrite(
+            storage,
+            pool,
+            writer,
+            first,
+            Some((first, last, file)),
+            table,
+        )
+        .await?;
     }
     let permit = writer.lock().await?;
     // Force the narrow partial index: installed databases can have stale

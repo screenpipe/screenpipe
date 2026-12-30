@@ -458,7 +458,7 @@ async fn element_publication_ignores_new_captures_but_rejects_changed_range_memb
                 }).await.unwrap());
             db.execute_raw_sql_write("INSERT INTO frames(id,timestamp,full_text) VALUES(1,'2026-09-17','pending frame'); INSERT INTO elements(id,frame_id,source,role,text,redacted_at) VALUES(10,1,'accessibility','AXText','ten',1),(20,1,'accessibility','AXText','twenty',1)").await.unwrap();
             if archived {
-                assert_eq!(db.seal_payloads().await.unwrap(), 2);
+                assert_eq!(elements::seal(db.storage.as_ref().unwrap(), &db.pool, &db.coordinated_writer()).await.unwrap(), 2);
                 db.execute_raw_sql_write("UPDATE elements SET text='restaged ten' WHERE id=10").await.unwrap();
             }
             let storage = db.storage.as_ref().unwrap();
@@ -471,14 +471,17 @@ async fn element_publication_ignores_new_captures_but_rejects_changed_range_memb
                 held.wait();
             }));
             let sealing = db.clone();
-            let task = tokio::spawn(async move { sealing.seal_payloads().await });
+            let task = tokio::spawn(async move {
+                elements::seal(sealing.storage.as_ref().unwrap(), &sealing.pool, &sealing.coordinated_writer()).await
+            });
             tokio::time::timeout(Duration::from_secs(10), encoded.notified()).await.unwrap();
             // The archive is fully encoded while the writer remains available.
             db.execute_raw_sql_write(mutation).await.unwrap();
             let expected = db.query_raw_sql("SELECT id,text,redacted_at FROM elements ORDER BY id").await.unwrap();
             pause.release();
             let count = task.await.unwrap().unwrap();
-            assert_eq!(count, if mutation.contains("VALUES(30,") || (!archived && mutation.contains("private gap")) { 2 } else { 0 }, "archived={archived}; {mutation}");
+            // A pending gap insert is now also a member of a fresh local batch.
+            assert_eq!(count, if mutation.contains("VALUES(30,") { 2 } else { 0 }, "archived={archived}; {mutation}");
             *storage.bulk.element_publish_hook.lock().unwrap() = None;
             assert_eq!(db.query_raw_sql("SELECT id,text,redacted_at FROM elements ORDER BY id").await.unwrap(), expected);
             while db.seal_payloads().await.unwrap() != 0 {}
@@ -542,7 +545,18 @@ async fn frame_elements_skip_unrelated_rows_in_sparse_archives() {
     )
     .await
     .unwrap();
-    assert_eq!(db.seal_payloads().await.unwrap(), 5);
+    // Offline conversion still produces sparse ranges with resident neighbors.
+    assert_eq!(
+        elements::seal_after(
+            db.storage.as_ref().unwrap(),
+            &db.pool,
+            &db.coordinated_writer(),
+            None
+        )
+        .await
+        .unwrap(),
+        (5, Some(30005))
+    );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM _bulk_element_rows WHERE frame_id=2 AND _archive_file IS NOT NULL"
@@ -1141,5 +1155,108 @@ async fn element_sealing_uses_partial_index_without_scanning_unredacted_rows() {
         .await
         .unwrap();
     assert_eq!((sealed, cursor), (0, Some(10)));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn local_bulk_archives_keep_pending_receipts_private_and_batch_edits() {
+    let root = tempfile::tempdir().unwrap();
+    let mut db = Arc::new(
+        DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
+            .await
+            .unwrap(),
+    );
+    db.configure_release(&crate::privacy_release::ReleasePolicy {
+        identity: "local-bulk-test".into(),
+        text: true,
+        images: false,
+    })
+    .await
+    .unwrap();
+    db.execute_raw_sql_write(
+        "INSERT INTO frames(id,timestamp) VALUES(1,'2026-09-11');
+         INSERT INTO audio_chunks(id,file_path) VALUES(1,'test.wav');
+         INSERT INTO audio_transcriptions(id,audio_chunk_id,offset_index,timestamp,transcription)
+            VALUES(1,1,0,'2026-09-11','transcript');
+         WITH ids(id) AS (VALUES(1),(2),(3),(4))
+         INSERT INTO elements(id,frame_id,source,role,text,redacted_at)
+            SELECT id,1,'accessibility','AXText','private',1 FROM ids;
+         WITH ids(id) AS (VALUES(1),(2),(3),(4))
+         INSERT INTO ui_events(id,timestamp,event_type,text_content,redacted_at)
+            SELECT id,'2026-09-11','text','private',1 FROM ids;",
+    )
+    .await
+    .unwrap();
+    while db.seal_payloads().await.unwrap() != 0 {}
+    let files: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT table_name,rows FROM _bulk_files WHERE state='published' ORDER BY table_name",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        files,
+        vec![
+            ("audio_transcriptions".into(), 1),
+            ("elements".into(), 4),
+            ("ui_events".into(), 4)
+        ]
+    );
+    let mut protected = db.protected_reads().await.unwrap();
+    let visible = "SELECT text FROM elements UNION ALL SELECT text_content FROM ui_events";
+    assert!(sqlx::query(visible)
+        .fetch_all(&protected.pool)
+        .await
+        .unwrap()
+        .is_empty());
+    // Old redacted_at timestamps survive a change of policy. Only current
+    // receipts can indicate that these files are done processing.
+    // First release one peer. Reopen before reaching the half-file
+    // compaction point, then finish the remaining checks.
+    for (batch, released, dirty) in [(1, 2, 2), (1, 4, 0), (2, 8, 0)] {
+        for (kind, column) in [("elements", "text"), ("input", "text_content")] {
+            let jobs = db.release_pending(kind, batch).await.unwrap();
+            assert_eq!(jobs.len(), batch as usize);
+            for job in jobs {
+                let mut values = job.values.clone();
+                assert_eq!(values[column].as_deref(), Some("private"));
+                values.insert(column.into(), Some("safe".into()));
+                assert!(
+                    db.publish_release(&job, &values).await.unwrap(),
+                    "kind={kind} id={}",
+                    job.id
+                );
+            }
+        }
+        while db.seal_payloads().await.unwrap() != 0 {}
+        db.reclaim_frame_payloads().await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM _bulk_files WHERE state='dirty'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap(),
+            dirty
+        );
+        if dirty != 0 {
+            db.close().await;
+            drop(protected);
+            drop(db);
+            db = Arc::new(
+                DatabaseManager::new(
+                    root.path().join("db.sqlite").to_str().unwrap(),
+                    Default::default(),
+                )
+                .await
+                .unwrap(),
+            );
+            protected = db.protected_reads().await.unwrap();
+        }
+        let visible_rows: Vec<String> = sqlx::query_scalar(visible)
+            .fetch_all(&protected.pool)
+            .await
+            .unwrap();
+        assert_eq!(visible_rows, vec!["safe"; released]);
+    }
+    db.verify_storage().await.unwrap();
     db.close().await;
 }

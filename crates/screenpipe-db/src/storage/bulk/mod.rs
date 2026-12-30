@@ -22,7 +22,10 @@ pub(super) use lifecycle::export;
 pub(super) use schema::{
     bootstrap, bootstrap_in_place, ensure_cleanup_indexes, finish_indexes, upgrade_recording,
 };
-use std::sync::{atomic::AtomicUsize, Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicI64, AtomicUsize},
+    Arc, Mutex,
+};
 
 pub const CAPABILITY: &str = "parquet-bulk-v1";
 pub const FILE_ROWS: usize = 32_768;
@@ -112,7 +115,34 @@ pub(super) static TABLES: &[Table] = &[
       eligible: "1", fts: &[], fts_condition: "1" },
 ];
 
+// A previous policy's redacted_at can survive a policy change. It must
+// not make every edit during reprocessing look like the last one. Older
+// databases and offline conversion may have no release schema at all.
+async fn receipt_policy(pool: &sqlx::SqlitePool) -> Result<Option<String>, sqlx::Error> {
+    let installed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('_privacy_policy') WHERE name='receipt_key')",
+    ).fetch_one(pool).await?;
+    if !installed {
+        return Ok(None);
+    }
+    sqlx::query_scalar(
+        "SELECT CAST(receipt_key AS TEXT) FROM _privacy_policy WHERE text_required=1",
+    )
+    .fetch_optional(pool)
+    .await
+}
+
 impl Table {
+    // The original eligibility expressions are part of the v1 manifest and
+    // still apply to offline conversion and dirty-file consolidation. Moving
+    // resident data to local files neither issues nor changes a PII receipt.
+    fn local_archive(mut self) -> Self {
+        if matches!(self.name, "elements" | "ui_events" | "audio_transcriptions") {
+            self.eligible = "1";
+        }
+        self
+    }
+
     // An encoder bound selects work; it cannot reject valid resident history.
     fn sealable(&self) -> String {
         format!(
@@ -209,6 +239,8 @@ impl Record {
 pub(crate) struct Runtime {
     cache: cache::Cache,
     statements: AtomicUsize,
+    last_dirty_element: AtomicI64,
+    last_dirty_bulk: AtomicI64,
     element_frames: Mutex<Option<(String, Arc<std::collections::HashMap<i64, Vec<usize>>>)>>,
     #[cfg(test)]
     decode_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,

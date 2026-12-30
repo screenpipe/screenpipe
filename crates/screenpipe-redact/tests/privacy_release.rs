@@ -231,6 +231,111 @@ async fn hybrid_sealing_preserves_receipts_and_owner_close_drains_protected_pool
 }
 
 #[tokio::test]
+async fn hybrid_pending_archive_stays_private_across_restart_and_reseal() {
+    use screenpipe_db::storage::Projection;
+
+    const CUTOFF: &str = "2026-01-01T00:00:00Z";
+    async fn assert_hidden(reader: &Arc<DatabaseManager>) {
+        assert!(reader
+            .frame_payloads(&[1], Projection::All)
+            .await
+            .unwrap()
+            .is_empty());
+        let page = reader
+            .release_export_page("frames", 0, CUTOFF, 1)
+            .await
+            .unwrap();
+        assert_eq!(page.rows, serde_json::json!([]));
+        assert_eq!(page.sequence, 0);
+        let refreshed = reader
+            .refresh_release_export_selection("frames", &["1".into()])
+            .await
+            .unwrap();
+        assert_eq!(refreshed, serde_json::json!([]));
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let policy = ReleasePolicy {
+        identity: "hybrid:v1".into(),
+        text: true,
+        images: false,
+    };
+    let db = Arc::new(
+        DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
+            .await
+            .unwrap(),
+    );
+    db.configure_release(&policy).await.unwrap();
+    db.execute_raw_sql_write(
+        r#"INSERT INTO frames(id,timestamp,full_text,accessibility_tree_json)
+           VALUES(1,'2026-10-14T10:00:00Z','private text','[{"text":"private detail"}]')"#,
+    )
+    .await
+    .unwrap();
+    assert_eq!(db.seal_frame_payloads().await.unwrap(), 1);
+    assert_hidden(&db.protected_reads().await.unwrap()).await;
+    db.close().await;
+    drop(db);
+
+    let db = Arc::new(
+        DatabaseManager::new(
+            root.path().join("db.sqlite").to_str().unwrap(),
+            Default::default(),
+        )
+        .await
+        .unwrap(),
+    );
+    db.configure_release(&policy).await.unwrap();
+    let reader = db.protected_reads().await.unwrap();
+    assert_hidden(&reader).await;
+    let job = db.release_pending("frames", 1).await.unwrap().remove(0);
+    assert_eq!(job.values["full_text"].as_deref(), Some("private text"));
+    assert_eq!(
+        job.values["accessibility_tree_json"].as_deref(),
+        Some(r#"[{"text":"private detail"}]"#)
+    );
+    let mut values = job.values.clone();
+    values.insert("full_text".into(), Some("safe text".into()));
+    values.insert(
+        "accessibility_tree_json".into(),
+        Some(r#"[{"text":"safe detail"}]"#.into()),
+    );
+    assert!(db.publish_release(&job, &values).await.unwrap());
+    assert_eq!(db.seal_frame_payloads().await.unwrap(), 1);
+
+    let payloads = reader.frame_payloads(&[1], Projection::All).await.unwrap();
+    assert_eq!(payloads[&1].full_text, values["full_text"]);
+    assert_eq!(
+        payloads[&1].accessibility_tree_json,
+        values["accessibility_tree_json"]
+    );
+    let token = db.storage_export_token().await.unwrap();
+    let page = reader
+        .release_export_page("frames", 0, CUTOFF, 1)
+        .await
+        .unwrap();
+    assert_eq!(page.rows[0]["text"], "safe text");
+    assert_eq!(page.rows[0]["accessibility_tree"][0]["text"], "safe detail");
+    assert_eq!(
+        db.refresh_release_export_selection("frames", &["1".into()])
+            .await
+            .unwrap(),
+        page.rows
+    );
+    assert!(token.admit(&db.pool).await.is_ok());
+
+    db.configure_release(&ReleasePolicy {
+        identity: "hybrid:v2".into(),
+        ..policy
+    })
+    .await
+    .unwrap();
+    assert!(token.admit(&db.pool).await.is_err());
+    assert_hidden(&reader).await;
+    db.close().await;
+}
+
+#[tokio::test]
 async fn image_queue_filters_age_before_limit_during_continuous_capture() {
     let (_root, db) = database().await;
     db.execute_raw_sql_write("INSERT INTO frames(id,timestamp,name) VALUES(1,'2020-01-01T00:00:00Z','old.png'); WITH RECURSIVE ids(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM ids WHERE n<50) INSERT INTO frames(id,timestamp,name) SELECT n,strftime('%Y-%m-%dT%H:%M:%fZ','now'),'fresh.png' FROM ids").await.unwrap();
@@ -1229,6 +1334,17 @@ async fn bulk_release_can_seal_without_revoking_and_edits_still_revoke() {
     .await
     .unwrap();
     db.execute_raw_sql_write("INSERT INTO frames(id,timestamp,full_text) VALUES(1,'2026-10-14T10:00:00Z','safe'); INSERT INTO audio_chunks(id,file_path) VALUES(1,'test.wav'); INSERT INTO audio_transcriptions(id,audio_chunk_id,offset_index,timestamp,transcription,device) VALUES(1,1,0,'2026-10-14T10:00:00Z','safe audio','test'); INSERT INTO ui_events(id,timestamp,event_type,text_content) VALUES(1,'2026-10-14T10:00:00Z','text','safe input'); INSERT INTO elements(id,frame_id,source,role,text) VALUES(1,1,'accessibility','AXText','safe element')").await.unwrap();
+    // Local compression alone must not authorize an Enterprise input upload.
+    while db.seal_payloads().await.unwrap() != 0 {}
+    let protected = db.protected_reads().await.unwrap();
+    assert_eq!(
+        protected
+            .release_export_page("input", 0, "2026-01-01", 1)
+            .await
+            .unwrap()
+            .rows,
+        serde_json::json!([])
+    );
     for kind in ["frames", "audio", "input", "elements"] {
         let job = db.release_pending(kind, 1).await.unwrap().remove(0);
         assert!(db.publish_release(&job, &job.values).await.unwrap());
