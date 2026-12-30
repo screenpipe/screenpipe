@@ -339,6 +339,7 @@ fn build_notification_panel() {
     let lib_path = out_dir.join("libnotification_panel.a");
 
     println!("cargo:rerun-if-changed=swift/notification_panel.swift");
+    println!("cargo:rerun-if-changed=swift/assistant_panel.swift");
     println!("cargo:rerun-if-changed=swift/UILocalization.swift");
 
     if !swift_src.exists() {
@@ -381,6 +382,7 @@ fn build_notification_panel() {
         ])
         .arg(&lib_path)
         .arg(&swift_src)
+        .arg("swift/assistant_panel.swift")
         .arg("swift/UILocalization.swift")
         .output()
         .expect("failed to run swiftc for notification_panel");
@@ -426,6 +428,7 @@ void notif_free_string(char* ptr) { if (ptr) free(ptr); }
 int inbox_toggle(const char* json) { (void)json; return -2; }
 void inbox_update(const char* json) { (void)json; }
 void inbox_hide(void) {}
+int sp_assistant_panel(int op, int x, int y, const char *text) { return 0; }
 "#,
     )
     .expect("failed to write notification panel stub");

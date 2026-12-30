@@ -1736,7 +1736,7 @@ pub fn fill_assistant_draft(
         return false;
     }
     #[cfg(target_os = "macos")]
-    return macos::fill_draft(assistant, snapshot, prompt, &mut guide).is_some();
+    return macos::fill_draft(assistant, Some(snapshot), prompt, &mut guide).is_some();
     #[cfg(target_os = "linux")]
     return linux::fill_draft(assistant, snapshot, prompt, &mut guide).is_some();
     #[cfg(target_os = "windows")]
@@ -1795,3 +1795,15 @@ pub fn foreground_frame() -> Option<(u32, [f64; 4])> {
 
 mod draft_steps;
 use draft_steps::draft_steps;
+
+#[cfg(target_os = "macos")]
+pub fn fill_native_composer(
+    assistant: &str,
+    prompt: &str,
+    mut guide: impl FnMut(Option<[f64; 4]>) -> bool,
+) -> bool {
+    matches!(assistant, "Claude" | "ChatGPT")
+        && !prompt.is_empty()
+        && prompt.len() <= 2048
+        && cidre::objc::ar_pool(|| macos::fill_draft(assistant, None, prompt, &mut guide).is_some())
+}

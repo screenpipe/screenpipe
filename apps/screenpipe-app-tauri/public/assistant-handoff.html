@@ -132,7 +132,7 @@
       <img src="/images/onboarding-mark.svg" alt="" />
     </button>
     <div role="status">Opening chat…</div>
-    <button>Stay here</button>
+    <button aria-label="Dismiss guide">×</button>
   </main>
   <script>
     const pill = window.__TAURI__.webviewWindow.getCurrentWebviewWindow();
@@ -140,6 +140,9 @@
     window.statusLine = (message) => {
       if (text.textContent === message) return;
       text.textContent = message;
+      const dismiss = document.querySelector("main > button:last-child");
+      dismiss.textContent = message.startsWith("Returning") ? "Cancel return" : "×";
+      dismiss.setAttribute("aria-label", message.startsWith("Returning") ? "Cancel return" : "Dismiss guide");
       document
         .querySelector("main")
         .toggleAttribute("data-writing", message.startsWith("Typing"));

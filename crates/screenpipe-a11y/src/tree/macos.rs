@@ -3776,7 +3776,7 @@ mod tests {
 
 pub(super) fn fill_draft(
     assistant: &str,
-    snapshot: &TreeSnapshot,
+    snapshot: Option<&TreeSnapshot>,
     prompt: &str,
     guide: &mut dyn FnMut(Option<[f64; 4]>) -> bool,
 ) -> Option<()> {
@@ -3786,7 +3786,7 @@ pub(super) fn fill_draft(
     } else {
         "com.openai.codex"
     };
-    if name != snapshot.app_name || bundle.as_deref()? != expected {
+    if snapshot.is_some_and(|s| name != s.app_name) || bundle.as_deref()? != expected {
         return None;
     }
     let mut field = app.focused_ui_element().ok()?;
@@ -3795,7 +3795,6 @@ pub(super) fn fill_draft(
         "AXTextArea" | "AXTextField"
     ) || field.pid().ok()? != pid
         || !get_string_attr(&field, ax::attr::value())?.is_empty()
-        || !field.is_settable(ax::attr::selected_text()).ok()?
     {
         return None;
     }
@@ -3813,6 +3812,12 @@ pub(super) fn fill_draft(
     if !known || crate::platform::macos::get_focused_pid_fresh()? != pid {
         return None;
     }
+    let insert = field
+        .is_settable(ax::attr::selected_text())
+        .unwrap_or(false);
+    if !insert && !field.is_settable(ax::attr::value()).unwrap_or(false) {
+        return None;
+    }
     // Animate the question, then insert each source as a unit. Abort on
     // any user edit, focus change, or editor that can't confirm the last write.
     let mut written = String::new();
@@ -3827,10 +3832,16 @@ pub(super) fn fill_draft(
         {
             return None;
         }
-        field
-            .set_attr(ax::attr::selected_text(), &cf::String::from_str(piece))
-            .ok()?;
         written.push_str(piece);
+        if insert {
+            field
+                .set_attr(ax::attr::selected_text(), &cf::String::from_str(piece))
+                .ok()?;
+        } else {
+            field
+                .set_attr(ax::attr::value(), &cf::String::from_str(&written))
+                .ok()?;
+        }
         std::thread::sleep(Duration::from_millis(if piece.len() == 1 {
             32
         } else {

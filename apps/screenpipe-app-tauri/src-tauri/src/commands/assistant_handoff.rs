@@ -33,6 +33,7 @@ fn same_assistant(s: &TreeSnapshot, assistant: &str) -> bool {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn overlay(source: &WebviewWindow) -> tauri::Result<WebviewWindow> {
     let app = source.app_handle();
     let builder = tauri::WebviewWindowBuilder::new(
@@ -52,35 +53,28 @@ fn overlay(source: &WebviewWindow) -> tauri::Result<WebviewWindow> {
     .always_on_top_gated(true)
     .visible_on_all_workspaces_gated(true)
     .focused_gated(false);
-    let pill = builder.build()?;
+    builder.build()
+}
+
+#[cfg(not(target_os = "macos"))]
+type Pill = WebviewWindow;
+#[cfg(target_os = "macos")]
+mod native_panel;
+#[cfg(target_os = "macos")]
+use native_panel::Pill;
+
+fn alive(pill: &Pill) -> bool {
     #[cfg(target_os = "macos")]
-    {
-        let win = pill.clone();
-        pill.run_on_main_thread(move || {
-            use objc::{msg_send, sel, sel_impl};
-            use tauri_nspanel::{
-                cocoa::base::id,
-                objc_foundation::INSObject,
-                raw_nspanel::{object_setClass, RawNSPanel},
-            };
-            if let Ok(ptr) = win.ns_window() {
-                // Same native class transition as Search. An ordinary NSWindow
-                // can remain on the originating desktop even with all-Spaces flags.
-                unsafe {
-                    let ns = ptr as id;
-                    let class: id = msg_send![RawNSPanel::class(), class];
-                    object_setClass(ns, class);
-                    let style: usize = msg_send![ns, styleMask];
-                    let _: () = msg_send![ns,setStyleMask:style | 128usize];
-                    crate::window::ns::set_level_gated(ns, 1002);
-                    crate::window::ns::set_collection_behavior_gated(ns, 257);
-                    let _: () = msg_send![ns,setHidesOnDeactivate:false];
-                    let _: () = msg_send![ns,setBecomesKeyOnlyIfNeeded:true];
-                }
-            }
-        })?;
-    }
-    Ok(pill)
+    return pill.command(7, 0, 0);
+    #[cfg(not(target_os = "macos"))]
+    return pill.app_handle().get_webview_window(LABEL).is_some();
+}
+
+fn status(pill: &Pill, msg: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    return pill.status(msg);
+    #[cfg(not(target_os = "macos"))]
+    return pill.eval(format!("window.statusLine?.('{msg}')")).is_ok();
 }
 
 mod placement;
@@ -94,7 +88,7 @@ struct Anchor {
     field: Option<[f64; 4]>,
 }
 impl Anchor {
-    fn move_to(&mut self, pill: &WebviewWindow, to: (i32, i32), steps: u32) -> tauri::Result<()> {
+    fn move_to(&mut self, pill: &Pill, to: (i32, i32), steps: u32) -> tauri::Result<()> {
         let from = self.point.unwrap_or(to);
         if self.point == Some(to) {
             return Ok(());
@@ -102,7 +96,9 @@ impl Anchor {
         for i in 1..=steps {
             let (px, py) = placement::glide(from, to, i as f64 / steps as f64);
             #[cfg(target_os = "macos")]
-            pill.set_position(tauri::LogicalPosition::new(px as f64, py as f64))?;
+            if !pill.command(1, px, py) {
+                return Ok(());
+            }
             #[cfg(not(target_os = "macos"))]
             pill.set_position(tauri::PhysicalPosition::new(px, py))?;
             if i < steps {
@@ -112,8 +108,8 @@ impl Anchor {
         self.point = Some(to);
         Ok(())
     }
-    fn guide(&mut self, pill: &WebviewWindow, field: Option<[f64; 4]>) -> bool {
-        if pill.app_handle().get_webview_window(LABEL).is_none() {
+    fn guide(&mut self, pill: &Pill, field: Option<[f64; 4]>) -> bool {
+        if !alive(pill) {
             return false;
         }
         if let (Some(b), Some((area, scale))) = (field, self.area) {
@@ -125,14 +121,17 @@ impl Anchor {
         }
         true
     }
-    fn hide(&mut self, pill: &WebviewWindow) {
+    fn hide(&mut self, pill: &Pill) {
         if self.last.take().is_some() {
             self.point = None;
             self.field = None;
+            #[cfg(target_os = "macos")]
+            pill.command(3, 0, 0);
+            #[cfg(not(target_os = "macos"))]
             let _ = pill.hide();
         }
     }
-    fn update(&mut self, pill: &WebviewWindow, frame: [f64; 4]) -> tauri::Result<()> {
+    fn update(&mut self, pill: &Pill, frame: [f64; 4]) -> tauri::Result<()> {
         if self.last == Some(frame) {
             return Ok(());
         }
@@ -177,19 +176,7 @@ impl Anchor {
         self.move_to(pill, point, 1)?;
         if self.last.is_none() {
             #[cfg(target_os = "macos")]
-            {
-                // Show above a fullscreen assistant without making Screenpipe key.
-                let win = pill.clone();
-                pill.run_on_main_thread(move || {
-                    use objc::{msg_send, sel, sel_impl};
-                    if let Ok(ptr) = win.ns_window() {
-                        let ns = ptr as tauri_nspanel::cocoa::base::id;
-                        unsafe {
-                            let _: () = msg_send![ns, orderFrontRegardless];
-                        }
-                    }
-                })?;
-            }
+            pill.command(2, 0, 0);
             #[cfg(not(target_os = "macos"))]
             pill.show()?;
         }
@@ -211,7 +198,12 @@ pub(super) async fn launch(source: WebviewWindow, assistant: String, prompt: Str
         return false;
     }
     // Prepare the hidden panel before launching the other Space.
+    #[cfg(not(target_os = "macos"))]
     let panel = overlay(&source);
+    #[cfg(target_os = "macos")]
+    let Some(pill) = Pill::reserve(source.clone()) else {
+        return false;
+    };
     let claude = assistant == "Claude";
     let web = if claude {
         "https://claude.ai/new"
@@ -243,32 +235,40 @@ pub(super) async fn launch(source: WebviewWindow, assistant: String, prompt: Str
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let native = false;
     if !native && app.opener().open_url(web, None::<&str>).is_err() {
+        #[cfg(not(target_os = "macos"))]
         if let Ok(pill) = panel {
             let _ = pill.destroy();
         }
         return false;
     }
-    let Ok(pill) = panel else {
-        return true;
+    #[cfg(not(target_os = "macos"))]
+    let (pill, guard) = {
+        let Ok(pill) = panel else {
+            return true;
+        };
+        let origin = source.clone();
+        pill.once("back-to-screenpipe", move |_| focus_window(&origin));
+        (pill.clone(), pill)
     };
-    let origin = source.clone();
-    pill.once("back-to-screenpipe", move |_| focus_window(&origin));
-    let guard = pill.clone();
     if std::thread::Builder::new()
         .name("first-question".into())
         .spawn(move || {
+            #[cfg(target_os = "macos")]
+            pill.command(0, 0, 0);
             monitor(&source, &pill, &assistant, &prompt);
+            #[cfg(not(target_os = "macos"))]
             let _ = pill.destroy();
         })
         .is_err()
     {
+        #[cfg(not(target_os = "macos"))]
         let _ = guard.destroy();
     }
     true
 }
 
-// App identity only controls the generic pill. Draft insertion and answer
-// detection still require the privacy-filtered accessibility snapshot.
+// Native identity permits positioning the guide. Writing also requires the
+// recording filters and an independently verified empty composer.
 fn native_target(assistant: &str) -> Option<u32> {
     #[cfg(target_os = "macos")]
     return objc2::rc::autoreleasepool(|_| {
@@ -290,7 +290,7 @@ fn native_target(assistant: &str) -> Option<u32> {
     }
 }
 
-fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt: &str) {
+fn monitor(source: &WebviewWindow, pill: &Pill, assistant: &str, prompt: &str) {
     let start = Instant::now();
     let Ok(Some(settings)) = crate::store::SettingsStore::get(source.app_handle()) else {
         return;
@@ -336,7 +336,7 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
             } else {
                 remaining
             });
-            if pill.app_handle().get_webview_window(LABEL).is_none() {
+            if !alive(pill) {
                 return;
             }
             if let Some(pid) = owner {
@@ -382,6 +382,26 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
                 (assistant=="ChatGPT" && app_name.eq_ignore_ascii_case("Codex")) ||
                 screenpipe_a11y::url_filter::is_known_browser(&app_name)
         );
+        #[cfg(target_os = "macos")]
+        if eligible
+            && active()
+            && target.is_some()
+            && owner == target
+            && start.elapsed() >= Duration::from_millis(850)
+            && !attempted
+            && start.elapsed() < Duration::from_secs(15)
+        {
+            drafted = screenpipe_a11y::tree::fill_native_composer(assistant, prompt, |field| {
+                if !attempted {
+                    status(pill, "Typing your question…");
+                    attempted = true;
+                }
+                anchor.guide(pill, field) && alive(pill)
+            });
+            if drafted {
+                status(pill, "Review your question and send");
+            }
+        }
         let snapshot = if eligible && active() {
             walker.walk_focused_window().ok()
         } else {
@@ -396,10 +416,12 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
                 } else {
                     let msg = if drafted {
                         "Review your question and send"
+                    } else if !attempted && start.elapsed() < Duration::from_secs(15) {
+                        "Click the empty message box"
                     } else {
                         "Paste the question and send"
                     };
-                    let _ = pill.eval(format!("window.statusLine?.('{msg}')"));
+                    status(pill, msg);
                 }
                 progress = progress::Progress::default();
                 continue;
@@ -476,6 +498,7 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
         {
             editing = true;
         }
+        #[cfg(not(target_os = "macos"))]
         if !attempted
             && !matched
             && !stop
@@ -487,7 +510,7 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
             if fill_assistant_draft(assistant, &s, prompt, |field| {
                 if !started {
                     started = true;
-                    let _ = pill.eval("window.statusLine?.('Typing your question…')");
+                    status(pill, "Typing your question…");
                 }
                 anchor.guide(pill, field)
             }) {
@@ -509,6 +532,7 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
         if state == "return" {
             if active()
                 && pill.is_visible().unwrap_or(false)
+                && alive(pill)
                 && foreground_frame().map(|v| v.0) == owner
             {
                 let _ = source.eval("window.dispatchEvent(new Event('screenpipe-first-answer'))");
@@ -519,11 +543,13 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
         let msg = match state {
             "countdown" => "Returning to Screenpipe…",
             "waiting" => "Waiting for the answer…",
-            _ if matched || drafted => "Review your question and send",
-            _ if start.elapsed() > Duration::from_secs(6) => "Paste the question and send",
-            _ => "Preparing your question…",
+            _ if drafted || (matched && editing) => "Review your question and send",
+            _ if attempted || start.elapsed() > Duration::from_secs(15) => {
+                "Paste the question and send"
+            }
+            _ => "Click the empty message box",
         };
-        if pill.eval(format!("window.statusLine?.('{msg}')")).is_err() {
+        if !status(pill, msg) {
             return;
         }
     }
