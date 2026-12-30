@@ -2384,9 +2384,21 @@ pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str)
                 return None;
             }
             written.push_str(piece);
-            value.SetValue(&windows::core::BSTR::from(written.as_str())).ok()?;
+            value
+                .SetValue(&windows::core::BSTR::from(written.as_str()))
+                .ok()?;
             std::thread::sleep(Duration::from_millis(65));
         }
         Some(())
     }
+}
+
+pub(super) fn foreground_frame() -> Option<(u32, [f64; 4])> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    let b = get_window_rect(hwnd)?;
+    (pid != 0).then_some((pid, [b.x, b.y, b.width, b.height]))
 }

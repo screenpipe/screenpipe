@@ -1660,3 +1660,10 @@ pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str)
     }
     Some(())
 }
+
+pub(super) fn foreground_frame() -> Option<(u32, [f64; 4])> {
+    let conn = connect_to_atspi_bus().ok()?;
+    let (_, _, window, pid) = find_focused_window(&conn)?;
+    let (x, y, w, h) = get_component_extents(&conn, &window)?;
+    (pid != 0 && w > 0 && h > 0).then_some((pid, [x as f64, y as f64, w as f64, h as f64]))
+}

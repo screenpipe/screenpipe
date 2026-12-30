@@ -1767,3 +1767,22 @@ fn composer_label(assistant: &str, name: &str) -> bool {
         _ => false,
     }
 }
+
+/// Foreground process and screen-space window geometry without a text walk.
+/// macOS returns points, Windows returns physical pixels, Linux uses AT-SPI coordinates.
+pub fn foreground_frame() -> Option<(u32, [f64; 4])> {
+    #[cfg(target_os = "macos")]
+    return cidre::objc::ar_pool(|| {
+        use crate::platform::macos::{get_focused_pid_fresh, get_focused_window_bounds_fresh};
+        let pid = get_focused_pid_fresh()?;
+        let b = get_focused_window_bounds_fresh()?;
+        (get_focused_pid_fresh() == Some(pid))
+            .then_some((pid as u32, [b.x, b.y, b.width, b.height]))
+    });
+    #[cfg(target_os = "windows")]
+    return windows::foreground_frame();
+    #[cfg(target_os = "linux")]
+    return linux::foreground_frame();
+    #[allow(unreachable_code)]
+    None
+}

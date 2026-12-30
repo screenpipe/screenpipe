@@ -35,8 +35,7 @@ fn same_assistant(s: &TreeSnapshot, assistant: &str) -> bool {
 
 fn overlay(source: &WebviewWindow) -> tauri::Result<WebviewWindow> {
     let app = source.app_handle();
-    let monitor = source.current_monitor()?;
-    let mut builder = tauri::WebviewWindowBuilder::new(
+    let builder = tauri::WebviewWindowBuilder::new(
         app,
         LABEL,
         tauri::WebviewUrl::App("assistant-handoff.html".into()),
@@ -48,19 +47,86 @@ fn overlay(source: &WebviewWindow) -> tauri::Result<WebviewWindow> {
     .shadow(false)
     .transparent(true)
     .skip_taskbar(true)
+    .visible(false)
     .focusable(false)
     .always_on_top_gated(true)
     .visible_on_all_workspaces_gated(true)
     .focused_gated(false);
-    if let Some(m) = monitor {
-        let area = m.work_area();
-        let scale = m.scale_factor();
-        builder = builder.position(
-            (area.position.x as f64 + area.size.width as f64 / 2.) / scale - 211.,
-            area.position.y as f64 / scale + 12.,
-        );
-    }
     builder.build()
+}
+
+mod placement;
+use screenpipe_a11y::tree::foreground_frame;
+
+#[derive(Default)]
+struct Anchor {
+    last: Option<[f64; 4]>,
+}
+impl Anchor {
+    fn hide(&mut self, pill: &WebviewWindow) {
+        if self.last.take().is_some() {
+            let _ = pill.hide();
+        }
+    }
+    fn update(&mut self, pill: &WebviewWindow, frame: [f64; 4]) -> tauri::Result<()> {
+        if self.last == Some(frame) {
+            return Ok(());
+        }
+        let [x, y, w, h] = frame;
+        let mut best = 0.;
+        let mut target = None;
+        for m in pill.available_monitors()? {
+            let a = m.work_area();
+            let unit = if cfg!(target_os = "macos") {
+                m.scale_factor()
+            } else {
+                1.
+            };
+            let left = a.position.x as f64 / unit;
+            let top = a.position.y as f64 / unit;
+            let width = a.size.width as f64 / unit;
+            let height = a.size.height as f64 / unit;
+            let overlap = ((x + w).min(left + width) - x.max(left)).max(0.)
+                * ((y + h).min(top + height) - y.max(top)).max(0.);
+            if overlap > best {
+                best = overlap;
+                target = Some(placement::position(
+                    frame,
+                    [left, top, width, height],
+                    m.scale_factor() / unit,
+                ));
+            }
+        }
+        let Some((px, py)) = target else {
+            self.hide(pill);
+            return Ok(());
+        };
+        #[cfg(target_os = "macos")]
+        pill.set_position(tauri::LogicalPosition::new(px as f64, py as f64))?;
+        #[cfg(not(target_os = "macos"))]
+        pill.set_position(tauri::PhysicalPosition::new(px, py))?;
+        if self.last.is_none() {
+            #[cfg(target_os = "macos")]
+            {
+                // Show above a fullscreen assistant without making Screenpipe key.
+                let win = pill.clone();
+                pill.run_on_main_thread(move || {
+                    use objc::{msg_send, sel, sel_impl};
+                    if let Ok(ptr) = win.ns_window() {
+                        let ns = ptr as tauri_nspanel::cocoa::base::id;
+                        unsafe {
+                            crate::window::ns::set_collection_behavior_gated(ns, 1 | (1 << 8));
+                            let _: () = msg_send![ns, orderFrontRegardless];
+                        }
+                    }
+                })?;
+            }
+            #[cfg(not(target_os = "macos"))]
+            pill.show()?;
+        }
+        self.last = Some(frame);
+        Ok(())
+    }
 }
 
 pub(super) async fn launch(source: WebviewWindow, assistant: String, prompt: String) -> bool {
@@ -157,16 +223,45 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
     let Some(marker) = prompt.lines().filter(|l| !l.is_empty()).nth(2) else {
         return;
     };
-    let active = || {
-        pill.is_visible().unwrap_or(false)
-            && source.is_visible().unwrap_or(false)
-            && !source.is_focused().unwrap_or(true)
-    };
+    let mut anchor = Anchor::default();
+    let mut owner = None;
+    let mut last_confirmed = start;
+    let active = || !source.is_focused().unwrap_or(true);
     while start.elapsed() < LIMIT {
-        std::thread::sleep(Duration::from_millis(if seen { 650 } else { 350 }));
-        if !pill.is_visible().unwrap_or(false) || !source.is_visible().unwrap_or(false) {
+        // Follow drags with geometry only. Keep expensive text walks at the
+        // original cadence, and avoid polling the Linux accessibility bus at 20 Hz.
+        let delay = Duration::from_millis(if seen { 650 } else { 350 });
+        let next = Instant::now() + delay;
+        while Instant::now() < next {
+            let remaining = next.saturating_duration_since(Instant::now());
+            std::thread::sleep(if owner.is_some() && !cfg!(target_os = "linux") {
+                remaining.min(Duration::from_millis(50))
+            } else {
+                remaining
+            });
+            if pill.app_handle().get_webview_window(LABEL).is_none() {
+                return;
+            }
+            if let Some(pid) = owner {
+                match foreground_frame() {
+                    Some((id, b)) if id == pid => {
+                        if anchor.update(pill, b).is_err() {
+                            return;
+                        }
+                    }
+                    _ => {
+                        anchor.hide(pill);
+                        owner = None;
+                        progress = progress::Progress::default();
+                        break;
+                    }
+                }
+            }
+        }
+        if last_confirmed.elapsed() > Duration::from_secs(if seen { 3 } else { 12 }) {
             return;
         }
+        let before = foreground_frame();
         // Avoid walking unrelated apps while waiting for the launch.
         use screenpipe_a11y::tree::{check_focused_window_filters, FocusedWindowFilterResult};
         let eligible = matches!(
@@ -176,18 +271,33 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
                 (assistant=="ChatGPT" && app_name.eq_ignore_ascii_case("Codex")) ||
                 screenpipe_a11y::url_filter::is_known_browser(&app_name)
         );
-        if !eligible {
-            if seen || start.elapsed() >= Duration::from_secs(12) {
-                return;
-            }
-            continue;
-        }
-        let snap = walker.walk_focused_window();
-        let s = match snap {
-            Ok(TreeWalkResult::Found(s)) if same_assistant(&s, assistant) && active() => s,
-            _ if !seen && start.elapsed() < Duration::from_secs(12) => continue,
-            _ => return,
+        let snapshot = if eligible && active() {
+            walker.walk_focused_window().ok()
+        } else {
+            None
         };
+        let s = match snapshot {
+            Some(TreeWalkResult::Found(s)) if same_assistant(&s, assistant) && active() => s,
+            _ => {
+                anchor.hide(pill);
+                owner = None;
+                progress = progress::Progress::default();
+                continue;
+            }
+        };
+        let Some((pid, bounds)) =
+            foreground_frame().filter(|(id, _)| before.map(|v| v.0) == Some(*id))
+        else {
+            anchor.hide(pill);
+            owner = None;
+            progress = progress::Progress::default();
+            continue;
+        };
+        if anchor.update(pill, bounds).is_err() {
+            return;
+        }
+        owner = Some(pid);
+        last_confirmed = Instant::now();
         seen = true;
         let mut stop = false;
         let mut copy = false;
@@ -261,7 +371,10 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
         }
         let state = progress.observe(matched, editing, stop, copy, feedback, start.elapsed());
         if state == "return" {
-            if active() {
+            if active()
+                && pill.is_visible().unwrap_or(false)
+                && foreground_frame().map(|v| v.0) == owner
+            {
                 let _ = source.eval("window.dispatchEvent(new Event('screenpipe-first-answer'))");
                 focus_window(source);
             }
