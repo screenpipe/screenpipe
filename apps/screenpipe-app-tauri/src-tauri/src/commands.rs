@@ -5281,6 +5281,25 @@ pub async fn read_clipboard_text() -> Result<String, String> {
     Ok(clipboard.get_text().unwrap_or_default())
 }
 
+/// Launch only the two desktop assistants. Never pass clipboard data to open.
+#[tauri::command]
+#[specta::specta]
+pub async fn open_desktop_assistant(assistant: String) -> bool {
+    if !matches!(assistant.as_str(), "Claude" | "ChatGPT") {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return tokio::process::Command::new("/usr/bin/open")
+            .args(["-a", &assistant])
+            .output()
+            .await
+            .is_ok_and(|out| out.status.success());
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// Copy arbitrary text to the system clipboard (native API, works in Tauri webview).
 /// Use this instead of navigator.clipboard.writeText() which fails after async operations.
 #[tauri::command]

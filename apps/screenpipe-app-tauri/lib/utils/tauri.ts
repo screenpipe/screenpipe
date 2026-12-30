@@ -1336,6 +1336,12 @@ async oauthStatus(integrationId: string, instance: string | null) : Promise<Resu
 }
 },
 /**
+ * Launch only the two desktop assistants. Never pass clipboard data to open.
+ */
+async openDesktopAssistant(assistant: string) : Promise<boolean> {
+    return await TAURI_INVOKE("open_desktop_assistant", { assistant });
+},
+/**
  * Open Google Calendar OAuth inside an in-app WebView.
  * Same pattern as `open_login_window` — intercepts the screenpipe:// deep-link
  * redirect so we don't rely on Safari custom-scheme support.

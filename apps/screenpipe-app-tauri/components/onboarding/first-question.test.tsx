@@ -10,6 +10,8 @@ import Replay from "./replay";
 
 const mock = vi.hoisted(() => ({
   fetch: vi.fn(),
+  desktop: vi.fn(),
+  settings: vi.fn(),
   copy: vi.fn(),
   open: vi.fn(),
   connect: vi.fn(),
@@ -23,6 +25,7 @@ const mock = vi.hoisted(() => ({
 vi.mock("@/lib/api", () => ({ localFetch: mock.fetch }));
 vi.mock("@/lib/utils/tauri", () => ({
   commands: {
+    openDesktopAssistant: mock.desktop,
     copyTextToClipboard: mock.copy,
     openLoginWindow: mock.login,
     getActiveDataDir: async () => null,
@@ -32,7 +35,7 @@ vi.mock("@/lib/utils/tauri", () => ({
 }));
 vi.mock("@/lib/hooks/use-settings", () => ({
   useSettings: () => ({
-    settings: { user: { token: "fixture", id: "test" } },
+    settings: mock.settings(),
     isSettingsLoaded: true,
   }),
 }));
@@ -55,6 +58,8 @@ const click = (name: RegExp) =>
   fireEvent.click(screen.getByRole("button", { name }));
 beforeEach(() => {
   vi.clearAllMocks();
+  mock.settings.mockReturnValue({ user: { token: "fixture", id: "test" } });
+  mock.desktop.mockResolvedValue(true);
   mock.copy.mockResolvedValue({ status: "ok" });
 });
 
@@ -66,10 +71,15 @@ it.each(["Claude", "ChatGPT"])(
     expect(mock.copy).not.toHaveBeenCalled();
     expect(mock.open).not.toHaveBeenCalled();
     click(/copy and open/i);
-    await waitFor(() =>
-      expect(mock.open).toHaveBeenCalledWith(
-        name === "Claude" ? "https://claude.ai/new" : "https://chatgpt.com/",
-      ),
+    await waitFor(() => expect(mock.desktop).toHaveBeenCalledWith(name));
+    expect(mock.open).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getByRole("button", { name: /copy and open/i })
+        .querySelector("img"),
+    ).toHaveAttribute(
+      "src",
+      name === "Claude" ? "/images/claude-ai.svg" : "/images/openai.svg",
     );
     expect(mock.copy).toHaveBeenCalledWith(
       expect.stringContaining("invoice 4821"),
@@ -82,6 +92,7 @@ it.each(["Claude", "ChatGPT"])(
 );
 
 it("only copies reviewed edits and never puts recordings in the URL", async () => {
+  mock.desktop.mockResolvedValueOnce(false);
   mock.fetch.mockResolvedValueOnce(
     Response.json({
       data: [
@@ -179,3 +190,56 @@ it("replays twice while signed in without mutating permissions or assistant conf
   fireEvent.keyDown(window, { key: "Escape" });
   expect(mock.close).toHaveBeenCalledOnce();
 });
+
+it.each(["Claude", "ChatGPT"])(
+  "offers synced search for %s only after setup",
+  async (name) => {
+    mock.settings.mockReturnValue({
+      dataSyncEnabled: true,
+      dataSyncAccountId: "test",
+      user: {
+        token: "fixture",
+        id: "test",
+        subscription_plan: "business",
+        cloud_subscribed: true,
+        app_entitled: true,
+        entitlement: {
+          plan: "business",
+          active: true,
+          checked_at: new Date().toISOString(),
+        },
+      },
+    });
+    render(<FirstQuestion handleNextSlide={mock.close} />);
+    click(new RegExp(name));
+    fireEvent.click(screen.getByText("Search my history directly"));
+    click(new RegExp("Open " + name + " setup"));
+    await screen.findByText("I connected it");
+    expect(mock.open).toHaveBeenCalledWith(
+      expect.stringContaining(
+        name === "Claude" ? "claude.ai/directory/" : "chatgpt.com/plugins/",
+      ),
+    );
+    expect(mock.desktop).not.toHaveBeenCalled();
+    click(/I connected it/);
+    click(/copy and open/i);
+    await waitFor(() => expect(mock.desktop).toHaveBeenCalledWith(name));
+    expect(mock.connect).not.toHaveBeenCalled();
+    expect(mock.copy).toHaveBeenCalledWith(
+      expect.stringContaining("Use Screenpipe"),
+    );
+  },
+);
+it.each(["other", "test"])(
+  "does not offer cloud setup from a sync flag alone (%s)",
+  (account) => {
+    mock.settings.mockReturnValue({
+      dataSyncEnabled: true,
+      dataSyncAccountId: account,
+      user: { token: "fixture", id: "test", subscription_plan: "standard" },
+    });
+    render(<FirstQuestion handleNextSlide={mock.close} />);
+    click(/ChatGPT/);
+    expect(screen.queryByText("Open ChatGPT setup")).toBeNull();
+  },
+);

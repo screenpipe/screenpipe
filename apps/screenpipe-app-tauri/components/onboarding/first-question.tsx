@@ -14,6 +14,11 @@ import {
 } from "lucide-react";
 import { useGT } from "gt-react";
 import { useSettings } from "@/lib/hooks/use-settings";
+import {
+  canUseDataSync,
+  isBusinessSubscriptionPlan,
+  isSignedInCloudSubscriber,
+} from "@/lib/app-entitlement";
 import { localFetch } from "@/lib/api";
 import { commands } from "@/lib/utils/tauri";
 import { openExternalUrl } from "@/lib/open-external-url";
@@ -27,14 +32,26 @@ import { CLOUD_AI_CONNECTIONS } from "../settings/cloud-ai-panel";
 import { Button } from "../ui/button";
 
 type Assistant = "Claude" | "ChatGPT";
-type Mode = "sample" | "recent" | "connected";
+type Mode = "sample" | "recent" | "connected" | "cloud";
+
+function AssistantIcon({ name }: { name: Assistant }) {
+  return (
+    <img
+      alt=""
+      className={
+        name === "Claude" ? "size-5 shrink-0" : "size-5 shrink-0 dark:invert"
+      }
+      src={name === "Claude" ? "/images/claude-ai.svg" : "/images/openai.svg"}
+    />
+  );
+}
 const sample = [
   "Meeting · You said “I’ll check invoice 4821 before Friday and get back to you, Sam.”",
   "Email · Sam wrote “The invoice includes $80 for freight. Please hold it until we have approval.”",
 ];
 
 export function questionFor(mode: Mode, sources: string[]) {
-  if (mode === "connected")
+  if (mode === "connected" || mode === "cloud")
     return "Use Screenpipe to check my last meeting. What did I promise to do? Cite the source. If there is no meeting yet, summarize my last five minutes instead.";
   const question =
     mode === "sample"
@@ -88,14 +105,23 @@ export default function FirstQuestion({
   const synced =
     settings.dataSyncEnabled &&
     settings.user?.id &&
-    settings.dataSyncAccountId === settings.user.id;
+    settings.dataSyncAccountId === settings.user.id &&
+    isSignedInCloudSubscriber(settings.user) &&
+    isBusinessSubscriptionPlan(settings.user.subscription_plan) &&
+    canUseDataSync(settings.user);
   const [assistant, choose] = useState<Assistant>();
   const [mode, setMode] = useState<Mode>("sample");
   const [sources, setSources] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [opened, setOpened] = useState(false);
   const [error, setError] = useState("");
-  const [listing, setListing] = useState(false);
+  const [listing, setListing] = useState<string>();
+  const direct = mode === "connected" || mode === "cloud";
+  const cloudReady = synced && listing === settings.user?.id;
+  const cloudApp = CLOUD_AI_CONNECTIONS.find(
+    (app) =>
+      app.id === (assistant === "Claude" ? "claude-duet" : "chatgpt-dots"),
+  );
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
 
@@ -140,6 +166,7 @@ export default function FirstQuestion({
   const prompt = questionFor(mode, mode === "sample" ? sample : sources);
   const ready = mode !== "recent" || sources.some((text) => text.trim());
   async function launch() {
+    if (!assistant || (mode === "cloud" && !cloudReady)) return;
     const result = await commands.copyTextToClipboard(prompt);
     if (result.status !== "ok") throw new Error("copy");
     // Never include captured content in a URL or submit a question automatically.
@@ -150,7 +177,9 @@ export default function FirstQuestion({
       );
       const { openUrl } = await import("@tauri-apps/plugin-opener");
       await openUrl(target.deeplink!);
-    } else {
+    } else if (
+      !(await commands.openDesktopAssistant(assistant).catch(() => false))
+    ) {
       await openExternalUrl(
         assistant === "Claude"
           ? "https://claude.ai/new"
@@ -185,15 +214,7 @@ export default function FirstQuestion({
               }}
               className="flex w-full items-center gap-3 rounded-lg border p-4 text-sm font-medium hover:bg-muted"
             >
-              <img
-                alt=""
-                className="size-6"
-                src={
-                  name === "Claude"
-                    ? "/images/claude-ai.svg"
-                    : "/images/openai.png"
-                }
-              />
+              <AssistantIcon name={name} />
               {name}
               <span className="ml-auto">→</span>
             </button>
@@ -208,10 +229,11 @@ export default function FirstQuestion({
               choose(undefined);
               select("sample");
               setSources([]);
-              setListing(false);
+              setListing(undefined);
             }}
           >
             <ChevronLeft size={14} />
+            <AssistantIcon name={assistant} />
             {assistant}
           </button>
           <h1 className="text-2xl font-semibold tracking-tight">
@@ -280,7 +302,7 @@ export default function FirstQuestion({
             ))}
           {ready && (
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {mode === "connected"
+              {direct
                 ? ui(
                     "Your assistant can search Screenpipe history when you send this question.",
                   )
@@ -293,7 +315,7 @@ export default function FirstQuestion({
           {ready && (
             <Button
               className="w-full gap-2"
-              disabled={busy}
+              disabled={busy || (mode === "cloud" && !cloudReady)}
               onClick={() =>
                 void run(
                   launch,
@@ -303,6 +325,9 @@ export default function FirstQuestion({
                 )
               }
             >
+              <span className="rounded-full bg-white p-0.5 dark:[&_img]:invert-0">
+                <AssistantIcon name={assistant} />
+              </span>
               {ui("Copy and open {app}", { app: assistant })}
               <ArrowUpRight size={15} />
             </Button>
@@ -324,12 +349,12 @@ export default function FirstQuestion({
               )}
             </p>
           )}
-          {mode !== "connected" && (
+          {!direct && (
             <details key={assistant} className="text-xs">
               <summary className="cursor-pointer">
                 {ui("Search my history directly")}
               </summary>
-              {assistant === "Claude" ? (
+              {assistant === "Claude" && !synced ? (
                 <>
                   <p className="my-2 text-muted-foreground">
                     {ui(
@@ -364,11 +389,12 @@ export default function FirstQuestion({
                       : ui("Connect Claude Desktop")}
                   </Button>
                 </>
-              ) : synced ? (
+              ) : synced && cloudApp?.listing ? (
                 <>
                   <p className="my-2">
                     {ui(
-                      "Add Screenpipe to ChatGPT to search synced history. Return here once connected.",
+                      "Add Screenpipe to {app} to search synced history. Return here once connected.",
+                      { app: assistant },
                     )}
                   </p>
                   <Button
@@ -376,24 +402,23 @@ export default function FirstQuestion({
                     size="sm"
                     disabled={busy}
                     onClick={() =>
-                      void run(async () => {
-                        await openExternalUrl(
-                          CLOUD_AI_CONNECTIONS.find(
-                            (app) => app.id === "chatgpt-dots",
-                          )!.listing!,
-                        );
-                        setListing(true);
-                      }, ui("Couldn’t open ChatGPT setup."))
+                      void run(
+                        async () => {
+                          await openExternalUrl(cloudApp.listing);
+                          setListing(settings.user?.id ?? undefined);
+                        },
+                        ui("Couldn’t open {app} setup.", { app: assistant }),
+                      )
                     }
                   >
-                    {ui("Open ChatGPT setup")}
+                    {ui("Open {app} setup", { app: assistant })}
                   </Button>
-                  {listing && (
+                  {cloudReady && (
                     <Button
                       variant="ghost"
                       size="sm"
                       disabled={busy}
-                      onClick={() => select("connected")}
+                      onClick={() => select("cloud")}
                     >
                       {ui("I connected it")}
                     </Button>
