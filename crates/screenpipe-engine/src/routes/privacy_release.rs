@@ -178,6 +178,10 @@ mod tests {
         .await
         .unwrap();
         db.execute_raw_sql_write("INSERT INTO frames(id,timestamp,full_text,app_name,window_name) VALUES(1,'2026-10-14T10:00:00Z','SYNTHETIC_SECRET','Test','Test')").await.unwrap();
+        if hybrid {
+            // The HTTP gate must hide pending data even after it moved off SQLite.
+            assert_eq!(db.seal_frame_payloads().await.unwrap(), 1);
+        }
         db.execute_raw_sql_write("INSERT INTO meetings(id,meeting_start,meeting_app,title,note) VALUES(1,'2026-10-14T10:00:00Z','SYNTHETIC_SECRET','SYNTHETIC_SECRET','SYNTHETIC_SECRET')").await.unwrap();
         db.execute_raw_sql_write("INSERT INTO activity_tasks(id,task_key,kind,title,confidence,producer,user_locked) VALUES(1,'task','task','SYNTHETIC_SECRET',1,'test',1); INSERT INTO activity_intervals(id,interval_key,task_id,start_at,end_at,state,confidence,producer) VALUES(1,'interval',1,'2026-10-14T10:00:00Z','2026-10-14T10:05:00Z','final',1,'test'); INSERT INTO activity_actions(id,action_key,interval_id,occurred_at,action_type,summary,confidence,source_type,source_id) VALUES(1,'action',1,'2026-10-14T10:00:00Z','view','SYNTHETIC_SECRET',1,'frame',1)").await.unwrap();
         let audio = Arc::new(
@@ -598,11 +602,9 @@ mod tests {
             503,
             "cached image bypassed policy change"
         );
-        db.execute_raw_sql_write(
-            "UPDATE frames SET full_text='SYNTHETIC_SECRET_CHANGED' WHERE id=1",
-        )
-        .await
-        .unwrap();
+        db.insert_ocr_text(1, "SYNTHETIC_SECRET_CHANGED", "", Default::default())
+            .await
+            .unwrap();
         let body: serde_json::Value = client
             .get(&search)
             .send()

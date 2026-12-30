@@ -693,7 +693,7 @@ async fn schema_staging_and_reclamation_interruptions_retain_completed_files() {
 }
 
 #[tokio::test]
-async fn privacy_pending_payloads_remain_resident_and_searchable() {
+async fn migration_retains_pending_payloads_until_live_archival() {
     let root = tempfile::tempdir().unwrap();
     fixture(root.path()).await;
     let source = DatabaseManager::new(
@@ -743,7 +743,17 @@ async fn privacy_pending_payloads_remain_resident_and_searchable() {
         .unwrap(),
         48
     );
-    assert_eq!(db.seal_frame_payloads().await.unwrap(), 0);
+    // After activation local relocation may proceed without a detector.
+    while db.seal_payloads().await.unwrap() != 0 {}
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM frame_payloads WHERE state='sealed' AND completed_surfaces & 1=0"
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap(),
+        48
+    );
     for table in ["audio_transcriptions", "ui_events"] {
         assert_eq!(
             sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(

@@ -760,6 +760,15 @@ unsafe impl VTabCursor for Cursor {
                 frame = Some(value);
                 continue;
             }
+            // Privacy jobs store IDs as decimal text. A UNIQUE update must
+            // position the cursor on that ID, not the first row in its file.
+            // Preserve SQLite's original bound for non-integral values.
+            let value = match &value {
+                SqlValue::Text(text) if op == "=" => {
+                    text.parse::<i64>().map(SqlValue::Integer).unwrap_or(value)
+                }
+                _ => value,
+            };
             if let SqlValue::Integer(id) = &value {
                 match op {
                     "=" => {

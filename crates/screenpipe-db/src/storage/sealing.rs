@@ -15,6 +15,22 @@ const IDLE_POLL: Duration = Duration::from_secs(5);
 const MIN_COOLDOWN: Duration = Duration::from_millis(50);
 const MAX_COOLDOWN: Duration = Duration::from_secs(60);
 
+// Local relocation does not grant read or upload access. Offline conversion
+// retains its original eligibility contract. Rewrites coalesce privacy edits.
+#[derive(Clone, Copy)]
+enum FrameJob<'a> {
+    Local,
+    Migration,
+    Compact(&'a str),
+}
+
+// Restrict each pass to the history present when it started. This is only a
+// scheduling hint. Rows that fail decoding or race an edit stay staged.
+#[derive(Default)]
+struct FrameScan {
+    range: Option<(i64, i64)>,
+}
+
 impl DatabaseManager {
     pub(crate) async fn strip_archived_frame_details(
         &self,
@@ -61,7 +77,7 @@ impl DatabaseManager {
         &self,
         policy: &super::PrivacyPolicy,
     ) -> Result<(), sqlx::Error> {
-        let Some(storage) = &self.storage else {
+        if self.storage.is_none() {
             return Ok(());
         };
         if policy.required_surfaces & !63 != 0
@@ -74,9 +90,6 @@ impl DatabaseManager {
                 .fetch_one(&self.pool)
                 .await?;
         if current == (policy.identity.clone(), policy.required_surfaces as i64) {
-            storage
-                .privacy_ready
-                .store(true, std::sync::atomic::Ordering::Release);
             return Ok(());
         }
         let mut tx = self.begin_immediate_with_retry().await?;
@@ -87,9 +100,6 @@ impl DatabaseManager {
             .await?;
         sqlx::query("UPDATE frame_payloads SET policy=?,completed_surfaces=0,attempts=0,retry_at=NULL,last_error=NULL").bind(&policy.identity).execute(&mut **tx.conn()).await?;
         tx.commit().await?;
-        storage
-            .privacy_ready
-            .store(true, std::sync::atomic::Ordering::Release);
         Ok(())
     }
 
@@ -98,7 +108,7 @@ impl DatabaseManager {
             return Ok(0);
         };
         storage
-            .seal_once(&self.pool, &self.coordinated_writer())
+            .seal_once(&self.pool, &self.coordinated_writer(), None)
             .await
     }
 
@@ -238,6 +248,7 @@ impl HybridStorage {
                 _ = shutdown.cancelled() => return,
                 _ = tokio::time::sleep(IDLE_POLL) => {}
             }
+            let mut scan = FrameScan::default();
             loop {
                 // Capture never takes this background lane. Keep archival
                 // bounded and share the CPU budget with redaction/indexing.
@@ -248,18 +259,14 @@ impl HybridStorage {
                 };
                 let cpu_wait = waiting.elapsed();
                 let started = Instant::now();
-                let mut archived = 0;
-                // An in-flight file job retains ownership until it either
-                // publishes or leaves its durable reservation for restart.
-                if storage
-                    .privacy_ready
-                    .load(std::sync::atomic::Ordering::Acquire)
-                {
-                    match storage.seal_once(&pool, &writer).await {
-                        Ok(rows) => archived = rows,
-                        Err(error) => tracing::warn!(%error,"frame storage sealing deferred"),
+                // Local archive work can start even while the detector loads.
+                let archived = match storage.seal_once(&pool, &writer, Some(&mut scan)).await {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        tracing::warn!(%error, "frame storage sealing deferred");
+                        0
                     }
-                }
+                };
                 if shutdown.is_cancelled() {
                     break;
                 }
@@ -296,10 +303,11 @@ impl HybridStorage {
         });
     }
 
-    pub async fn seal_once(
+    async fn seal_once(
         self: &Arc<Self>,
         pool: &SqlitePool,
         writer: &SqliteWritePool,
+        mut scan: Option<&mut FrameScan>,
     ) -> Result<usize, sqlx::Error> {
         super::diagnostics::stage("waiting_for_frame_sealer");
         let mut next = self.file_job.lock().await;
@@ -315,7 +323,11 @@ impl HybridStorage {
             *next = (turn + 1) % tables;
             let started = Instant::now();
             let (table, result) = if turn == 0 {
-                ("frames", self.seal_frames(pool, writer).await)
+                (
+                    "frames",
+                    self.seal_batch(pool, writer, FrameJob::Local, scan.as_deref_mut())
+                        .await,
+                )
             } else {
                 let table = &super::bulk::TABLES[turn - 1];
                 (table.name, self.seal_bulk_table(pool, writer, table).await)
@@ -339,13 +351,48 @@ impl HybridStorage {
         pool: &SqlitePool,
         writer: &SqliteWritePool,
     ) -> Result<usize, sqlx::Error> {
-        // Existing oversized frames remain readable through the staged SQLite
-        // path. Filter before LIMIT so they cannot starve later sealable frames.
+        self.seal_batch(pool, writer, FrameJob::Migration, None)
+            .await
+    }
+
+    async fn seal_batch(
+        self: &Arc<Self>,
+        pool: &SqlitePool,
+        writer: &SqliteWritePool,
+        job: FrameJob<'_>,
+        scan: Option<&mut FrameScan>,
+    ) -> Result<usize, sqlx::Error> {
         super::diagnostics::batch("frames", None, None, None, None);
         super::diagnostics::stage("selecting_staged_frames");
-        let candidates = sqlx::query("SELECT p.frame_id,p.bytes FROM frame_payloads p CROSS JOIN storage_metadata m WHERE p.state='staged' AND p.bytes<=? AND p.policy=m.policy AND (p.completed_surfaces & m.required_surfaces)=m.required_surfaces ORDER BY p.frame_id LIMIT ?")
+        let (first, last) = match scan.as_deref() {
+            Some(FrameScan { range: Some(range) }) => *range,
+            Some(_) => {
+                let end: Option<i64> = sqlx::query_scalar(
+                    "SELECT frame_id FROM frame_payloads WHERE state='staged' ORDER BY frame_id DESC LIMIT 1"
+                ).fetch_optional(pool).await?;
+                let Some(end) = end else { return Ok(0) };
+                (i64::MIN, end)
+            }
+            None => (i64::MIN, i64::MAX),
+        };
+        // Seek on (state,frame_id) without walking a prefix of pending checks.
+        // Oversized payloads remain readable through the resident SQLite path.
+        let query = if matches!(job, FrameJob::Migration) {
+            "SELECT p.frame_id,p.bytes FROM frame_payloads p CROSS JOIN storage_metadata m
+             WHERE p.state='staged' AND p.frame_id BETWEEN ? AND ? AND p.bytes<=?
+             AND p.policy=m.policy AND (p.completed_surfaces & m.required_surfaces)=m.required_surfaces
+             ORDER BY p.frame_id LIMIT ?"
+        } else {
+            "SELECT frame_id,bytes FROM frame_payloads WHERE state='staged'
+             AND frame_id BETWEEN ? AND ? AND bytes<=? ORDER BY frame_id LIMIT ?"
+        };
+        let candidates = sqlx::query(query)
+            .bind(first)
+            .bind(last)
             .bind(self.descriptor.budget.record_bytes as i64)
-            .bind(self.descriptor.budget.file_rows as i64).fetch_all(pool).await?;
+            .bind(self.descriptor.budget.file_rows as i64)
+            .fetch_all(pool)
+            .await?;
         let mut ids = Vec::new();
         let mut bytes = 0;
         for row in candidates {
@@ -355,6 +402,15 @@ impl HybridStorage {
             }
             ids.push(row.get("frame_id"));
             bytes += size;
+        }
+        if let Some(scan) = scan {
+            // Advance before decoding so an entire bad batch cannot block the
+            // next one. Even continuous capture cannot move this pass's end.
+            scan.range = ids
+                .last()
+                .copied()
+                .filter(|&id| id < last)
+                .map(|id| (id + 1, last));
         }
         if ids.is_empty() {
             return Ok(0);
@@ -369,12 +425,15 @@ impl HybridStorage {
         super::diagnostics::stage("reading_frame_payloads");
         // Ordinary captures must not invalidate a read of older frames.
         // Reuse request snapshots, retaining deletion/privacy revocation.
-        let payloads: Vec<_> =
-            super::snapshot::run(self, pool, self.read(pool, &ids, Projection::All))
-                .await??
-                .into_values()
-                .collect();
-        self.publish(pool, writer, payloads, None).await
+        let payloads = super::snapshot::run(self, pool, async {
+            match job {
+                FrameJob::Local => self.read_for_archive(pool, &ids).await,
+                _ => self.read(pool, &ids, Projection::All).await,
+            }
+        })
+        .await??;
+        self.publish(pool, writer, payloads.into_values().collect(), job)
+            .await
     }
 
     async fn publish(
@@ -382,7 +441,7 @@ impl HybridStorage {
         pool: &SqlitePool,
         writer: &SqliteWritePool,
         rows: Vec<FramePayload>,
-        replaces: Option<&str>,
+        job: FrameJob<'_>,
     ) -> Result<usize, sqlx::Error> {
         if rows.is_empty() {
             return Ok(0);
@@ -476,10 +535,12 @@ impl HybridStorage {
             valid &= current.is_some_and(|(generation, state, file, policy, completed)| {
                 generation == row.generation
                     && policy == required.0
-                    && completed & required.1 == required.1
-                    && match replaces {
-                        Some(old) => state == "sealed" && file.as_deref() == Some(old),
-                        None => state == "staged",
+                    && match job {
+                        FrameJob::Local => state == "staged",
+                        FrameJob::Migration => {
+                            state == "staged" && completed & required.1 == required.1
+                        }
+                        FrameJob::Compact(old) => state == "sealed" && file.as_deref() == Some(old),
                     }
             });
         }
@@ -499,12 +560,12 @@ impl HybridStorage {
         for row in &rows {
             sqlx::query("UPDATE frame_payloads SET state='sealed',file_id=?,archive_writer_version=? WHERE frame_id=?")
                 .bind(&id).bind(env!("CARGO_PKG_VERSION")).bind(row.id).execute(&mut *tx).await?;
-            if replaces.is_none() {
+            if !matches!(job, FrameJob::Compact(_)) {
                 sqlx::query("UPDATE frames SET full_text=NULL,accessibility_text=NULL,accessibility_tree_json=NULL,text_json=NULL WHERE id=?")
                     .bind(row.id).execute(&mut *tx).await?;
             }
         }
-        let freed = if replaces.is_none() {
+        let freed = if !matches!(job, FrameJob::Compact(_)) {
             rows.iter().map(|r| r.bytes() as i64).sum()
         } else {
             0
@@ -513,7 +574,7 @@ impl HybridStorage {
             .bind(freed)
             .execute(&mut *tx)
             .await?;
-        if let Some(old) = replaces {
+        if let FrameJob::Compact(old) = job {
             sqlx::query("UPDATE payload_files SET state='retired' WHERE id=? AND NOT EXISTS(SELECT 1 FROM frame_payloads WHERE file_id=?)")
                 .bind(old).bind(old).execute(&mut *tx).await?;
         }
@@ -531,10 +592,21 @@ impl HybridStorage {
     ) -> Result<usize, sqlx::Error> {
         let _job = self.file_job.lock().await;
         let bulk_removed = self.reclaim_bulk(pool, writer).await?;
-        let dirty: Option<String> =
-            sqlx::query_scalar("SELECT id FROM payload_files WHERE state='dirty' LIMIT 1")
-                .fetch_optional(pool)
-                .await?;
+        // A replacement only detaches its own locator. While siblings still
+        // await redaction, copy survivors only if at least as many rows have
+        // been detached as would be copied. This bounds aggregate copying by
+        // the number of replacements, even with reclamation after every edit.
+        // Otherwise compact promptly once the file has no pending siblings.
+        let dirty: Option<String> = sqlx::query_scalar(
+            "SELECT f.id FROM payload_files f CROSS JOIN storage_metadata m
+             WHERE f.state='dirty' AND (
+               NOT EXISTS (SELECT 1 FROM frame_payloads p WHERE p.file_id=f.id
+                           AND (p.completed_surfaces & m.required_surfaces)!=m.required_surfaces)
+               OR 2*(SELECT count(*) FROM frame_payloads p WHERE p.file_id=f.id)<=f.row_count
+             ) LIMIT 1",
+        )
+        .fetch_optional(pool)
+        .await?;
         if let Some(id) = dirty {
             let ids: Vec<i64> = sqlx::query_scalar(
                 "SELECT frame_id FROM frame_payloads WHERE file_id=? ORDER BY frame_id",
@@ -547,7 +619,8 @@ impl HybridStorage {
                     .await??
                     .into_values()
                     .collect();
-                self.publish(pool, writer, rows, Some(&id)).await?;
+                self.publish(pool, writer, rows, FrameJob::Compact(&id))
+                    .await?;
             }
         }
         {
@@ -601,6 +674,81 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn pending_scan_revisits_repairs_even_under_continuous_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let mut options = crate::storage::MigrationOptions::default();
+        options.budget.file_rows = 2;
+        options.budget.row_group_rows = 2;
+        options.privacy = crate::storage::PrivacyPolicy {
+            identity: "pending".into(),
+            required_surfaces: 1,
+        };
+        let db = DatabaseManager::new_hybrid(root.path(), Default::default(), options)
+            .await
+            .unwrap();
+        let storage = db.storage.as_ref().unwrap();
+        let writer = db.coordinated_writer();
+        let mut scan = FrameScan::default();
+        db.execute_raw_sql_write(
+            "INSERT INTO frames(id,timestamp,full_text) VALUES
+             (1,'2026-09-11',CAST(X'FF' AS TEXT)),(2,'2026-09-11',CAST(X'FE' AS TEXT)),
+             (3,'2026-09-11','three'),(4,'2026-09-11','four')",
+        )
+        .await
+        .unwrap();
+        assert!(storage
+            .seal_once(&db.pool, &writer, Some(&mut scan))
+            .await
+            .is_err());
+        db.execute_raw_sql_write(
+            "UPDATE frames SET full_text='repaired' WHERE id=1;
+             INSERT INTO frames(id,timestamp,full_text) VALUES
+             (5,'2026-09-11','five'),(6,'2026-09-11','six')",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            storage
+                .seal_once(&db.pool, &writer, Some(&mut scan))
+                .await
+                .unwrap(),
+            2
+        );
+        // The second batch reached the original end. The next pass must
+        // include the repaired row ahead of the newly arrived full batch.
+        assert_eq!(
+            storage
+                .seal_once(&db.pool, &writer, Some(&mut scan))
+                .await
+                .unwrap(),
+            1
+        );
+        let sealed:Vec<i64>=sqlx::query_scalar("SELECT frame_id FROM frame_payloads WHERE state='sealed' AND completed_surfaces & 1=0 ORDER BY frame_id").fetch_all(&db.pool).await.unwrap();
+        assert_eq!(sealed, [1, 3, 4]);
+        assert!(db.frame_payloads(&[1, 2], Projection::All).await.is_err());
+        db.close().await;
+        let db = DatabaseManager::new(
+            root.path().join("db.sqlite").to_str().unwrap(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let pending:String=sqlx::query_scalar("SELECT hex(full_text) FROM frames JOIN frame_payloads ON frame_id=id WHERE id=2 AND state='staged'").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(pending, "FE");
+        db.execute_raw_sql_write("UPDATE frames SET full_text='fixed after restart' WHERE id=2")
+            .await
+            .unwrap();
+        while db.seal_frame_payloads().await.unwrap() != 0 {}
+        let rows = db
+            .frame_payloads(&[1, 2, 3, 4, 5, 6], Projection::All)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[&2].text(), "fixed after restart");
+        db.close().await;
+    }
+
+    #[tokio::test]
     async fn a_stale_member_retires_the_entire_file_pair() {
         let root = tempfile::tempdir().unwrap();
         let db = DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
@@ -620,7 +768,7 @@ mod tests {
             .storage
             .as_ref()
             .unwrap()
-            .publish(&db.pool, &db.coordinated_writer(), rows, None)
+            .publish(&db.pool, &db.coordinated_writer(), rows, FrameJob::Local)
             .await
             .unwrap();
         assert_eq!(count, 0);

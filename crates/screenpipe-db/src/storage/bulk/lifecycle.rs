@@ -15,14 +15,15 @@ impl HybridStorage {
         self: &Arc<Self>,
         pool: &SqlitePool,
         writer: &SqliteWritePool,
-        table: &'static Table,
+        table: &Table,
     ) -> Result<usize, sqlx::Error> {
         if table.name == "elements" {
             return super::elements::seal(self, pool, writer).await;
         }
-        let rows = self.select_bulk(pool, table, None, None).await?;
+        let table = table.local_archive();
+        let rows = self.select_bulk(pool, &table, None, None).await?;
         if !rows.is_empty() {
-            return self.publish_bulk(pool, writer, table, rows, None).await;
+            return self.publish_bulk(pool, writer, &table, rows, None).await;
         }
         Ok(0)
     }
@@ -113,7 +114,7 @@ impl HybridStorage {
         self: &Arc<Self>,
         pool: &SqlitePool,
         writer: &SqliteWritePool,
-        table: &'static Table,
+        table: &Table,
         rows: Vec<Record>,
         replaces: Option<i64>,
     ) -> Result<usize, sqlx::Error> {
@@ -164,7 +165,9 @@ impl HybridStorage {
             .map_err(|_| sqlx::Error::PoolClosed)?;
         let lease = Arc::clone(&self.leases).read_owned().await;
         crate::storage::diagnostics::stage("encoding_and_verifying_bulk");
+        let encoding_table = *table;
         let hash = tokio::task::spawn_blocking(move || {
+            let table = &encoding_table;
             let (_decoder, _lease) = (decoder, lease);
             let hash = codec::write(&file_for_job, table, &copy)?;
             if codec::read(&file_for_job, &hash, table, &budget)? != copy {
@@ -275,20 +278,61 @@ impl HybridStorage {
             return Ok(0);
         }
         super::elements::reclaim(self, pool, writer).await?;
-        let dirty: Option<(i64, String)> = sqlx::query_as(
-            "SELECT id,table_name FROM _bulk_files WHERE state='dirty' AND table_name!='elements' ORDER BY id LIMIT 1",
+        // Only changed rows move on a regular seal. Batch copying their
+        // remaining peers until processing finishes or at least as many
+        // locators have moved as we would copy. Both checks use SQLite's
+        // file indexes without decoding any archived values.
+        let cursor = &self.bulk.last_dirty_bulk;
+        let dirty: Option<(i64, String, i64, bool)> = sqlx::query_as(
+            "SELECT id,table_name,rows,(SELECT required_surfaces!=0 FROM storage_metadata)
+             FROM _bulk_files WHERE state='dirty' AND table_name!='elements'
+             AND id>? ORDER BY id LIMIT 1",
         )
+        .bind(cursor.load(std::sync::atomic::Ordering::Relaxed))
         .fetch_optional(pool)
         .await?;
-        if let Some((id, name)) = dirty {
+        cursor.store(
+            dirty.as_ref().map_or(0, |r| r.0),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        if let Some((id, name, original, redacting)) = dirty {
             let table = TABLES
                 .iter()
                 .find(|t| t.name == name)
                 .ok_or_else(|| storage_error("unknown bulk table"))?;
-            let rows = self.select_bulk(pool, table, Some(id), None).await?;
-            if !rows.is_empty() {
-                self.publish_bulk(pool, writer, table, rows, Some(id))
-                    .await?;
+            let kind = match table.name {
+                "ui_events" => Some("input"),
+                "audio_transcriptions" => Some("audio"),
+                _ => None,
+            };
+            let compact = match kind.filter(|_| redacting) {
+                Some(kind) => {
+                    let policy = super::receipt_policy(pool).await?;
+                    let pending = if policy.is_some() {
+                        "NOT EXISTS (SELECT 1 FROM _privacy_release r
+                          WHERE r.kind=?3 AND r.id=CAST(s.id AS TEXT) AND r.policy=?4)"
+                    } else {
+                        "s.redacted_at IS NULL"
+                    };
+                    let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                        "SELECT 2*(SELECT count(*) FROM main.{name} WHERE _archive_file=?1)<=?2
+                         OR NOT EXISTS(SELECT 1 FROM main.{name} s WHERE s._archive_file=?1 AND {pending})",
+                        name=table.name
+                    ))).bind(id).bind(original);
+                    if let Some(key) = policy {
+                        query = query.bind(kind).bind(key);
+                    }
+                    query.fetch_one(pool).await?
+                }
+                None => true,
+            };
+            if compact {
+                let table = table.local_archive();
+                let rows = self.select_bulk(pool, &table, Some(id), None).await?;
+                if !rows.is_empty() {
+                    self.publish_bulk(pool, writer, &table, rows, Some(id))
+                        .await?;
+                }
             }
         }
         let permit = writer.lock().await?;

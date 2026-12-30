@@ -176,6 +176,7 @@ async fn blocked_old_element_range_does_not_starve_later_private_work() {
         .await
         .unwrap();
     db.execute_raw_sql_write("INSERT INTO frames(id,timestamp,full_text) VALUES(1,'2026-09-17','private'); INSERT INTO elements(id,frame_id,source,role,text,redacted_at) VALUES(1,1,'accessibility','AXText','first',1),(2,1,'accessibility','AXText','second',1);").await.unwrap();
+    assert_eq!(db.seal_payloads().await.unwrap(), 1); // pending frame
     assert_eq!(db.seal_payloads().await.unwrap(), 2);
     db.execute_raw_sql_write("UPDATE elements SET text='private again',redacted_at=NULL WHERE id=2; UPDATE elements SET text='safe' WHERE id=1; INSERT INTO elements(id,frame_id,source,role,text,redacted_at) VALUES(3,1,'accessibility','AXText','later safe',1);").await.unwrap();
     assert_eq!(db.seal_payloads().await.unwrap(), 1);
@@ -238,8 +239,8 @@ async fn recording_and_growing_redaction_survive_a_full_backlog_and_reopen() {
         .await
             != 0
     );
-    // Privacy is deliberately pending: no archiver can drain these records.
-    assert_eq!(db.seal_payloads().await.unwrap(), 0);
+    // Preserve the full backlog through the first privacy replacement to
+    // exercise the same above-budget writer and restart behavior.
     db.execute_raw_sql_write("INSERT INTO ui_events(id,timestamp,event_type,text_content) VALUES(1,'2026-09-17','text','pending'); INSERT INTO pipe_executions(id,pipe_name,status,stdout) VALUES(1,'test','running','output'); INSERT INTO pipe_executions(id,pipe_name,status) VALUES(2,'test','running');").await.unwrap();
     let mut payload = db
         .frame_payloads(&[ids[0]], Projection::All)
@@ -282,14 +283,22 @@ async fn recording_and_growing_redaction_survive_a_full_backlog_and_reopen() {
     );
     record(&db, "recording after restart").await;
     while db.seal_payloads().await.unwrap() != 0 {}
-    // Redaction eligibility is preserved; the remaining captures stay resident.
+    // Only the first frame passed redaction. All can be compressed.
     assert_eq!(
         number(
             &db,
             "SELECT count(*) FROM frame_payloads WHERE state='sealed'"
         )
         .await,
-        1
+        33
+    );
+    assert_eq!(
+        number(
+            &db,
+            "SELECT count(*) FROM frame_payloads WHERE completed_surfaces & 1=0"
+        )
+        .await,
+        32
     );
     // Editing an archived field restages bytes and must work above the old cap.
     db.execute_raw_sql_write(
@@ -567,10 +576,11 @@ mod background_benchmark {
             .with_ansi(false)
             .try_init();
         let root = tempfile::tempdir().unwrap();
-        let db = DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
-            .await
-            .unwrap();
-        db.set_frame_privacy_policy(&Default::default())
+        // No detector or policy initialization call. The persisted policy
+        // still requires privacy checks after startup.
+        let mut options = screenpipe_db::storage::MigrationOptions::default();
+        options.privacy = super::private_options().privacy;
+        let db = DatabaseManager::new_hybrid(root.path(), Default::default(), options)
             .await
             .unwrap();
         capture(&db).await;
@@ -597,6 +607,15 @@ mod background_benchmark {
             tokio::time::sleep(Duration::from_secs(5)).await;
             report(&db, "quiet", start).await;
         }
+        let pending = super::number(
+            &db,
+            "SELECT count(*) FROM frame_payloads WHERE state='sealed' AND completed_surfaces & 1=0",
+        )
+        .await;
+        assert_eq!(
+            pending, 32,
+            "all captures must compress while still pending"
+        );
         db.verify_storage().await.unwrap();
         db.close().await;
     }

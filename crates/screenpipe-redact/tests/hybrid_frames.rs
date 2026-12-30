@@ -11,6 +11,18 @@ use screenpipe_redact::{
 };
 use std::sync::Arc;
 
+fn email_worker(db: &Arc<DatabaseManager>) -> Worker {
+    Worker::new_with_writer(
+        db.pool.clone(),
+        db.coordinated_writer(),
+        Arc::new(Pipeline::regex_only_with_policy(
+            TextRedactionPolicy::from_labels(&["email".into()]),
+        )),
+        WorkerConfig::default(),
+    )
+    .with_frame_storage(Arc::clone(db))
+}
+
 #[tokio::test]
 async fn background_history_progresses_while_new_captures_arrive() {
     let root = tempfile::tempdir().unwrap();
@@ -25,15 +37,7 @@ async fn background_history_progresses_while_new_captures_arrive() {
     .await
     .unwrap();
     db.seal_frame_payloads().await.unwrap();
-    let worker = Worker::new_with_writer(
-        db.pool.clone(),
-        db.coordinated_writer(),
-        Arc::new(Pipeline::regex_only_with_policy(
-            TextRedactionPolicy::from_labels(&["email".into()]),
-        )),
-        WorkerConfig::default(),
-    )
-    .with_frame_storage(Arc::clone(&db));
+    let worker = email_worker(&db);
     for id in 2..=5 {
         db.execute_raw_sql_write(&format!("INSERT INTO frames(id,timestamp,full_text) VALUES({id},'2026-10-26','new@example.com')")).await.unwrap();
         assert_eq!(worker.process_hybrid_frames(1).await.unwrap(), 1);
@@ -56,6 +60,75 @@ async fn background_history_progresses_while_new_captures_arrive() {
 }
 
 #[tokio::test]
+async fn pending_archive_survives_incremental_redaction_without_per_frame_rewrites() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
+            .await
+            .unwrap(),
+    );
+    let worker = email_worker(&db);
+    // Install the worker's real privacy policy before capture.
+    assert_eq!(worker.process_hybrid_frames(1).await.unwrap(), 0);
+    db.execute_raw_sql_write(
+        "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<6)
+         INSERT INTO frames(id,timestamp,full_text)
+         SELECT i,'2026-09-11',printf('frame %d alice@example.com',i) FROM ids",
+    )
+    .await
+    .unwrap();
+    assert_eq!(db.seal_frame_payloads().await.unwrap(), 6);
+    let source: String = sqlx::query_scalar("SELECT file_id FROM frame_payloads WHERE frame_id=1")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+
+    let mut previous = source.clone();
+    let mut copied = 0;
+    for processed in 1..=6 {
+        assert_eq!(worker.process_hybrid_frames(1).await.unwrap(), 1);
+        db.seal_frame_payloads().await.unwrap();
+        db.reclaim_frame_payloads().await.unwrap();
+        let pending: Vec<String> = sqlx::query_scalar(
+            "SELECT file_id FROM frame_payloads CROSS JOIN storage_metadata
+             WHERE (completed_surfaces & required_surfaces)!=required_surfaces",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(pending.len(), 6 - processed);
+        if let Some(file) = pending.first() {
+            assert!(pending.iter().all(|id| id == file));
+            if file != &previous {
+                copied += pending.len();
+                previous = file.clone();
+            }
+        }
+        assert!(
+            copied <= processed,
+            "copied {copied} siblings for {processed} replacements"
+        );
+    }
+    assert_eq!(copied, 4, "six pending rows compact to three, then one");
+    let retained: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payload_files WHERE id=?)")
+            .bind(&source)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(!retained, "obsolete unredacted archive was not reclaimed");
+    let rows = db
+        .frame_payloads(&[1, 2, 3, 4, 5, 6], Projection::All)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 6);
+    for row in rows.values() {
+        assert_eq!(row.text(), format!("frame {} [EMAIL]", row.id));
+    }
+    db.close().await;
+}
+
+#[tokio::test]
 async fn archived_history_and_malformed_json_use_generation_completion() {
     let root = tempfile::tempdir().unwrap();
     let db = Arc::new(
@@ -67,14 +140,7 @@ async fn archived_history_and_malformed_json_use_generation_completion() {
     sqlx::query("INSERT INTO frames(id,timestamp,full_text,accessibility_text,accessibility_tree_json,text_json,window_name) VALUES(1,'2026-09-11','alice@example.com','alice@example.com','{\"text\":\"alice@example.com\"}','[{\"text\":\"alice@example.com\",\"left\":\"0.25\"}]','alice@example.com'),(2,'2026-09-11','bob@example.com',NULL,'{broken',NULL,NULL)").execute(&mut **tx.conn()).await.unwrap();
     tx.commit().await.unwrap();
     db.seal_frame_payloads().await.unwrap();
-    let policy = TextRedactionPolicy::from_labels(&["email".to_owned()]);
-    let worker = Worker::new_with_writer(
-        db.pool.clone(),
-        db.coordinated_writer(),
-        Arc::new(Pipeline::regex_only_with_policy(policy)),
-        WorkerConfig::default(),
-    )
-    .with_frame_storage(Arc::clone(&db));
+    let worker = email_worker(&db);
     assert_eq!(worker.process_hybrid_frames(16).await.unwrap(), 1);
     let payloads = db.frame_payloads(&[1, 2], Projection::All).await.unwrap();
     let first = serde_json::to_string(&payloads[&1]).unwrap();
@@ -115,7 +181,7 @@ impl screenpipe_redact::Redactor for UnavailableDetector {
 }
 
 #[tokio::test]
-async fn detector_fallback_does_not_complete_archive_processing() {
+async fn detector_outage_allows_archival_without_completing_privacy() {
     use screenpipe_redact::Redactor;
     let root = tempfile::tempdir().unwrap();
     let db = Arc::new(
@@ -140,13 +206,19 @@ async fn detector_fallback_does_not_complete_archive_processing() {
     )
     .with_frame_storage(Arc::clone(&db));
     assert_eq!(worker.process_hybrid_frames(1).await.unwrap(), 0);
-    assert_eq!(db.seal_frame_payloads().await.unwrap(), 0);
+    assert_eq!(db.seal_frame_payloads().await.unwrap(), 1);
+    let pending: bool = sqlx::query_scalar(
+        "SELECT state='sealed' AND attempts=1 AND retry_at IS NOT NULL
+                AND (completed_surfaces & required_surfaces) != required_surfaces
+         FROM frame_payloads CROSS JOIN storage_metadata WHERE frame_id=1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(pending);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT attempts FROM frame_payloads WHERE frame_id=1")
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-        1
+        db.frame_payloads(&[1], Projection::All).await.unwrap()[&1].text(),
+        "long input requiring the configured detector"
     );
     db.close().await;
 }

@@ -208,7 +208,6 @@ pub(crate) struct HybridStorage {
     pub file_job: Mutex<usize>,
     pub read_lanes: std::sync::OnceLock<Arc<Semaphore>>,
     pub closing: tokio_util::sync::CancellationToken,
-    pub privacy_ready: std::sync::atomic::AtomicBool,
     pub bulk: bulk::Runtime,
 }
 
@@ -497,7 +496,6 @@ impl HybridStorage {
             file_job: Mutex::new(0),
             read_lanes: std::sync::OnceLock::new(),
             closing: tokio_util::sync::CancellationToken::new(),
-            privacy_ready: std::sync::atomic::AtomicBool::new(false),
             bulk: bulk::Runtime::default(),
         }))
     }
