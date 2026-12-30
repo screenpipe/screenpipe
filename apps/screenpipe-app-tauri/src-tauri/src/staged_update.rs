@@ -157,43 +157,12 @@ pub fn staged_version() -> Option<String> {
     staged_snapshot().map(|(v, _)| v)
 }
 
-// Tauri's macOS installer falls back to a synchronous administrator dialog
-// when it cannot rename the bundle. No one can answer that dialog during a
-// locked session. A support restart must also be able to finish unattended.
-fn needs_interactive_install(executable: Option<&std::path::Path>) -> bool {
-    use objc2_foundation::{NSFileManager, NSString};
-
-    let Some(bundle) =
-        executable.and_then(|path| tauri_plugin_updater::extract_path_from_executable(path).ok())
-    else {
-        return true;
-    };
-    let Some(parent) = bundle.parent().and_then(std::path::Path::to_str) else {
-        return true;
-    };
-    let Some(bundle) = bundle.to_str() else {
-        return true;
-    };
-    let files = NSFileManager::defaultManager();
-    !files.isWritableFileAtPath(&NSString::from_str(parent))
-        || !files.isDeletableFileAtPath(&NSString::from_str(bundle))
-}
-
-pub(crate) fn defer_automatic_update() -> bool {
-    screenpipe_engine::sleep_monitor::screen_is_locked()
-        && needs_interactive_install(tauri::utils::platform::current_exe().ok().as_deref())
-}
-
 /// Install the staged update if one exists. Idempotent — the first caller
 /// takes the handle, later callers no-op — because restart paths can reach
 /// both `force_app_relaunch` and `RunEvent::Exit`. Runs synchronously on
 /// the exit path; a failure only means the app comes back on the current
 /// version and the checker re-stages later.
 pub fn install_staged_if_any(app: &tauri::AppHandle) -> bool {
-    install_on_exit(app, false)
-}
-
-pub(crate) fn install_on_exit(app: &tauri::AppHandle, support_restart: bool) -> bool {
     if !crate::updates::staged_app_update_allowed(app) {
         if let Some(version) = staged_version() {
             crate::update_diagnostics::record(
@@ -210,8 +179,7 @@ pub(crate) fn install_on_exit(app: &tauri::AppHandle, support_restart: bool) -> 
     install_staged_with_diagnostics(
         app,
         crate::config::app_data_dir(),
-        tauri::utils::platform::current_exe().ok().as_deref(),
-        support_restart || screenpipe_engine::sleep_monitor::screen_is_locked(),
+        std::env::current_exe().ok().as_deref(),
     )
 }
 
@@ -219,20 +187,7 @@ fn install_staged_with_diagnostics<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     diagnostic_root: &std::path::Path,
     executable: Option<&std::path::Path>,
-    unattended: bool,
 ) -> bool {
-    if unattended {
-        if let Some(version) = staged_version() {
-            if needs_interactive_install(executable) {
-                crate::update_diagnostics::append(
-                    diagnostic_root,
-                    "staged_install_deferred",
-                    &format!("target={version} cause=bundle_replacement_requires_authorization outcome=continue_without_install"),
-                );
-                return false;
-            }
-        }
-    }
     let staged = STAGED.lock().unwrap().take();
     let Some(Staged { update, path }) = staged else {
         return false;
@@ -545,27 +500,13 @@ pub(crate) mod tests {
         let (archive, signature, pubkey, _) = build_signed_fake_bundle(root, b"NEW");
         let (port, stop) = serve_update(archive, &signature);
         let app = mock_app_with_updater(&pubkey);
-        use std::os::unix::fs::PermissionsExt;
-        let parent = tempfile::tempdir_in(root).unwrap();
-        let exe = make_current_bundle(parent.path()).join("Contents/MacOS/app");
+        let exe = root.join("missing/FakeApp.app/Contents/MacOS/app");
         let (update, bytes) = check_and_download(app.handle(), &exe, &pubkey, port).await;
         stage(app.handle(), update, &bytes).unwrap();
-        let original = parent.path().metadata().unwrap().permissions();
-        std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
         assert!(!install_staged_with_diagnostics(
             app.handle(),
             root,
-            Some(&exe),
-            true,
-        ));
-        assert_eq!(staged_version().as_deref(), Some("99.0.0"));
-        std::fs::set_permissions(parent.path(), original).unwrap();
-        parent.close().unwrap();
-        assert!(!install_staged_with_diagnostics(
-            app.handle(),
-            root,
-            Some(&exe),
-            false,
+            Some(&exe)
         ));
         stop.store(true, Ordering::SeqCst);
         let _ = std::net::TcpStream::connect(("127.0.0.1", port));
@@ -603,27 +544,9 @@ pub(crate) mod tests {
             "bundle must be untouched while staged (the -3801 regression)"
         );
 
-        // A locked installation that needs approval must leave the signed
-        // archive and original app alone. Retry the same stage once writable.
-        use std::os::unix::fs::PermissionsExt;
-        let permissions = tmp.path().metadata().unwrap().permissions();
-        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
-        assert!(needs_interactive_install(Some(&fake_exe)));
-        assert!(!install_staged_with_diagnostics(
-            &handle,
-            tmp.path(),
-            Some(&fake_exe),
-            true
-        ));
-        std::fs::set_permissions(tmp.path(), permissions).unwrap();
-        assert_eq!(staged_version().as_deref(), Some("99.0.0"));
-        assert!(staged_file.exists());
-        assert_eq!(std::fs::read(current.join("marker.txt")).unwrap(), b"OLD");
-        assert!(!needs_interactive_install(Some(&fake_exe)));
-
         // Install at "exit" through tauri-plugin-updater's verified path.
         assert!(
-            install_staged_with_diagnostics(&handle, tmp.path(), Some(&fake_exe), true),
+            install_staged_with_diagnostics(&handle, tmp.path(), Some(&fake_exe)),
             "install should succeed"
         );
         let diagnostic =
@@ -655,7 +578,7 @@ pub(crate) mod tests {
             "the TCC-breaking previous.app path must never be created"
         );
         assert!(
-            !install_staged_with_diagnostics(&handle, tmp.path(), Some(&fake_exe), true),
+            !install_staged_with_diagnostics(&handle, tmp.path(), Some(&fake_exe)),
             "second install call must no-op"
         );
 

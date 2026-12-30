@@ -419,7 +419,7 @@ fn try_app_relaunch_with_home(
     // call. The relaunch binary path below was cached at process start, so
     // the spawn hits the freshly installed bundle.
     #[cfg(target_os = "macos")]
-    let update_installed = crate::staged_update::install_on_exit(app, matches!(relaunch, Relaunch::Cloud));
+    let update_installed = crate::staged_update::install_staged_if_any(&app);
     #[cfg(not(target_os = "macos"))]
     let update_installed = false;
 
