@@ -2,34 +2,30 @@
 // https://screenpipe.com
 
 use crate::window::{focus_window, GatedWindowPlacement};
-use screenpipe_a11y::tree::{
-    create_tree_walker, fill_assistant_draft, TreeSnapshot, TreeWalkResult, TreeWalkerConfig,
-};
+use screenpipe_a11y::tree::{create_tree_walker, TreeSnapshot, TreeWalkResult, TreeWalkerConfig};
 use std::time::{Duration, Instant};
 use tauri::{Listener, Manager, WebviewWindow};
+#[cfg(not(target_os = "macos"))]
 use tauri_plugin_opener::OpenerExt;
 
 const LABEL: &str = "assistant-handoff";
-const QUESTION: &str = "Where did I leave off?";
+const QUESTION: &str = "Using screenpipe, summarize what I worked on in the last 5 minutes.";
 const LIMIT: Duration = Duration::from_secs(120);
 
 fn same_assistant(s: &TreeSnapshot, assistant: &str) -> bool {
-    if let Some(raw) = &s.browser_url {
-        let host = if assistant == "Claude" {
-            "claude.ai"
-        } else {
-            "chatgpt.com"
-        };
-        return tauri::Url::parse(raw)
-            .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some(host));
-    }
     match s.app_id.as_deref() {
         Some("com.anthropic.claudefordesktop") => assistant == "Claude",
-        Some("com.openai.codex" | "com.openai.chat") => assistant == "ChatGPT",
-        _ => s
-            .app_name
-            .trim_end_matches(".exe")
-            .eq_ignore_ascii_case(assistant),
+        Some("com.todesktop.230313mzl4w4u92") => assistant == "Cursor",
+        Some("com.openai.codex") => assistant == "ChatGPT",
+        _ => {
+            (assistant == "ChatGPT"
+                && s.app_name
+                    .trim_end_matches(".exe")
+                    .eq_ignore_ascii_case("Codex"))
+                || s.app_name
+                    .trim_end_matches(".exe")
+                    .eq_ignore_ascii_case(assistant)
+        }
     }
 }
 
@@ -186,17 +182,34 @@ impl Anchor {
 }
 
 pub(super) async fn launch(source: WebviewWindow, assistant: String, prompt: String) -> bool {
-    if !matches!(assistant.as_str(), "ChatGPT" | "Claude")
-        || !prompt.starts_with("Where did I leave off?\n\n")
-        || prompt.len() > 2048
-        || !crate::window::window_activation_allowed()
-    {
+    if prompt != QUESTION || !crate::window::window_activation_allowed() {
         return false;
     }
     let app = source.app_handle();
     if app.get_webview_window(LABEL).is_some() {
         return false;
     }
+    // Only a fixed question enters the URL. Activity is retrieved by the
+    // assistant through MCP after the user reviews and sends the draft.
+    let (_bundle, base, key) = match assistant.as_str() {
+        "Claude" => (
+            "com.anthropic.claudefordesktop",
+            "claude://claude.ai/new",
+            "q",
+        ),
+        "ChatGPT" => ("com.openai.codex", "codex://threads/new", "prompt"),
+        "Cursor" => (
+            "com.todesktop.230313mzl4w4u92",
+            "cursor://anysphere.cursor-deeplink/prompt",
+            "text",
+        ),
+        _ => return false,
+    };
+    let Ok(mut url) = tauri::Url::parse(base) else {
+        return false;
+    };
+    url.query_pairs_mut().append_pair(key, QUESTION);
+    let route = url.as_str().replace('+', "%20");
     // Prepare the hidden panel before launching the other Space.
     #[cfg(not(target_os = "macos"))]
     let panel = overlay(&source);
@@ -204,37 +217,11 @@ pub(super) async fn launch(source: WebviewWindow, assistant: String, prompt: Str
     let Some(pill) = Pill::reserve(source.clone()) else {
         return false;
     };
-    let claude = assistant == "Claude";
-    let web = if claude {
-        "https://claude.ai/new"
-    } else {
-        "https://chatgpt.com/"
-    };
-    // Never put activity in process arguments, history, or a URL that can auto-submit.
     #[cfg(target_os = "macos")]
-    let native = {
-        let (bundle, route) = if claude {
-            ("com.anthropic.claudefordesktop", "claude://claude.ai/new")
-        } else {
-            ("com.openai.codex", "codex://threads/new")
-        };
-        matches!(tokio::time::timeout(Duration::from_secs(5),tokio::process::Command::new("/usr/bin/open").args(["-b",bundle,route]).kill_on_drop(true).output()).await,Ok(Ok(out)) if out.status.success())
-    };
-    #[cfg(target_os = "windows")]
-    let native = app
-        .opener()
-        .open_url(
-            if claude {
-                "claude://claude.ai/new"
-            } else {
-                "chatgpt://"
-            },
-            None::<&str>,
-        )
-        .is_ok();
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let native = false;
-    if !native && app.opener().open_url(web, None::<&str>).is_err() {
+    let native = matches!(tokio::time::timeout(Duration::from_secs(5),tokio::process::Command::new("/usr/bin/open").args(["-b",_bundle,&route]).kill_on_drop(true).output()).await,Ok(Ok(out)) if out.status.success());
+    #[cfg(not(target_os = "macos"))]
+    let native = app.opener().open_url(route, None::<&str>).is_ok();
+    if !native {
         #[cfg(not(target_os = "macos"))]
         if let Ok(pill) = panel {
             let _ = pill.destroy();
@@ -267,8 +254,7 @@ pub(super) async fn launch(source: WebviewWindow, assistant: String, prompt: Str
     true
 }
 
-// Native identity permits positioning the guide. Writing also requires the
-// recording filters and an independently verified empty composer.
+// Native identity permits positioning the guide. No synthetic keystrokes are sent.
 fn native_target(assistant: &str) -> Option<u32> {
     #[cfg(target_os = "macos")]
     return objc2::rc::autoreleasepool(|_| {
@@ -278,7 +264,8 @@ fn native_target(assistant: &str) -> Option<u32> {
         let bundle = app.bundleIdentifier()?.to_string();
         matches!(
             (assistant, bundle.as_str()),
-            ("ChatGPT", "com.openai.codex" | "com.openai.chat")
+            ("ChatGPT", "com.openai.codex")
+                | ("Cursor", "com.todesktop.230313mzl4w4u92")
                 | ("Claude", "com.anthropic.claudefordesktop")
         )
         .then_some(pid as u32)
@@ -313,13 +300,10 @@ fn monitor(source: &WebviewWindow, pill: &Pill, assistant: &str, prompt: &str) {
     };
     config.compile_patterns();
     let walker = create_tree_walker(config.clone());
-    let mut attempted = false;
-    let mut drafted = false;
+
     let mut seen = false;
     let mut progress = progress::Progress::default();
-    let Some(marker) = prompt.lines().filter(|l| !l.is_empty()).nth(2) else {
-        return;
-    };
+
     let mut anchor = Anchor::default();
     let mut owner = None;
     let mut last_confirmed = start;
@@ -359,6 +343,9 @@ fn monitor(source: &WebviewWindow, pill: &Pill, assistant: &str, prompt: &str) {
                 }
             }
         }
+        if (seen || owner.is_some()) && !active() {
+            return;
+        }
         let target = native_target(assistant);
         if !placement::keep_waiting(target.is_some(), seen, last_confirmed.elapsed().as_secs()) {
             return;
@@ -379,29 +366,8 @@ fn monitor(source: &WebviewWindow, pill: &Pill, assistant: &str, prompt: &str) {
             check_focused_window_filters(config.clone()),
             Ok(FocusedWindowFilterResult::Allowed { app_name, .. }) if
                 app_name.trim_end_matches(".exe").eq_ignore_ascii_case(assistant) ||
-                (assistant=="ChatGPT" && app_name.eq_ignore_ascii_case("Codex")) ||
-                screenpipe_a11y::url_filter::is_known_browser(&app_name)
+                (assistant=="ChatGPT" && app_name.trim_end_matches(".exe").eq_ignore_ascii_case("Codex"))
         );
-        #[cfg(target_os = "macos")]
-        if eligible
-            && active()
-            && target.is_some()
-            && owner == target
-            && start.elapsed() >= Duration::from_millis(850)
-            && !attempted
-            && start.elapsed() < Duration::from_secs(15)
-        {
-            drafted = screenpipe_a11y::tree::fill_native_composer(assistant, prompt, |field| {
-                if !attempted {
-                    status(pill, "Typing your question…");
-                    attempted = true;
-                }
-                anchor.guide(pill, field) && alive(pill)
-            });
-            if drafted {
-                status(pill, "Review your question and send");
-            }
-        }
         let snapshot = if eligible && active() {
             walker.walk_focused_window().ok()
         } else {
@@ -414,14 +380,7 @@ fn monitor(source: &WebviewWindow, pill: &Pill, assistant: &str, prompt: &str) {
                     anchor.hide(pill);
                     owner = None;
                 } else {
-                    let msg = if drafted {
-                        "Review your question and send"
-                    } else if !attempted && start.elapsed() < Duration::from_secs(15) {
-                        "Click the empty message box"
-                    } else {
-                        "Paste the question and send"
-                    };
-                    status(pill, msg);
+                    status(pill, "Sign in if needed, then review");
                 }
                 progress = progress::Progress::default();
                 continue;
@@ -484,7 +443,7 @@ fn monitor(source: &WebviewWindow, pill: &Pill, assistant: &str, prompt: &str) {
                 && (node.value.as_deref().unwrap_or("").contains(QUESTION)
                     || node.text.contains(QUESTION));
         }
-        let matched = s.text_content.contains(QUESTION) && s.text_content.contains(marker);
+        let matched = editing || s.text_content.contains(prompt);
         if matched
             && !stop
             && s.nodes.iter().any(|n| {
@@ -498,30 +457,24 @@ fn monitor(source: &WebviewWindow, pill: &Pill, assistant: &str, prompt: &str) {
         {
             editing = true;
         }
-        #[cfg(not(target_os = "macos"))]
-        if !attempted
-            && !matched
-            && !stop
-            && !copy
-            && !feedback
-            && start.elapsed() < Duration::from_secs(7)
-        {
-            let mut started = false;
-            if fill_assistant_draft(assistant, &s, prompt, |field| {
-                if !started {
-                    started = true;
-                    status(pill, "Typing your question…");
-                }
-                anchor.guide(pill, field)
-            }) {
-                attempted = true;
-                drafted = true;
-            } else if started {
-                attempted = true;
+        if editing {
+            if let Some(b) = s
+                .nodes
+                .iter()
+                .find(|n| n.is_focused == Some(true))
+                .and_then(|n| n.bounds.as_ref())
+            {
+                let [x, y, w, h] = bounds;
+                anchor.guide(
+                    pill,
+                    Some([
+                        x + w * b.left as f64,
+                        y + h * b.top as f64,
+                        w * b.width as f64,
+                        h * b.height as f64,
+                    ]),
+                );
             }
-        }
-        if matched || stop || copy || feedback {
-            attempted = true;
         }
         let state = progress.observe(matched, editing, stop, copy, feedback, start.elapsed());
         if state == "waiting" && anchor.field.take().is_some() {
@@ -543,11 +496,9 @@ fn monitor(source: &WebviewWindow, pill: &Pill, assistant: &str, prompt: &str) {
         let msg = match state {
             "countdown" => "Returning to Screenpipe…",
             "waiting" => "Waiting for the answer…",
-            _ if drafted || (matched && editing) => "Review your question and send",
-            _ if attempted || start.elapsed() > Duration::from_secs(15) => {
-                "Paste the question and send"
-            }
-            _ => "Click the empty message box",
+            _ if editing => "Review your question and send",
+            _ if matched => "Check the chat for your answer",
+            _ => "Sign in or paste if the draft is empty",
         };
         if !status(pill, msg) {
             return;

@@ -1825,12 +1825,12 @@ async fn main() {
 
             let app_ui_hidden = crate::enterprise_policy::is_app_ui_hidden();
 
-            // Keep every detected local AI tool connected to screenpipe. The
+            // Keep authorized local AI tools connected to screenpipe. The
             // setup is backgrounded and idempotent: it installs missing MCP +
             // skill entries, refreshes stale screenpipe launchers, and leaves
             // unrelated tool settings alone.
             let local_api_config = store.to_recording_config(data_dir.clone());
-            skills::connect_detected_ai_tools_in_background(&local_api_config);
+            skills::connect_detected_ai_tools_in_background(&local_api_config, crate::app_mode::for_settings(&store));
 
             // Enterprise hidden-UI deployments always run headless with the
             // recorder only, regardless of user settings or onboarding state.

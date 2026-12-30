@@ -42,6 +42,7 @@ final class AssistantPanel: NSPanel {
     }
 
     func update(_ message: String) {
+        if label.stringValue == message && dismiss.frame.width > 0 { return }
         label.stringValue = message
         let returning = message.hasPrefix("Returning")
         dismiss.frame = NSRect(x: returning ? 308 : 372,y: 9,width: returning ? 104 : 36,height: 36)
@@ -51,13 +52,13 @@ final class AssistantPanel: NSPanel {
             .foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: returning ? 13 : 20)])
         mark.wantsLayer = true
         mark.layer?.removeAnimation(forKey: "typing")
-        if message.hasPrefix("Typing") && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if message.hasPrefix("Review") && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             let pulse = CABasicAnimation(keyPath: "transform.scale")
             pulse.fromValue = 0.94
             pulse.toValue = 1.16
             pulse.duration = 0.36
             pulse.autoreverses = true
-            pulse.repeatCount = .infinity
+            pulse.repeatCount = 2
             mark.layer?.add(pulse, forKey: "typing")
         }
     }

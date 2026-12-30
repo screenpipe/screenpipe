@@ -852,7 +852,6 @@ describe("enterprise onboarding authentication", () => {
     try {
       render(<OnboardingPage />);
       const form = await screen.findByTestId("onboarding-final-setup");
-      fireEvent.click(screen.getByText("Claude"));
       await waitFor(() => expect(screen.getByRole("button", { name: "Skip for now" })).toBeEnabled());
       fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
       await waitFor(() => expect(mocks.nativeCompleteOnboarding).toHaveBeenCalledTimes(1));
@@ -862,7 +861,7 @@ describe("enterprise onboarding authentication", () => {
       await act(async () => finishNative({ status: "error", error: JSON.stringify({ stage: "persist", error_code: "permission_denied", attempt_id: "00000000-0000-4000-8000-000000000001" }) }));
       expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t finish setup");
       expect(screen.getByTestId("onboarding-final-setup")).toBe(form);
-      expect(screen.getByText("Where did I leave off?")).toBeVisible();
+      expect(screen.getByText("Connect your AI apps to Screenpipe?")).toBeVisible();
       mocks.nativeCompleteOnboarding.mockResolvedValueOnce({ status: "ok", data: null });
       fireEvent.click(screen.getByRole("button", { name: "Skip for now" }));
       await waitFor(() => expect(useOnboarding.getState().onboardingData.isCompleted).toBe(true));

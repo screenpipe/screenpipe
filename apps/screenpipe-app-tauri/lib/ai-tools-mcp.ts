@@ -88,7 +88,7 @@ export const CONNECT_ALL_TOOL_NAMES: Record<ConnectAllToolId, string> = {
 // private skill through its gateway. The separate Grok CLI integration stays
 // outside connect-all and has its own settings panel.
 
-export async function detectAiTools(): Promise<ConnectAllToolId[]> {
+export async function detectAiTools(localOnly = false): Promise<ConnectAllToolId[]> {
   const home = await homeDir();
   const checks: Array<[ConnectAllToolId, () => Promise<boolean>]> = [
     [
@@ -125,6 +125,7 @@ export async function detectAiTools(): Promise<ConnectAllToolId[]> {
 
   const detected: ConnectAllToolId[] = [];
   for (const [id, check] of checks) {
+    if (localOnly && id === "grokbot") continue;
     try {
       if (await check()) detected.push(id);
     } catch {
