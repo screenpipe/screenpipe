@@ -1,7 +1,7 @@
 // screenpipe — AI that knows everything you've seen, said, or heard
 // https://screenpipe.com
 // Browser-mock UI check. Start bun run dev:web first; no native or AI calls.
-import { chromium } from "../../screenpipe-workflows-web/node_modules/playwright/index.mjs";
+import { chromium } from "playwright";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 const output = process.env.SCREENPIPE_CHAT_UI_OUTPUT;

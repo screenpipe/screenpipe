@@ -356,6 +356,7 @@ export type Settings = SettingsStore & {
 	appendTypedTextToMeetingNote?: boolean;
 	/** User's name for speaker identification — input device audio will be labeled with this name */
 	userName?: string;
+	matchMeetingVoices?: boolean;
 	/** Filters pushed from team — merged with local filters for recording */
 	teamFilters?: {
 		ignoredWindows: string[];
@@ -820,7 +821,6 @@ let DEFAULT_SETTINGS: Settings = {
 				activeConversationId: null,
 				historyEnabled: true,
 			},
-			overlayMode: "fullscreen",
 			showOverlayInScreenRecording: false,
 			hideOverlayInScreenRecording: false,
 			hideAppInScreenShare: true,
@@ -840,7 +840,7 @@ let DEFAULT_SETTINGS: Settings = {
 			sidebarNavLayout: { ...DEFAULT_SIDEBAR_NAV_LAYOUT },
 			ignoreIncognitoWindows: true,
 			enhancedIncognitoDetection: false,
-			pauseOnDrmContent: false,
+			pauseOnDrmContent: true,
 			disableClipboardCapture: true,
 			disableKeyboardCapture: true,
 			disableClickCapture: false,
@@ -873,21 +873,13 @@ export function createDefaultSettingsObject(isEnterprise = false): Settings {
 		DEFAULT_SETTINGS.ignoredWindows = [...DEFAULT_IGNORED_WINDOWS_IN_ALL_OS];
 		DEFAULT_SETTINGS.ignoredWindows.push(...(DEFAULT_IGNORED_WINDOWS_PER_OS[p] ?? []));
 		DEFAULT_SETTINGS.ocrEngine = p === "macos" ? "apple-native" : p === "windows" ? "windows-native" : "tesseract";
-		DEFAULT_SETTINGS.showScreenpipeShortcut = p === "windows" ? "Alt+S" : "Control+Super+S";
+		DEFAULT_SETTINGS.showScreenpipeShortcut = p === "macos" ? "Super+Shift+S" : p === "windows" ? "Alt+S" : "Control+Super+S";
 		DEFAULT_SETTINGS.showChatShortcut = p === "windows" ? "Alt+L" : "Control+Super+L";
 		DEFAULT_SETTINGS.searchShortcut = p === "windows" ? "Alt+K" : "Control+Super+K";
 		DEFAULT_SETTINGS.startAudioShortcut = p === "windows" ? "Alt+Shift+A" : "Control+Super+A";
 		DEFAULT_SETTINGS.stopAudioShortcut = p === "windows" ? "Alt+Shift+Z" : "Control+Super+Z";
 		DEFAULT_SETTINGS.starSessionShortcut = p === "windows" ? "Alt+Shift+B" : "Control+Super+B";
 		DEFAULT_SETTINGS.lockVaultShortcut = p === "windows" ? "Ctrl+Shift+L" : "Super+Shift+L";
-
-		if (p === "windows") {
-			DEFAULT_SETTINGS.overlayMode = "window";
-		}
-
-		if (p === "linux") {
-			DEFAULT_SETTINGS.overlayMode = "window";
-		}
 	} catch (e) {
 		// Keep platform-independent defaults if platform detection fails.
 	}
@@ -1421,6 +1413,16 @@ function createSettingsStore() {
 		// and crash with "Cannot read properties of undefined" when it's missing.
 			if (!Array.isArray(settings.disabledShortcuts)) {
 				settings.disabledShortcuts = [];
+				needsUpdate = true;
+			}
+
+			// Remove stale managed opt-outs before comparing or persisting policy.
+			if (settings.enterpriseManagedSettings?.pauseOnDrmContent !== undefined) {
+				delete settings.enterpriseManagedSettings.pauseOnDrmContent;
+				needsUpdate = true;
+			}
+			if (settings.pauseOnDrmContent !== true) {
+				settings.pauseOnDrmContent = true;
 				needsUpdate = true;
 			}
 

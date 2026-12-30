@@ -173,8 +173,8 @@ module.exports = {
 		  },
 		},
 		borderRadius: {
-		  // Keep every named radius on the shared 8 / 6 / 4px app scale.
-		  // Legacy oversized utilities remain valid without creating a fourth tier.
+		  // Floating panels sit one step above controls and thumbnails.
+		  panel: "calc(var(--radius) + 6px)",
 		  DEFAULT: "calc(var(--radius) - 4px)",
 		  sm: "calc(var(--radius) - 4px)",
 		  md: "calc(var(--radius) - 2px)",

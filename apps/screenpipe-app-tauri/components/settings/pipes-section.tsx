@@ -1443,7 +1443,7 @@ export function PipesSection() {
 
   const checkForUpdates = useCallback(async () => {
     try {
-      const res = await fetch(`${apiBase}/pipes/store/check-updates`);
+      const res = await localFetch(`${apiBase}/pipes/store/check-updates`);
       if (!res.ok) return;
       const json = await res.json();
       const updates: Record<string, { latest_version: number; installed_version: number; locally_modified: boolean }> = {};
@@ -1459,7 +1459,7 @@ export function PipesSection() {
   const updatePipe = async (pipeName: string, slug: string) => {
     setUpdatingPipe(pipeName);
     try {
-      const res = await fetch(`${apiBase}/pipes/store/update`, {
+      const res = await localFetch(`${apiBase}/pipes/store/update`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ slug }),

@@ -53,7 +53,7 @@ function FirstRunConnectedAgentsFooter({
         className={
           centered
             ? "text-xs leading-relaxed text-muted-foreground"
-            : "text-[11px] leading-relaxed text-muted-foreground"
+            : "text-sm leading-relaxed text-muted-foreground"
         }
       >
         <span className="font-medium text-foreground">{lead}</span>{" "}
@@ -72,7 +72,7 @@ function FirstRunConnectedAgentsFooter({
           className={
             centered
               ? "mt-2 text-xs leading-relaxed text-muted-foreground"
-              : "text-[11px] leading-relaxed text-muted-foreground"
+              : "text-sm leading-relaxed text-muted-foreground"
           }
           data-testid="first-run-ask-agent-hint"
           role="status"
@@ -128,24 +128,24 @@ export function FirstRunReadyPanel({
     <div>
       <div className="p-5">
         <div className="flex items-center gap-2">
-          <span className="h-2 w-2 bg-signal" aria-hidden="true" />
-          <span className="font-mono text-[9px] normal-case tracking-[0.2em] text-signal">
+          <span className="h-2 w-2 rounded-full bg-signal" aria-hidden="true" />
+          <span className="text-xs font-medium normal-case text-signal">
             First result · ready
           </span>
         </div>
         <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h2 className="font-mono text-base font-semibold normal-case text-foreground">
+            <h2 className="text-xl tracking-tight font-semibold normal-case text-foreground">
               Screenpipe learned enough to help
             </h2>
-            <p className="mt-2 max-w-xl text-[11px] leading-relaxed text-muted-foreground">
+            <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted-foreground">
               An evidence-backed summary of the apps and activity captured since
               setup is waiting in a new chat.
             </p>
           </div>
           <Button
             size="sm"
-            className="h-8 shrink-0 border-foreground bg-foreground px-3.5 text-[10px] text-background hover:bg-background hover:text-foreground"
+            className="h-9 shrink-0 rounded-md border-foreground bg-foreground px-4 text-xs text-background hover:bg-background hover:text-foreground"
             data-testid="first-run-open-summary"
             onClick={onOpenSummary}
           >
@@ -193,15 +193,15 @@ export function FirstRunSetupReadyPanel({
     <div data-testid="first-run-setup-ready">
       <div className="p-5">
         <div className="flex items-center gap-2">
-          <span className="h-2 w-2 bg-signal" aria-hidden="true" />
-          <span className="font-mono text-[9px] normal-case tracking-[0.2em] text-signal">
+          <span className="h-2 w-2 rounded-full bg-signal" aria-hidden="true" />
+          <span className="text-xs font-medium normal-case text-signal">
             Setup · ready
           </span>
         </div>
-        <h2 className="mt-3 font-mono text-base font-semibold normal-case text-foreground">
+        <h2 className="mt-3 text-xl tracking-tight font-semibold normal-case text-foreground">
           Screenpipe is ready
         </h2>
-        <p className="mt-2 max-w-xl text-[11px] leading-relaxed text-muted-foreground">
+        <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted-foreground">
           There was not enough activity in this short setup window to write a
           useful first summary. Screenpipe will keep recording in the
           background.
@@ -292,7 +292,7 @@ export function FirstRunLearningBanner(
     <section
       data-testid="first-run-learning-banner"
       data-phase={phase}
-      className="mx-auto mb-4 w-full max-w-3xl overflow-hidden border border-border bg-background"
+      className="mx-auto mb-4 w-full max-w-3xl overflow-hidden rounded-lg border border-border bg-card"
     >
       {phase === "learning" && (
         <div>
@@ -312,7 +312,7 @@ export function FirstRunLearningBanner(
                 </span>
               </span>
             </div>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-sm leading-relaxed text-muted-foreground">
               Keep working normally. As soon as there is enough to describe, a
               summary of what Screenpipe picked up shows up in a new chat.
             </p>
@@ -321,9 +321,12 @@ export function FirstRunLearningBanner(
                 <span className="shrink-0 text-[11px] text-muted-foreground">
                   Reading from
                 </span>
-                <span className="flex items-center gap-1">
+                <span className="flex flex-wrap items-center gap-2">
                   {capturedApps.map((app) => (
-                    <CapturedAppIcon key={app.name} app={app} />
+                    <span key={app.name} className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs">
+                      <CapturedAppIcon app={app} />
+                      <span className="max-w-40 truncate">{app.name}</span>
+                    </span>
                   ))}
                 </span>
               </div>
@@ -349,7 +352,7 @@ export function FirstRunLearningBanner(
             </div>
             {/* No countdown. The clock measured evidence collection; the selected
                 agent now owns this visible writing state until it finishes. */}
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
+            <p className="text-sm leading-relaxed text-muted-foreground">
               Screenpipe saw enough. Your selected AI is putting the summary
               together now — this can take a minute or two.
             </p>
@@ -358,9 +361,12 @@ export function FirstRunLearningBanner(
                 <span className="shrink-0 text-[11px] text-muted-foreground">
                   Reading from
                 </span>
-                <span className="flex items-center gap-1">
+                <span className="flex flex-wrap items-center gap-2">
                   {capturedApps.map((app) => (
-                    <CapturedAppIcon key={app.name} app={app} />
+                    <span key={app.name} className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs">
+                      <CapturedAppIcon app={app} />
+                      <span className="max-w-40 truncate">{app.name}</span>
+                    </span>
                   ))}
                 </span>
               </div>

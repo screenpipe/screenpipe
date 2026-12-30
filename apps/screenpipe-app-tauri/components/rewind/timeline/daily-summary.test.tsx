@@ -192,9 +192,9 @@ describe("TimelineDailySummary", () => {
 		render(<TimelineDailySummary currentDate={new Date(2026, 6, 25)} />);
 
 		const trigger = screen.getByTestId("timeline-daily-summary-trigger");
-		expect(trigger).toHaveClass("h-10", "w-10");
+		expect(trigger).toHaveClass("h-8", "w-8");
 		expect(trigger).toHaveAccessibleName(
-			"Turn on Enhanced AI to generate a summary for this day",
+			"Generate a summary for this day",
 		);
 		expect(trigger).not.toHaveTextContent("daily summary");
 	});
@@ -288,37 +288,72 @@ describe("TimelineDailySummary", () => {
 		});
 	});
 
-	it("asks for explicit consent instead of starting Pi when Enhanced AI is off", () => {
+	it("opens sign-in for an uncached cloud summary without starting Pi", () => {
+		mocks.settings.user = { token: "" };
 		render(<TimelineDailySummary currentDate={new Date(2026, 6, 25)} />);
-
 		fireEvent.click(screen.getByTestId("timeline-daily-summary-trigger"));
-
-		expect(screen.getByText("Turn on enhanced AI?")).toBeInTheDocument();
-		expect(
-			screen.getByText(/never run on a timer or generate automatically/i),
-		).toBeInTheDocument();
-		expect(screen.getByText(/bounded, read-only access/i)).toBeInTheDocument();
+		expect(mocks.showWindow).toHaveBeenCalledWith({ Home: { page: "account" } });
 		expect(mocks.runDailySummaryWithPi).not.toHaveBeenCalled();
 	});
 
-	it("enables Enhanced AI and runs Pi over the exact selected day", async () => {
+	it("finishes in the background without reopening and reuses the result on return", async () => {
+		const date = new Date(2026, 6, 25);
+		let finish!: () => void;
+		mocks.runDailySummaryWithPi.mockImplementationOnce(({ onText }) =>
+			new Promise<string>((resolve) => {
+				finish = () => {
+					onText("Late text");
+					resolve(GENERATED_SUMMARY);
+				};
+			}),
+		);
+		render(<TimelineDailySummary currentDate={date} />);
+		fireEvent.click(screen.getByTestId("timeline-daily-summary-trigger"));
+		fireEvent.click(screen.getByRole("button", { name: "Close daily summary" }));
+		await act(async () => { finish(); });
+		expect(window.localStorage.getItem(dailySummaryCacheKey(date))).toBe(GENERATED_SUMMARY);
+		const trigger = screen.getByTestId("timeline-daily-summary-trigger");
+		expect(trigger).toHaveAttribute("aria-expanded", "false");
+		fireEvent.click(trigger);
+		expect(screen.getByTestId("timeline-daily-summary-panel")).toHaveTextContent("focused implementation session");
+		expect(mocks.runDailySummaryWithPi).toHaveBeenCalledTimes(1);
+	});
+
+	it("streams on open without caching drafts or starting a second session", async () => {
+		const date = new Date(2026, 6, 25);
+		mocks.runDailySummaryWithPi.mockImplementationOnce(({ onText }) => {
+			onText("Partial recap");
+			return new Promise(() => {});
+		});
+		const view = (id: number) => (
+			<React.StrictMode>
+				<TimelineDailySummary currentDate={date} hideTrigger openRequest={id} />
+			</React.StrictMode>
+		);
+		const { rerender } = render(view(1));
+		expect(await screen.findByText("Partial recap")).toBeInTheDocument();
+		expect(screen.queryByText("Turn on enhanced AI?")).not.toBeInTheDocument();
+		fireEvent.pointerDown(document.body);
+		await waitFor(() => expect(screen.queryByTestId("timeline-daily-summary-panel")).toBeNull());
+		expect(mocks.runDailySummaryWithPi.mock.calls[0][0].signal.aborted).toBe(false);
+		await act(async () => rerender(view(2)));
+		expect(await screen.findByText("Partial recap")).toBeInTheDocument();
+		expect(mocks.runDailySummaryWithPi).toHaveBeenCalledTimes(1);
+		expect(window.localStorage.getItem(dailySummaryCacheKey(date))).toBeNull();
+		expect(screen.getByRole("button", { name: "Close daily summary" })).toBeInTheDocument();
+	});
+
+	it("runs Pi on one click for the selected day without enabling background AI", async () => {
 		const selectedDate = new Date(2026, 6, 25);
 		render(<TimelineDailySummary currentDate={selectedDate} />);
 		fireEvent.click(screen.getByTestId("timeline-daily-summary-trigger"));
-		fireEvent.click(
-			screen.getByRole("button", { name: "Turn on and summarize" }),
-		);
-
 		await waitFor(() => {
 			expect(
 				screen.getByText(/focused implementation session/i),
 			).toBeInTheDocument();
 		});
-		expect(mocks.updateSettings).toHaveBeenCalledWith({ enhancedAI: true });
-		expect(mocks.setEnhancedAiSuggestions).toHaveBeenCalledWith(
-			true,
-			"test-token",
-		);
+		expect(mocks.updateSettings).not.toHaveBeenCalled();
+		expect(mocks.setEnhancedAiSuggestions).not.toHaveBeenCalled();
 		expect(mocks.runDailySummaryWithPi).toHaveBeenCalledTimes(1);
 		expect(mocks.runDailySummaryWithPi).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -364,14 +399,14 @@ describe("TimelineDailySummary", () => {
 		fireEvent.click(screen.getByTestId("timeline-daily-summary-trigger"));
 		fireEvent.click(
 			await screen.findByRole("button", {
-				name: "Stop and close daily summary",
+				name: "Stop generating daily summary",
 			}),
 		);
 
 		await waitFor(() => {
 			expect(mocks.posthogCapture).toHaveBeenCalledWith(
 				"timeline_daily_summary_cancelled",
-				expect.objectContaining({ reason: "panel_closed" }),
+				expect.objectContaining({ reason: "user_stopped" }),
 			);
 		});
 	});

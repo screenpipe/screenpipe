@@ -764,32 +764,33 @@ enum TimelineGrouping {
             }
         }
 
-        var result: [TimelineAppGroup] = []
-        var groupIndex = lowerBound
-        while groupIndex < groups.count {
-            let group = groups[groupIndex]
-            guard let first = group.frameIndices.first,
-                  let last = group.frameIndices.last,
-                  first < range.upperBound else { break }
-            guard last >= range.lowerBound else {
-                groupIndex += 1
-                continue
+        // Find the exclusive end. The groups in between are entirely visible,
+        // so their existing frame arrays can be shared across scroll ticks.
+        var end = lowerBound
+        upperBound = groups.count
+        while end < upperBound {
+            let middle = end + (upperBound - end) / 2
+            if let first = groups[middle].frameIndices.first, first < range.upperBound {
+                end = middle + 1
+            } else {
+                upperBound = middle
             }
-            let lower = max(first, range.lowerBound)
-            let upper = min(last + 1, range.upperBound)
-            guard lower < upper else {
-                groupIndex += 1
-                continue
-            }
-
-            var visible = group
-            // Group indices are contiguous because a group flushes at every
-            // app, domain or day boundary.
-            visible.frameIndices = Array(lower..<upper)
-            if lower != first { visible.dayBoundaryLabel = nil }
-            result.append(visible)
-            groupIndex += 1
         }
+        guard lowerBound < end else { return [] }
+        var result = Array(groups[lowerBound..<end])
+        // Only the two edges can be partial. A single group may span both.
+        func clip(_ index: Int) {
+            let indices = result[index].frameIndices
+            guard let first = indices.first, let last = indices.last,
+                  first < range.lowerBound || last >= range.upperBound else { return }
+            // Grouping emits contiguous indices. Allocate only the visible slice.
+            let start = max(first, range.lowerBound)
+            let stop = min(last + 1, range.upperBound)
+            result[index].frameIndices = Array(start..<stop)
+            if start != first { result[index].dayBoundaryLabel = nil }
+        }
+        clip(0)
+        if result.count > 1 { clip(result.count - 1) }
         return result
     }
 
@@ -817,13 +818,10 @@ struct TimelineZoomState: Equatable {
     /// How long a zoom gesture suppresses scrubbing.
     static let gestureLockout: TimeInterval = 0.15
 
-    mutating func step() {
-        let diff = target - zoom
-        if abs(diff) < Self.snapEpsilon {
-            zoom = target
-        } else {
-            zoom += diff * Self.smoothing
-        }
+    /// Preserve the 60 Hz curve when AppKit coalesces display timer callbacks.
+    mutating func step(elapsed: TimeInterval = 1.0 / 60.0) {
+        let remaining = (target - zoom) * pow(1 - Self.smoothing, max(0, elapsed) * 60)
+        zoom = abs(remaining) < Self.snapEpsilon ? target : target - remaining
     }
 
     mutating func zoomIn() { target = TimelineGeometry.clampZoom(target * Self.buttonFactor) }
@@ -925,7 +923,7 @@ struct TimelineFrameFacets {
                 domains.insert(d)
             }
             for audio in device.audio {
-                if let name = audio.speakerName, !name.isEmpty { speakers.insert(name) }
+                speakers.insert(audio.displaySpeaker)
             }
         }
         if domains.isEmpty, let carried = TimelineURL.domain(from: carriedURL) {
@@ -1212,6 +1210,46 @@ struct TimelineDeleteRangeResultPayload: Codable, Equatable {
 
 // MARK: - Meetings
 
+extension AudioData {
+    var displaySpeaker: String {
+        let name = speakerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? uiText(isInput ? "You" : "Speaker") : name
+    }
+}
+
+enum MeetingText {
+    static func matches(_ query: String, speaker: String, text: String) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if term.hasPrefix("@") {
+            let name = term.dropFirst().trimmingCharacters(in: .whitespaces)
+            return name.isEmpty || speaker.localizedCaseInsensitiveContains(name)
+        }
+        return term.isEmpty || speaker.localizedCaseInsensitiveContains(term)
+            || text.localizedCaseInsensitiveContains(term)
+    }
+
+    static func replacing(_ index: Int, in note: String, with text: String) -> String {
+        var lines = note.components(separatedBy: "\n")
+        if lines.indices.contains(index) { lines[index] = text }
+        else if note.isEmpty { return text }
+        else { lines.append(text) }
+        return lines.joined(separator: "\n")
+    }
+
+    // Keep source indices intact for checklist updates and inline edits.
+    static func blocks(_ note: String) -> [(offset: Int, element: String)] {
+        var lastHeading: String?
+        return note.components(separatedBy: "\n").enumerated().filter { _, line in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return false }
+            let heading = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "#* :")).lowercased()
+            let isHeading = trimmed.hasPrefix("#") || heading == "summary" || (trimmed.hasPrefix("**") && trimmed.hasSuffix("**"))
+            defer { lastHeading = isHeading ? heading : nil }
+            return !isHeading || heading != lastHeading
+        }
+    }
+}
+
 struct TimelineMeeting: Equatable, Identifiable {
     var id: String
     var start: Date
@@ -1223,6 +1261,17 @@ struct TimelineMeeting: Equatable, Identifiable {
     var frameIndexRange: ClosedRange<Int>
 
     var durationMinutes: Int { max(1, Int((end.timeIntervalSince(start) / 60).rounded())) }
+
+    func matches(_ query: String, in frames: [StreamTimeSeriesResponse]) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if term.hasPrefix("@") { return speakers.contains { MeetingText.matches(term, speaker: $0, text: "") } }
+        if term.isEmpty || speakers.contains(where: { $0.localizedCaseInsensitiveContains(term) }) { return true }
+        return frameIndexRange.contains { index in
+            frames.indices.contains(index) && TimelineFrames.allAudio(frames[index]).contains {
+                $0.transcription.localizedCaseInsensitiveContains(term)
+            }
+        }
+    }
 }
 
 enum TimelineMeetingDetection {
@@ -1322,7 +1371,7 @@ enum TimelineMeetingDetection {
             var names: [String] = []
             var seen = Set<String>()
             for e in cluster {
-                let name = e.audio.speakerName ?? (e.audio.isInput ? "You" : "Speaker")
+                let name = e.audio.displaySpeaker
                 if seen.insert(name).inserted { names.append(name) }
             }
             let indices = cluster.map { $0.index }
@@ -1483,16 +1532,7 @@ enum TimelineSubtitles {
 
     private static func makeLine(_ item: Candidate, opacity: Double, isLookahead: Bool) -> SubtitleLine {
         let text = item.audio.transcription.trimmingCharacters(in: .whitespaces)
-        let speaker: String
-        if item.audio.isInput {
-            speaker = "You"
-        } else if let name = item.audio.speakerName, !name.isEmpty {
-            speaker = name
-        } else if !item.audio.deviceName.isEmpty {
-            speaker = item.audio.deviceName
-        } else {
-            speaker = "Speaker"
-        }
+        let speaker = item.audio.displaySpeaker
         return SubtitleLine(
             id: "\(item.audio.audioChunkId)-\(item.frameDate.timeIntervalSince1970)",
             audioChunkId: item.audio.audioChunkId,

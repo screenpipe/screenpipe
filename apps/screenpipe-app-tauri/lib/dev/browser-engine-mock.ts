@@ -192,6 +192,16 @@ function mockAppFrames(appName: string, limit: number, offset: number) {
   );
 }
 
+function mockRecentActivity() {
+  return [
+    ["Preview", "Studio handoff checklist"],
+    ["Mail", "Studio handoff schedule"],
+    ["Calendar", "Product planning"],
+  ].map(([app, title], i) => ({
+    app, title, frame_id: 501 - i, timestamp: new Date(Date.now() - (i + 1) * 60000).toISOString(),
+  }));
+}
+
 let mockStarredSessions: Array<{id:string;start:string;end:string;revision:number;hd_requested:boolean;has_audio:boolean}> = [];
 
 export function mockLocalApiResponse(
@@ -276,8 +286,10 @@ export function mockLocalApiResponse(
   if (url.pathname === "/audio/device/status") return Response.json([]);
   if (url.pathname === "/vision/device/status") return Response.json([]);
   if (url.pathname === "/raw_sql") {
-    // The only raw_sql the search window issues is the app roster.
     const body = typeof init?.body === "string" ? init.body : "";
+    if (scenario === "ready" && body.includes("WITH recent_frames AS")) {
+      return Response.json(mockRecentActivity());
+    }
     if (body.includes("WITH per_window AS")) return Response.json([]);
     if (scenario !== "empty" && body.includes("GROUP BY app_name")) {
       return Response.json(mockAppRoster());
@@ -302,6 +314,9 @@ export function mockLocalApiResponse(
   }
   if (url.pathname === "/activity-ledger") {
     return Response.json(mockActivityLedger(url, scenario));
+  }
+  if (/^\/frames\/\d+\/context$/.test(url.pathname)) {
+    return Response.json({ text: "", nodes: [], urls: [], text_source: "none" });
   }
   if (url.pathname === "/frames/preview-samples") {
     const start = new Date(url.searchParams.get("start_time") ?? "");
@@ -413,6 +428,16 @@ export function mockLocalApiResponse(
       })),
     });
   }
+  if (url.pathname === "/search/keyword") {
+    const query = url.searchParams.get("query")?.toLowerCase();
+    if (!query || scenario !== "ready" || Number(url.searchParams.get("offset")) > 0) return Response.json([]);
+    return Response.json(mockRecentActivity().filter(m => m.title.toLowerCase().includes(query))
+      .map(({ frame_id, timestamp, app, title }) => ({
+        representative: { frame_id, timestamp, app_name: app, window_name: title,
+          text: title, text_positions: [], confidence: 1, url: "" },
+        group_size: 1, start_time: timestamp, end_time: timestamp, frame_ids: [frame_id],
+      })));
+  }
   if (url.pathname === "/search") {
     const appName = url.searchParams.get("app_name");
     // The meeting scrubber pages this endpoint for the meeting's transcript;
@@ -422,7 +447,15 @@ export function mockLocalApiResponse(
       url.searchParams.get("content_type") === "audio"
     ) {
       const offset = Number(url.searchParams.get("offset")) || 0;
-      const data = offset > 0 ? [] : mockMeetingAudioRows();
+      const query = url.searchParams.get("q")?.trim().toLowerCase();
+      const start = url.searchParams.get("start_time");
+      const end = url.searchParams.get("end_time");
+      const data = offset > 0 ? [] : mockMeetingAudioRows().filter(({ content }) => {
+        if (!query) return true;
+        const time = Date.parse(content.timestamp);
+        return content.transcription.toLowerCase().includes(query)
+          && (!start || time >= Date.parse(start)) && (!end || time <= Date.parse(end));
+      });
       return Response.json({
         data,
         pagination: { limit: data.length, offset, total: data.length },
@@ -480,8 +513,9 @@ export function mockLocalApiResponse(
 
 // One window shared by the meeting row, its activity summary and its audio
 // rows, so the scrubber's bounds, tick marks and caption all agree.
+const mockSessionTime = Date.now();
 function mockMeetingWindow() {
-  const start = new Date(Date.now() - 75 * 60 * 1000);
+  const start = new Date(mockSessionTime - 75 * 60 * 1000);
   const end = new Date(start.getTime() + 21 * 60 * 1000);
   return { start, end };
 }
@@ -496,31 +530,31 @@ const MOCK_MEETING_TURNS: ReadonlyArray<{
   text: string;
 }> = [
   {
-    at: 0.04,
+    at: 0.06,
     device: "output",
     speaker: "sample person",
     text: "Let's start with where the rollout actually stands.",
   },
   {
-    at: 0.18,
+    at: 0.20,
     device: "input",
     speaker: "me",
     text: "Capture is stable on the two machines we watched all week.",
   },
   {
-    at: 0.33,
+    at: 0.34,
     device: "output",
     speaker: "another person",
     text: "What happens when someone reopens the meeting a day later?",
   },
   {
-    at: 0.47,
+    at: 0.48,
     device: "input",
     speaker: "me",
     text: "They get the saved summary, and the transcript stays intact underneath it.",
   },
   {
-    at: 0.61,
+    at: 0.62,
     device: "output",
     speaker: "sample person",
     text: "Good. Put the evidence next to the summary so nobody has to trust it blind.",
@@ -532,7 +566,7 @@ const MOCK_MEETING_TURNS: ReadonlyArray<{
     text: "Agreed — the replay strip and the open tabs belong on that tab.",
   },
   {
-    at: 0.91,
+    at: 0.90,
     device: "output",
     speaker: "another person",
     text: "Then we can send the summary out without a second pass.",
@@ -553,7 +587,7 @@ function mockMeetingAudioRows() {
       speaker:
         turn.device === "input"
           ? null
-          : { id: 700 + index, name: turn.speaker },
+          : { id: turn.speaker === "sample person" ? 700 : 701, name: turn.speaker },
     },
   }));
 }
@@ -880,7 +914,7 @@ function mockMeeting() {
     meeting_end: end.toISOString(),
     meeting_app: "google meet",
     title: "sample meeting",
-    attendees: JSON.stringify(["sample person", "another person"]),
+    attendees: "sample person, another person",
     note: [
       "first note line from the sample meeting",
       "",
@@ -932,6 +966,68 @@ function installMockFetch(apiPort: number, scenario: BrowserDevScenario) {
 
     return Promise.resolve(mockLocalApiResponse(url, init, scenario));
   };
+}
+
+// Keep the timeline and speech search on the same fictional meeting. Frame
+// IDs are stable across overlapping range requests and never reference disk.
+export function mockTimelineFrames(start: string, end: string) {
+  const lower = Date.parse(start);
+  const upper = Date.parse(end);
+  return mockMeetingAudioRows().flatMap(({ content }, index) => {
+    const time = Date.parse(content.timestamp);
+    if (!(time >= lower && time <= upper)) return [];
+    const input = content.device_type === "input";
+    return [{
+      timestamp: content.timestamp,
+      devices: [{
+        device_id: "Sample display",
+        frame_id: String(98000 + index),
+        frame: "",
+        offset_index: 0,
+        fps: 1,
+        metadata: {
+          file_path: `/sample/timeline/${index}.jpg`,
+          app_name: "Zoom",
+          window_name: "Sample meeting",
+          text: content.transcription,
+          timestamp: content.timestamp,
+        },
+        audio: [{
+          audio_chunk_id: content.chunk_id,
+          audio_file_path: content.file_path,
+          device_name: input ? "Microphone" : "System audio",
+          is_input: input,
+          speaker_id: content.speaker?.id,
+          speaker_name: input ? "You" : content.speaker?.name,
+          transcription: content.transcription,
+          duration_secs: 15,
+          start_offset: 0,
+        }],
+      }],
+    }];
+  }).reverse();
+}
+
+// Only bundled sample strings are inserted here. No actual capture is read.
+export function mockTimelineImage(index: number) {
+  const turn = MOCK_MEETING_TURNS[index];
+  if (!turn) return "";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">
+    <rect width="1280" height="720" fill="#12131b"/>
+    <g font-family="system-ui" text-anchor="middle" fill="white">
+      <text x="640" y="146" font-size="24">Sample meeting</text>
+      ${["You", "Sample person", "Another person"].map((name, i) => {
+        const active = name.toLowerCase() === turn.speaker || (i === 0 && turn.device === "input");
+        return `<g transform="translate(${272 + i * 368} 330)">
+          <rect x="-175" y="-130" width="350" height="260" rx="14" fill="#232631" stroke="${active ? "#a5e8ce" : "#232631"}" stroke-width="3"/>
+          <circle r="50" fill="${["#655691", "#28665c", "#405789"][i]}"/>
+          <text y="12" font-size="36">${name[0]}</text>
+          <text y="100" font-size="18">${name}</text>
+        </g>`;
+      }).join("")}
+      <text x="640" y="532" font-size="21">${turn.text}</text>
+    </g></svg>`;
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
 }
 
 function installMockWebSocket(apiPort: number, scenario: BrowserDevScenario) {
@@ -1003,11 +1099,19 @@ function installMockWebSocket(apiPort: number, scenario: BrowserDevScenario) {
     }
 
     send(data: string | ArrayBufferLike | Blob | ArrayBufferView) {
-      if (scenario !== "recorder-startup" || typeof data !== "string" ||
+      if (typeof data !== "string" ||
           new URL(this.url).pathname !== "/stream/frames") return;
+      if (!data.startsWith("{")) return;
       const { start_time, end_time } = JSON.parse(data);
+      if (!start_time || !end_time) return;
       queueMicrotask(() => {
         if (this.readyState !== BrowserDevWebSocket.OPEN) return;
+        if (scenario === "ready") {
+          const frames = mockTimelineFrames(start_time, end_time);
+          const batch = new MessageEvent("message", { data: JSON.stringify(frames) });
+          this.onmessage?.call(this as unknown as WebSocket, batch);
+          this.dispatchEvent(batch);
+        }
         const event = new MessageEvent("message", {
           data: JSON.stringify({ type: "stream_complete", start_time, end_time }),
         });

@@ -3773,3 +3773,83 @@ mod tests {
         }
     }
 }
+
+pub(super) fn fill_draft(
+    assistant: &str,
+    snapshot: Option<&TreeSnapshot>,
+    prompt: &str,
+    guide: &mut dyn FnMut(Option<[f64; 4]>) -> bool,
+) -> Option<()> {
+    let (app, pid, name, bundle) = resolve_focused_ax_app(true)?;
+    let expected = if assistant == "Claude" {
+        "com.anthropic.claudefordesktop"
+    } else {
+        "com.openai.codex"
+    };
+    if snapshot.is_some_and(|s| name != s.app_name) || bundle.as_deref()? != expected {
+        return None;
+    }
+    let mut field = app.focused_ui_element().ok()?;
+    if !matches!(
+        get_string_attr(&field, ax::attr::role())?.as_str(),
+        "AXTextArea" | "AXTextField"
+    ) || field.pid().ok()? != pid
+        || !get_string_attr(&field, ax::attr::value())?.is_empty()
+    {
+        return None;
+    }
+    let known = [
+        "AXPlaceholderValue",
+        "AXDescription",
+        "AXTitle",
+        "AXDOMIdentifier",
+    ]
+    .iter()
+    .any(|key| {
+        get_string_attr(&field, ax::Attr::with_string(&cf::String::from_str(key)))
+            .is_some_and(|v| super::composer_label(assistant, &v))
+    });
+    if !known || crate::platform::macos::get_focused_pid_fresh()? != pid {
+        return None;
+    }
+    let insert = field
+        .is_settable(ax::attr::selected_text())
+        .unwrap_or(false);
+    if !insert && !field.is_settable(ax::attr::value()).unwrap_or(false) {
+        return None;
+    }
+    // Animate the question, then insert each source as a unit. Abort on
+    // any user edit, focus change, or editor that can't confirm the last write.
+    let mut written = String::new();
+    for piece in super::draft_steps(prompt) {
+        if !guide(get_element_frame(&field).map(|(x, y, w, h)| [x, y, w, h])) {
+            return None;
+        }
+
+        if crate::platform::macos::get_focused_pid_fresh()? != pid
+            || !get_bool_attr(&field, ax::attr::focused())?
+            || get_string_attr(&field, ax::attr::value())? != written
+        {
+            return None;
+        }
+        written.push_str(piece);
+        if insert {
+            field
+                .set_attr(ax::attr::selected_text(), &cf::String::from_str(piece))
+                .ok()?;
+        } else {
+            field
+                .set_attr(ax::attr::value(), &cf::String::from_str(&written))
+                .ok()?;
+        }
+        std::thread::sleep(Duration::from_millis(if piece.len() == 1 {
+            32
+        } else {
+            85
+        }));
+    }
+    if get_string_attr(&field, ax::attr::value())? != prompt {
+        return None;
+    }
+    guide(get_element_frame(&field).map(|(x, y, w, h)| [x, y, w, h])).then_some(())
+}

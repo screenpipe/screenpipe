@@ -314,6 +314,7 @@
         "src/auth_key.rs",
         "src/history_access.rs",
         "src/local_chat.rs",
+        "src/meeting_voices.rs",
         "src/meeting_summary/extract.rs",
         "src/meeting_summary/finalizer.rs",
         "src/meeting_summary/notes.rs",
@@ -550,10 +551,9 @@
     },
     {
       "id": "engine-retention-storage",
-      "label": "Engine retention, archive, and disk pressure",
+      "label": "Engine retention and disk pressure",
       "crate": "screenpipe-engine",
       "files": [
-        "src/archive.rs",
         "src/atomic_file.rs",
         "src/disk_pressure.rs",
         "src/retention.rs",
@@ -576,7 +576,7 @@
       "criticality": "medium",
       "confidence": "strong",
       "kind": "mixed",
-      "notes": "Local retention deletion (including lean-mode heavy-text stripping), cloud archive watermarking, atomic state-file replacement, and the low-disk capture monitor."
+      "notes": "Local retention deletion (including lean-mode heavy-text stripping), atomic state-file replacement, and the low-disk capture monitor."
     },
     {
       "id": "engine-telemetry-observability",
@@ -1158,7 +1158,9 @@
       "label": "Screen capture windowing, filtering, retry, and snapshots",
       "crate": "screenpipe-screen",
       "files": [
+        "src/browser_utils/macos.rs",
         "src/browser_utils/mod.rs",
+        "src/capture_access.rs",
         "src/capture_screenshot_by_window.rs",
         "src/frame_comparison.rs",
         "src/metrics.rs",
@@ -1169,6 +1171,7 @@
         "src/screenshot_privacy/scene.rs",
         "src/screenshot_privacy/macos.rs",
         "src/screenshot_privacy/stream.rs",
+        "src/screenshot_privacy/strict_windows.rs",
         "src/screenshot_rate.rs",
         "src/screenshot_privacy/windows.rs",
         "src/utils.rs",

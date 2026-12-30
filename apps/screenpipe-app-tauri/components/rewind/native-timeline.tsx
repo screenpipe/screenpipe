@@ -26,6 +26,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import posthog from "posthog-js";
 
+import { ConnectedShareDialog } from "@/components/connected-share-dialog";
+import { createMeetingShareArtifact, type ConnectedShareArtifact } from "@/lib/connected-share";
 import { commands } from "@/lib/utils/tauri";
 import {
   ensureApiReady,
@@ -169,12 +171,17 @@ export function shouldClearActivityReturn(
 export function NativeTimelineBridge({
   onReturnToActivity,
   onToggleSidebar,
+  onOpenSection,
 }: {
   onReturnToActivity?: () => void;
   onToggleSidebar?: () => void;
+  onOpenSection?: (id: string) => void;
 } = {}) {
 
   const ui = useGT();
+  const [share, setShare] = useState<ConnectedShareArtifact | null>(null);
+  const openSectionRef = useRef(onOpenSection);
+  openSectionRef.current = onOpenSection;
   const [dailySummaryRequest, setDailySummaryRequest] = useState<{
     date: Date;
     id: number;
@@ -182,12 +189,39 @@ export function NativeTimelineBridge({
 
   useEffect(() => {
     const currentWindowLabel = getCurrentWindow().label;
+    let shareRequest = 0;
     const subscriptions = [
+      listen<number>("timeline-share-meeting", async ({ payload: id }) => {
+        if (!Number.isSafeInteger(id) || id <= 0) return;
+        const request = ++shareRequest;
+        try {
+          const response = await localFetch(`/meetings/${id}`);
+          if (!response.ok) throw new Error();
+          const meeting = await response.json();
+          if (meeting.id !== id) throw new Error();
+          const artifact = createMeetingShareArtifact(meeting);
+          if (!artifact.sections.length) throw new Error();
+          if (request === shareRequest) setShare(artifact);
+        } catch {
+          if (request === shareRequest) toast({ title: ui("Couldn’t load meeting notes."), variant: "destructive" });
+        }
+      }),
       listen("timeline-open-search", () => {
         void commands.openSearchWindow(null, getCurrentWindow().label);
       }),
       listen("timeline-open-chat", () => {
         void commands.showWindow("Chat");
+      }),
+      listen<string>("timeline-open-settings", ({ payload }) => {
+        const section = payload === "shortcuts" ? "shortcuts" : "general";
+        window.dispatchEvent(new CustomEvent("open-settings", { detail: { section } }));
+      }),
+      listen("timeline-switch-window", async () => {
+        await commands.showWindow({ Home: { page: "timeline" } });
+        await commands.closeWindow("Main");
+      }),
+      listen<string>("timeline-open-section", ({ payload }) => {
+        openSectionRef.current?.(payload);
       }),
       listen("timeline-toggle-sidebar", () => {
         onToggleSidebar?.();
@@ -314,12 +348,16 @@ export function NativeTimelineBridge({
       ),
     ];
     return () => {
+      shareRequest++;
       for (const subscription of subscriptions) {
         void subscription.then((unlisten) => unlisten());
       }
     };
   }, [onReturnToActivity, onToggleSidebar]);
 
+  if (share) return (
+    <ConnectedShareDialog open artifact={share} onOpenChange={open => { if (!open) setShare(null); }} />
+  );
   if (!dailySummaryRequest) return null;
 
   return (
@@ -357,14 +395,18 @@ export function NativeTimeline({
   transparentHost = false,
   closeOnEscape = false,
   showActivityReturn = false,
+  navigationSections = [],
   waitingForRecorder = false,
 }: {
   fallback: React.ReactNode;
   transparentHost?: boolean;
   closeOnEscape?: boolean;
   showActivityReturn?: boolean;
+  navigationSections?: string[];
   waitingForRecorder?: boolean;
 }) {
+  // Keep the attach effect stable across unrelated Home renders.
+  const navigationKey = navigationSections.join(",");
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [available, setAvailable] = useState<boolean | null>(null);
   // `getApiPort()` is intentionally synchronous, but its value starts at the
@@ -535,6 +577,7 @@ export function NativeTimeline({
         closeOnEscape,
         showActivityReturn: showActivityReturnRef.current,
         showNavigationLoading: showNavigationLoadingRef.current,
+        navigationSections: navigationKey ? navigationKey.split(",") : [],
         underlay,
         rect: {
           x: Math.round(box.left),
@@ -593,7 +636,7 @@ export function NativeTimeline({
       // whatever the user navigated to.
       void emit("native-timeline-detach", detachPayload);
     };
-  }, [apiReady, available, closeOnEscape, transparentHost]);
+  }, [apiReady, available, closeOnEscape, transparentHost, navigationKey]);
 
   if (showStartup) return <TimelineLoading waitingForRecorder />;
 
@@ -611,6 +654,7 @@ export function NativeTimeline({
   return (
     <div
       ref={hostRef}
+      data-native-underlay-host={transparentHost || undefined}
       className={`h-full w-full ${transparentHost ? "bg-transparent" : "bg-black"}`}
     >
       {attached === null && <TimelineLoading />}

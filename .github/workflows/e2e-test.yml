@@ -14,19 +14,26 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Desktop suites to run
+        type: choice
+        options: [all, timeline, windows, windows-and-timeline, onboarding, windows-onboarding]
+        default: all
 
 permissions:
   contents: read
   pull-requests: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.suite || 'all' }}
   # Only the newest push or PR revision can describe the current tree.
   # Keep scheduled/manual runs separate via event_name.
   cancel-in-progress: true
 
 jobs:
   changes:
+    if: (inputs.suite || 'all') == 'all'
     name: Route desktop E2E
     runs-on: ubuntu-latest
     outputs:
@@ -63,7 +70,7 @@ jobs:
   windows-e2e-test:
     name: Windows E2E Tests (advisory)
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && inputs.suite != 'timeline') ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: windows-2022
     continue-on-error: true
@@ -134,7 +141,9 @@ jobs:
     - name: Set up Rust
       uses: actions-rust-lang/setup-rust-toolchain@v1
       with:
-        toolchain: stable
+        # Follow rust-toolchain.toml. Tauri resolves sidecars relative to
+        # OUT_DIR and expects the workspace toolchain's artifact layout.
+        toolchain: 1.94.0
         override: true
         rustflags: ""
         target: x86_64-pc-windows-msvc
@@ -199,13 +208,18 @@ jobs:
         if (Test-Path $ortDir) { Remove-Item $ortDir -Recurse -Force }
         Copy-Item -Path $tauriDir -Destination $ortDir -Recurse -Force
 
-    # No ORT_STRATEGY/ORT_LIB_LOCATION: link ONNX Runtime via ort's
-    # download-binaries (pyke prebuilt), same as the green release-app and the
-    # ci.yml/windows-integration/release-cli workflows. Setting ORT_LIB_LOCATION
-    # forces ort-sys into system static-linking, which needs onnxruntime_common.lib
-    # + the static _deps tree the dynamic MS prebuilt doesn't ship -> "ort-sys
-    # could not link" (the e2e Windows Build failure). The MS zip downloaded above
-    # is still staged below for the runtime DLL.
+        # Match Windows CI and link the import library from this exact
+        # runtime. ort-sys's automatic copy assumes an older Cargo layout.
+        $libDir = (Resolve-Path "$ortDir/lib").Path
+        foreach ($name in @("onnxruntime.dll", "onnxruntime.lib")) {
+          $file = Join-Path $libDir $name
+          if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+            throw "Missing or empty ONNX Runtime file $file"
+          }
+        }
+        "ORT_LIB_LOCATION=$libDir" >> $env:GITHUB_ENV
+        "ORT_PREFER_DYNAMIC_LINK=1" >> $env:GITHUB_ENV
+        "SCREENPIPE_SKIP_ONNX_DOWNLOAD=1" >> $env:GITHUB_ENV
 
     - name: Cache Next.js build
       uses: actions/cache@v4
@@ -216,6 +230,7 @@ jobs:
           ${{ runner.os }}-next-v2-
 
     - name: Build
+      id: desktop_build
       uses: tauri-apps/tauri-action@v0.5.17
       env:
         # Bypass the billing gate in the e2e build so the suite exercises real
@@ -228,15 +243,9 @@ jobs:
         projectPath: "./apps/screenpipe-app-tauri"
         tauriScript: bunx tauri -v
 
-    # ort links via download-binaries but the audio crate's Windows ort
-    # features omit copy-dylibs, so onnxruntime.dll is NOT copied next to the
-    # test binary automatically. Without a copy here the
-    # Windows DLL loader fails to find onnxruntime.dll at runtime and the
-    # screenpipe-server thread panics with "Failed to initialize ORT API"
-    # on the very first ort::api() call. Tauri's bundle step does this for
-    # release builds (see tauri.windows.conf.json resourcesMap), but
-    # `--no-bundle` skips it.
+    # The unbundled app needs the runtime DLL next to the executable.
     - name: Stage ONNX Runtime DLLs next to test binary
+      id: stage_onnx
       shell: pwsh
       run: |
         $src = "${{ github.workspace }}/ort-system-lib/lib"
@@ -273,16 +282,32 @@ jobs:
         }
 
     - name: Verify background AI-tool connection
+      env:
+        SCREENPIPE_WINDOW_CAPTURE: ${{ inputs.suite == 'onboarding' && '1' || '0' }}
       shell: pwsh
       working-directory: ./apps/screenpipe-app-tauri
       run: bun run test:e2e:onboarding-background-ai-tools
 
     - name: Verify first-run onboarding and existing-owner checkout bypass
+      timeout-minutes: 15
+      env:
+        SCREENPIPE_WINDOW_CAPTURE: ${{ inputs.suite == 'onboarding' && '1' || '0' }}
       shell: pwsh
       working-directory: ./apps/screenpipe-app-tauri
       run: bun run test:e2e:onboarding-first-run
 
+    - name: Exercise platform preferences and connection filters
+      if: "!cancelled() && (inputs.suite == 'onboarding' || inputs.suite == 'windows-onboarding') && steps.desktop_build.outcome == 'success'"
+      timeout-minutes: 12
+      shell: pwsh
+      working-directory: ./apps/screenpipe-app-tauri
+      env:
+        SCREENPIPE_WINDOW_CAPTURE: "1"
+        SCREENPIPE_E2E_SEED: "onboarding,no-recording,cloud-authenticated,timeline-call"
+      run: bun run wdio run e2e/wdio.conf.ts --spec e2e/specs/desktop-preferences.spec.ts
+
     - name: Run E2E Tests
+      if: inputs.suite != 'onboarding' && inputs.suite != 'windows-onboarding'
       shell: pwsh
       working-directory: ./apps/screenpipe-app-tauri
       env:
@@ -292,11 +317,13 @@ jobs:
         bun run test:e2e
 
     - name: Run Windows Core Recording E2E
+      if: "!cancelled() && steps.stage_onnx.outcome == 'success'"
       shell: pwsh
       working-directory: ./apps/screenpipe-app-tauri
       env:
         RECORD_VIDEO: "true"
-        SCREENPIPE_E2E_SEED: "onboarding,no-audio"
+        # Recorder startup requires account access even with onboarding complete.
+        SCREENPIPE_E2E_SEED: "onboarding,no-audio,cloud-authenticated"
       run: |
         bun run wdio run e2e/wdio.conf.ts --spec e2e/specs/windows-core-recording.spec.ts
 
@@ -331,7 +358,7 @@ jobs:
   linux-e2e-test:
     name: Linux E2E Tests (advisory)
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.suite || 'all') == 'all') ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')
     # Pinned to ubuntu-24.04: the Ubuntu 26 base removed the package this
     # suite needs (`webkit2gtk-driver`, renamed upstream to
@@ -559,7 +586,9 @@ jobs:
     - name: Set up Rust
       uses: actions-rust-lang/setup-rust-toolchain@v1
       with:
-        toolchain: stable
+        # Follow rust-toolchain.toml. Tauri resolves sidecars relative to
+        # OUT_DIR and expects the workspace toolchain's artifact layout.
+        toolchain: 1.94.0
         override: true
         rustflags: ""
         target: x86_64-unknown-linux-gnu
@@ -820,10 +849,41 @@ jobs:
         path: ${{ runner.temp }}/sway/sway.log
         if-no-files-found: ignore
 
+  # AppKit interaction tests open real windows. Run on a dedicated desktop
+  # during a requested native pass, independently of the full Tauri build.
+  macos-native-timeline:
+    name: Native Mac timeline
+    if: github.event_name == 'workflow_dispatch' && inputs.suite != 'windows' && inputs.suite != 'windows-onboarding'
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - name: Check streaming, rendering, window interaction and FFI
+        working-directory: apps/screenpipe-app-tauri
+        env:
+          SCREENPIPE_TIMELINE_BUNDLED_TEST: "1"
+          SCREENPIPE_RECORD_MEETING: ${{ (inputs.suite == 'timeline' || inputs.suite == 'onboarding') && '1' || '0' }}
+        run: |
+          bun run test:timeline --stream
+          bun run test:timeline
+
+          if [[ "$SCREENPIPE_RECORD_MEETING" == 1 ]]; then
+            cp -R "${TMPDIR:-/tmp}/screenpipe-timeline-tests/shots/meeting-run" ./meeting-run
+          fi
+      - uses: actions/upload-artifact@v4
+        if: inputs.suite == 'timeline' || inputs.suite == 'onboarding'
+        with:
+          name: macos-timeline-window
+          path: apps/screenpipe-app-tauri/meeting-run
+          if-no-files-found: error
+
   macos-e2e-test:
     name: macOS E2E Tests (advisory)
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && ((inputs.suite || 'all') == 'all' || inputs.suite == 'onboarding')) ||
       contains(github.event.pull_request.labels.*.name, 'full-ci')
     # Keep this pinned off macos-latest until GitHub's latest image has a
     # complete clang runtime again. macos-14 is too old for permission-flow's
@@ -844,7 +904,9 @@ jobs:
     - name: Set up Rust
       uses: actions-rust-lang/setup-rust-toolchain@v1
       with:
-        toolchain: stable
+        # Follow rust-toolchain.toml. Tauri resolves sidecars relative to
+        # OUT_DIR and expects the workspace toolchain's artifact layout.
+        toolchain: 1.94.0
         override: true
         rustflags: ""
         target: aarch64-apple-darwin
@@ -900,6 +962,7 @@ jobs:
           ${{ runner.os }}-next-v2-
 
     - name: Build
+      id: desktop_build
       uses: tauri-apps/tauri-action@v0.5.17
       env:
         SCREENPIPE_RELEASE_TARGET: aarch64-apple-darwin
@@ -919,16 +982,31 @@ jobs:
         sleep 2
 
     - name: Verify background AI-tool connection
+      env:
+        SCREENPIPE_WINDOW_CAPTURE: ${{ inputs.suite == 'onboarding' && '1' || '0' }}
       shell: bash
       working-directory: ./apps/screenpipe-app-tauri
       run: bun run test:e2e:onboarding-background-ai-tools
 
     - name: Verify first-run onboarding and existing-owner checkout bypass
+      env:
+        SCREENPIPE_WINDOW_CAPTURE: ${{ inputs.suite == 'onboarding' && '1' || '0' }}
       shell: bash
       working-directory: ./apps/screenpipe-app-tauri
       run: bun run test:e2e:onboarding-first-run
 
+    - name: Exercise platform preferences and connection filters
+      if: "!cancelled() && inputs.suite == 'onboarding' && steps.desktop_build.outcome == 'success'"
+      timeout-minutes: 12
+      shell: bash
+      working-directory: ./apps/screenpipe-app-tauri
+      env:
+        SCREENPIPE_WINDOW_CAPTURE: "1"
+        SCREENPIPE_E2E_SEED: "onboarding,no-recording,cloud-authenticated"
+      run: bun run wdio run e2e/wdio.conf.ts --spec e2e/specs/desktop-preferences.spec.ts
+
     - name: Run E2E Tests
+      if: inputs.suite != 'onboarding'
       # ADVISORY (non-blocking): the full serial suite (maxInstances:1) with
       # specFileRetries:3 on the slow macos-15 image exceeds the job budget and
       # was killed at the 90-min job timeout every run -> "cancelled" reddened
@@ -980,7 +1058,7 @@ jobs:
     needs: [changes, linux-wayland-e2e-test]
     # A superseding main push cancels the old workflow. Keep that required
     # check skipped instead of manufacturing a failure from "cancelled".
-    if: ${{ always() && !cancelled() }}
+    if: ${{ always() && !cancelled() && (inputs.suite || 'all') == 'all' }}
     runs-on: ubuntu-latest
     steps:
       - name: Verify routed check

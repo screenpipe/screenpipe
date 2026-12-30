@@ -41,6 +41,7 @@ export function applyManagedOverrides<T extends Record<string, unknown>>(
   const overrides = { ...(managedValues as Record<string, unknown>) };
   // The retired toggle must not undo built-in context or its emergency shutoff.
   delete overrides.enableSemanticContext;
+  delete overrides.pauseOnDrmContent;
   for (const key of Object.keys(overrides)) {
     if (isAdditiveExclusion(key)) delete overrides[key];
   }

@@ -64,12 +64,16 @@ int main(void) {
     expect(timeline_show(config) == 0, "timeline_show should be idempotent");
     pump(0.3);
 
-    // Navigation with a well-formed payload is accepted; garbage is rejected
-    // rather than crashing the caller.
-    expect(timeline_navigate("{\"frameId\":\"123\"}") == 0,
-           "timeline_navigate should accept a frame id");
-    expect(timeline_navigate("{\"timestamp\":\"2026-08-15T19:14:18Z\"}") == 0,
-           "timeline_navigate should accept a timestamp");
+    // Unaddressed navigation acknowledges a selected frame. This offline
+    // window is empty, so the caller must retry. Addressed Search clicks
+    // can be acknowledged before their host attaches (they are queued).
+    expect(timeline_navigate("{\"frameId\":\"123\"}") == -1,
+           "an unloaded frame must not be acknowledged");
+    expect(timeline_navigate("{\"timestamp\":\"2026-08-15T19:14:18Z\"}") == -1,
+           "an unloaded day must not be acknowledged");
+    expect(timeline_navigate("{\"windowLabel\":\"test-home\",\"frameId\":\"123\","
+                             "\"timestamp\":\"2026-08-15T19:14:18Z\"}") == 0,
+           "an addressed search click should queue for its host");
     expect(timeline_navigate("not json") == -1,
            "timeline_navigate should reject malformed json");
     expect(timeline_navigate(NULL) == -1, "timeline_navigate should reject NULL");

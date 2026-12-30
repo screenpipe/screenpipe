@@ -22,7 +22,7 @@ import {
   version as osVersion,
   platform as osPlatform,
 } from "@tauri-apps/plugin-os";
-import { ParticleStream, ProgressSteps } from "./particle-stream";
+import { StartupProgress } from "./startup-progress";
 import { screenpipeWebBase } from "@/lib/web-url";
 import { onboardingFunnel } from "@/lib/analytics/onboarding-funnel";
 import { useGT } from "gt-react";
@@ -785,31 +785,8 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
       className="w-full flex flex-col items-center justify-center min-h-[400px]"
       data-testid="onboarding-engine-startup"
     >
-      {/* Branding */}
-      <motion.div
-        className="flex flex-col items-center mb-4"
-        initial={{ opacity: 0, y: -10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4 }}
-      >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img className="w-12 h-12 mb-2" src="/128x128.png" alt={ui("Screenpipe")} />
-        <h1 className="font-mono text-base font-bold text-foreground">
-          Screenpipe
-        </h1>
-      </motion.div>
-
-      {/* Particle animation */}
-      <motion.div
-        className="flex flex-col items-center"
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.6 }}
-      >
-        <ParticleStream progress={animatedProgress} width={440} height={220} />
-
-        <ProgressSteps steps={progressSteps} className="mt-3" />
-
+      <StartupProgress progress={animatedProgress} steps={progressSteps} />
+      <div className="flex flex-col items-center">
         {/* Phase-aware status line — prefer backend-provided message when
             present (e.g. "updating database — may take several minutes on
             large installs"), else the generic "starting engine..." hint. */}
@@ -817,7 +794,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
           {state === "starting" && (bootPhase?.message || isTakingLonger) && (
             <motion.p
               key={bootPhase?.phase ?? "taking-longer"}
-              className="font-mono text-[10px] text-muted-foreground/60 mt-3 max-w-[360px] text-center"
+              className="text-xs text-muted-foreground/60 mt-3 max-w-[360px] text-center"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -831,7 +808,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
             whisper/qwen3 kernels; the backend disables them at runtime and
             reports it via the boot-phase snapshot. */}
         {bootPhase?.cpuCompatMode && (
-          <p className="font-mono text-[10px] text-muted-foreground/60 mt-2 max-w-[360px] text-center">
+          <p className="text-xs text-muted-foreground/60 mt-2 max-w-[360px] text-center">
             Compatibility mode: this CPU lacks AVX2 — local whisper
             transcription is unavailable (cloud + parakeet engines still work)
           </p>
@@ -853,7 +830,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                   <p className="font-mono text-sm text-foreground text-center">
                     Port conflict — cannot start recording.
                   </p>
-                  <p className="font-mono text-[11px] text-muted-foreground text-center leading-relaxed break-words">
+                  <p className="text-xs text-muted-foreground text-center leading-relaxed break-words">
                     {spawnError}
                   </p>
                   <div className="flex items-center gap-2 flex-wrap justify-center">
@@ -882,7 +859,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                           setState("stuck");
                         }
                       }}
-                      className="font-mono text-xs h-8 px-3"
+                      className="text-sm h-8 px-3"
                     >
                       Retry
                     </Button>
@@ -890,7 +867,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                       variant="outline"
                       size="sm"
                       onClick={handleContinueWithoutRecording}
-                      className="font-mono text-xs h-8 px-3"
+                      className="text-sm h-8 px-3"
                     >
                       Continue without recording
                     </Button>
@@ -900,7 +877,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                       variant="outline"
                       size="sm"
                       onClick={openLogsFolder}
-                      className="font-mono text-[10px] h-7 px-2"
+                      className="text-xs h-7 px-2"
                     >
                       Logs
                     </Button>
@@ -910,7 +887,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                       onClick={() =>
                         openUrl("https://cal.com/team/screenpipe/chat")
                       }
-                      className="font-mono text-[10px] h-7 px-2"
+                      className="text-xs h-7 px-2"
                     >
                       <Calendar className="w-3 h-3 mr-1" /> Help
                     </Button>
@@ -921,14 +898,14 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                   <p className="font-mono text-sm text-foreground text-center">
                     Screen recording permission is required.
                   </p>
-                  <p className="font-mono text-[11px] text-muted-foreground text-center leading-relaxed">
+                  <p className="text-xs text-muted-foreground text-center leading-relaxed">
                     MacOS tracks this permission per app signature. If you
                     switched between prod / beta / dev builds, your previous
                     grant doesn&apos;t carry over — each bundle ID has its own
                     record.
                   </p>
                   {bundleId && (
-                    <p className="font-mono text-[10px] text-muted-foreground/60 text-center">
+                    <p className="text-xs text-muted-foreground/60 text-center">
                       Currently running as:{" "}
                       <span className="text-foreground/80">{bundleId}</span>
                     </p>
@@ -939,7 +916,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                       onClick={() =>
                         openPermissionSettingsWithFlow("screenRecording")
                       }
-                      className="font-mono text-xs h-8 px-3"
+                      className="text-sm h-8 px-3"
                     >
                       Open system settings →
                     </Button>
@@ -948,7 +925,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                       size="sm"
                       onClick={resetScreenRecordingPermission}
                       disabled={isResettingPerm}
-                      className="font-mono text-xs h-8 px-3"
+                      className="text-sm h-8 px-3"
                     >
                       {isResettingPerm ? (
                         <Loader className="w-3 h-3 animate-spin" />
@@ -961,7 +938,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                     onClick={() =>
                       openUrl("https://docs.screenpi.pe/permissions")
                     }
-                    className="font-mono text-[10px] text-muted-foreground hover:text-foreground transition-colors underline underline-offset-4"
+                    className="text-xs text-muted-foreground hover:text-foreground transition-colors underline underline-offset-4"
                   >
                     Troubleshooting guide ↗
                   </button>
@@ -972,11 +949,11 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                     <p className="font-mono text-sm text-foreground text-center">
                       Engine failed to start.
                     </p>
-                    <p className="font-mono text-[11px] text-muted-foreground text-center leading-relaxed break-words">
+                    <p className="text-xs text-muted-foreground text-center leading-relaxed break-words">
                       {spawnError}
                     </p>
                     {bundleId && (
-                      <p className="font-mono text-[10px] text-muted-foreground/60 text-center">
+                      <p className="text-xs text-muted-foreground/60 text-center">
                         Running as:{" "}
                         <span className="text-foreground/80">{bundleId}</span>
                       </p>
@@ -987,7 +964,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
               <button
                 onClick={handleSkip}
                 data-testid="onboarding-startup-skip"
-                className="font-mono text-xs text-muted-foreground hover:text-foreground transition-colors underline underline-offset-4"
+                className="text-sm text-muted-foreground hover:text-foreground transition-colors underline underline-offset-4"
               >
                 Continue without recording →
               </button>
@@ -996,7 +973,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                   variant="outline"
                   size="sm"
                   onClick={openLogsFolder}
-                  className="font-mono text-[10px] h-7 px-2"
+                  className="text-xs h-7 px-2"
                 >
                   Logs
                 </Button>
@@ -1005,7 +982,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                   size="sm"
                   onClick={sendLogs}
                   disabled={isSendingLogs || logsSent}
-                  className="font-mono text-[10px] h-7 px-2"
+                  className="text-xs h-7 px-2"
                 >
                   {isSendingLogs ? (
                     <Loader className="w-3 h-3 animate-spin" />
@@ -1025,7 +1002,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
                   onClick={() =>
                     openUrl("https://cal.com/team/screenpipe/chat")
                   }
-                  className="font-mono text-[10px] h-7 px-2"
+                  className="text-xs h-7 px-2"
                 >
                   <Calendar className="w-3 h-3 mr-1" /> Help
                 </Button>
@@ -1033,7 +1010,7 @@ export default function EngineStartup({ handleNextSlide }: EngineStartupProps) {
             </motion.div>
           )}
         </AnimatePresence>
-      </motion.div>
+      </div>
     </div>
   );
 }

@@ -5,17 +5,16 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { LanguageSelector } from "@/components/language-selector";
+import { OnboardingFrame, onboardingSteps, SLIDE_ORDER, type SlideKey } from "@/components/onboarding/flow";
 import { useLocalizationEnabled } from "@/lib/i18n/provider";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/ui/use-toast";
 import OnboardingLogin from "@/components/onboarding/login-gate";
-import AcquisitionStep from "@/components/onboarding/acquisition-step";
 import PermissionsStep from "@/components/onboarding/permissions-step";
 import TimelineChoice from "@/components/onboarding/timeline-choice";
 import EngineStartup from "@/components/onboarding/engine-startup";
 import PlanSelectionStep from "@/components/onboarding/plan-selection-step";
-import FinalSetupStep from "@/components/onboarding/final-setup-step";
+import FirstQuestion from "@/components/onboarding/first-question";
 import { useOnboarding } from "@/lib/hooks/use-onboarding";
 import { useManagedPolicy } from "@/lib/hooks/use-managed-policy";
 import { useSettings } from "@/lib/hooks/use-settings";
@@ -42,16 +41,6 @@ import { shouldRestoreOnboardingLogin } from "@/lib/onboarding-auth-restore";
 import { useWorkflowsRolloutEnabled } from "@/lib/workflows/rollout";
 import { FirstTaskChoice } from "@/components/workflows/first-task-choice";
 import { saveProductMode } from "@/lib/workflows/entry-preference";
-
-type SlideKey =
-  | "login"
-  | "acquisition"
-  | "permissions"
-  | "timeline"
-  | "engine"
-  | "plan"
-  | "recommended-setup"
-  | "first-task";
 
 // One size for the whole flow. Per-slide sizes made the window jump on every
 // step, worst on "plan", which widened to 760 even though the content column is
@@ -246,73 +235,6 @@ function TrialActivationFlagAssignment({
   return null;
 }
 
-// When shown, the screenshot choice sits before "engine" so disableScreenshots is
-// persisted before the engine spawns and reads it — no restart needed.
-const SLIDE_ORDER: SlideKey[] = [
-  "login",
-  "acquisition",
-  "permissions",
-  "timeline",
-  "engine",
-  "plan",
-  "recommended-setup",
-  "first-task",
-];
-
-// endowed progress: the bar first renders on permissions with login already
-// counted done, so it always starts above zero. When the current step reports
-// sub-progress (e.g. one sub per permission grant), its segment splits so the
-// bar advances with every grant instead of stalling for the whole step.
-const EndowedProgress = ({
-  step,
-  total,
-  sub,
-}: {
-  step: number;
-  total: number;
-  sub?: { done: number; total: number } | null;
-}) => (
-  <div className="w-full max-w-sm mx-auto mb-[22px]">
-    <div className="flex justify-between font-mono text-[9px] tracking-[0.04em] text-muted-foreground mb-[5px]">
-      <span>Setup</span>
-      <span>
-        {step} of {total}
-      </span>
-    </div>
-    <div className="flex gap-[3px]">
-      {Array.from({ length: total }, (_, i) =>
-        i + 1 === step && sub && sub.total > 1 ? (
-          <div key={i} className="h-[3px] flex-1 flex gap-[2px]">
-            {Array.from({ length: sub.total }, (_, j) => (
-              <div
-                key={j}
-                className={`h-[3px] flex-1 ${
-                  j < sub.done
-                    ? "bg-foreground"
-                    : j === sub.done
-                      ? "bg-foreground opacity-[0.45]"
-                      : "bg-border"
-                }`}
-              />
-            ))}
-          </div>
-        ) : (
-          <div
-            key={i}
-            className={`h-[3px] flex-1 ${
-              i + 1 < step
-                ? "bg-foreground"
-                : i + 1 === step
-                  ? "bg-foreground opacity-[0.45]"
-                  : "bg-border"
-            }`}
-          />
-        ),
-      )}
-    </div>
-  </div>
-);
-
 // Corrective only: Rust already builds the window at this size. It still runs
 // so a window left at an old per-slide size — an install that upgraded midway
 // through onboarding — snaps back to the shared size instead of staying wide.
@@ -460,35 +382,12 @@ export default function OnboardingPage() {
   // and partially hydrated account responses all stay out. A later contextual
   // card ask may still be appropriate for an expiring manual grant, but that is
   // a different intervention from first-run setup.
-  // "plan" is the last slide, so auto-advancing onto it without a token traps
-  // the user in onboarding: PlanSelectionStep cannot open hosted checkout
-  // (it renders "sign in to continue"),
-  // and handleNextSlide stops calling completeOnboarding once a next slide
-  // exists. Someone who skipped sign-in would sit on /onboarding forever.
-  //
-  // This gates only the automatic walk out of the engine slide. An eligible
-  // account keeps plan in visibleOrder and can enter it; every other account
-  // excludes it from progress and saved-step restoration as well.
+  // Hosted checkout requires an authenticated account.
   const canAdvanceIntoPlanSelection =
     shouldShowPlanSelection && Boolean(user?.token);
   const workflowsRolloutEnabled = useWorkflowsRolloutEnabled();
   const visibleOrder = useMemo(
-    () =>
-      SLIDE_ORDER.filter(
-        (s) =>
-          // Nobody on a managed deployment "heard about" screenpipe: their
-          // administrator pushed it. Asking anyway adds a step to an IT
-          // rollout and files those installs under a marketing channel they
-          // never came from, so the attribution this step exists to collect is
-          // worse for having been asked.
-          (s !== "acquisition" || !isManagedDeployment) &&
-          (s !== "timeline" || timelineChoiceVisible) &&
-          (s !== "plan" || shouldShowPlanSelection) &&
-          // Managed deployments may authenticate with only a license key, so
-          // consumer Gmail/Calendar authorization is not available there.
-          (s !== "recommended-setup" || !isManagedDeployment) &&
-          (s !== "first-task" || (workflowsRolloutEnabled && !isManagedDeployment && !usesSummaryFirstTrial)),
-      ),
+    () => onboardingSteps({ isManagedDeployment, shouldShowPlanSelection, timelineChoiceVisible, usesSummaryFirstTrial, workflowsRolloutEnabled }),
     [isManagedDeployment, shouldShowPlanSelection, timelineChoiceVisible, usesSummaryFirstTrial, workflowsRolloutEnabled],
   );
   // Read by the hydration-gated restore effect below. Assigned during render,
@@ -536,14 +435,14 @@ export default function OnboardingPage() {
         // Map old and new step names
         const stepMap: Record<string, SlideKey> = {
           login: "login",
-          acquisition: "acquisition",
+          acquisition: "permissions",
           permissions: "permissions",
           timeline: "timeline",
           engine: "engine",
           plan: "plan",
           "recommended-setup": "recommended-setup",
           "first-task": "first-task",
-          // Native Rust now connects detected AI tools in the background, and
+          // Assistant setup now requires explicit consent, and
           // the goal/dashboard slide is gone: setup no longer asks the user to
           // declare intent before anything has been observed. Saved installs
           // that stopped on either one resume at the engine and finish from it.
@@ -579,16 +478,21 @@ export default function OnboardingPage() {
               mappedSlide: mapped,
             })
               ? "login"
-              : mapped === "acquisition" && isManagedDeployment
-              ? // A managed install saved mid-acquisition, from a build that
-                // still asked, resumes at the step that follows it rather than
-                // at the engine: permissions still have to be granted.
-                "permissions"
               : (mapped === "timeline" && !timelineChoiceVisibleRef.current) ||
                   (mapped === "plan" && !shouldShowPlanSelection)
                 ? "engine"
                 : mapped;
-          setCurrentSlide(mappedSlide);
+          // A saved handoff is not proof that this account finished checkout.
+          const pastCheckout = mappedSlide === "recommended-setup" || mappedSlide === "first-task";
+          if (pastCheckout && canAdvanceIntoPlanSelection) {
+            setCurrentSlide("plan");
+          } else if (pastCheckout && isManagedDeployment) {
+            setCurrentSlide("engine");
+          } else if (mappedSlide === "first-task" && !visibleOrder.includes("first-task")) {
+            setCurrentSlide("recommended-setup");
+          } else {
+            setCurrentSlide(mappedSlide);
+          }
         }
       }
     };
@@ -601,6 +505,8 @@ export default function OnboardingPage() {
     isSettingsLoaded,
     router,
     shouldShowPlanSelection,
+    canAdvanceIntoPlanSelection,
+    visibleOrder,
     startupAuthenticationStatus,
   ]);
 
@@ -746,11 +652,7 @@ export default function OnboardingPage() {
       });
     }
 
-    // Walk SLIDE_ORDER (never the filtered list) so the index stays valid even
-    // for a slide that policy hides, then land on the next visible slide.
-    // Consumer onboarding ends on recommended setup after the engine is ready
-    // and, when required, checkout has completed. This step must not depend on
-    // the post-onboarding learning window: Gmail and Calendar belong in setup.
+    // Keep native readiness and checkout gates before the assistant handoff.
     const nextSlide = SLIDE_ORDER.slice(currentIdx + 1).find(
       (s) =>
         visibleOrder.includes(s) &&
@@ -876,35 +778,19 @@ export default function OnboardingPage() {
   }
 
   return (
-    <div className="flex flex-col w-full h-screen overflow-hidden bg-background">
-      {/* Drag region */}
-      <div className="w-full bg-background p-3" data-tauri-drag-region />
-      {localizationEnabled && <div className="mx-auto w-full max-w-lg px-6 pb-2"><LanguageSelector /></div>}
-
-      {/* Keep short steps centered, but let content taller than the available
-          display grow naturally and scroll from its top instead of clipping. */}
-      <div
-        data-testid="onboarding-scroll-region"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-6"
-      >
-        <div
-          className={`mx-auto flex min-h-full w-full max-w-lg flex-col justify-center transition-opacity duration-300 ${
-            isVisible ? "opacity-100" : "opacity-0"
-          }`}
-        >
-          {currentSlide !== "login" && (
-            <EndowedProgress
-              step={Math.max(1, visibleOrder.indexOf(currentSlide) + 1)}
-              total={visibleOrder.length}
-              sub={currentSlide === "permissions" ? permissionsProgress : null}
-            />
-          )}
+    <OnboardingFrame
+      currentSlide={currentSlide}
+      visibleOrder={visibleOrder}
+      permissionsProgress={permissionsProgress}
+      isVisible={isVisible}
+      localizationEnabled={localizationEnabled}
+    >
           {currentSlide === "login" &&
             (isManagedDeployment ? (
               authenticationState === "license_key" ||
                 authenticationState === "choice" ||
                 authenticationState === "account" ? (
-                <div className="flex flex-col items-center">
+                <div className="flex flex-1 flex-col items-center">
                   {authenticationError && (
                     <p className="mb-3 max-w-[360px] text-center font-mono text-[11px] text-destructive">
                       {authenticationError}
@@ -923,9 +809,6 @@ export default function OnboardingPage() {
             ) : (
               <OnboardingLogin handleNextSlide={handleNextSlide} />
             ))}
-          {currentSlide === "acquisition" && (
-            <AcquisitionStep handleNextSlide={handleNextSlide} />
-          )}
           {currentSlide === "permissions" && (
             <PermissionsStep
               handleNextSlide={handleNextSlide}
@@ -949,13 +832,10 @@ export default function OnboardingPage() {
             await handleNextSlide();
           }} />}
           {currentSlide === "recommended-setup" && (
-            <FinalSetupStep
-              userToken={user?.token}
+            <FirstQuestion
               handleNextSlide={handleNextSlide}
             />
           )}
-        </div>
-      </div>
-    </div>
+    </OnboardingFrame>
   );
 }

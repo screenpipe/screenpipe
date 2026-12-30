@@ -548,6 +548,18 @@ private func testBrowserGrouping() {
     expectEqual(groups[0].topDomains.first, "github.com", "first segment site")
     expectEqual(groups[1].topDomains.first, "news.ycombinator.com", "second segment site")
 
+    var full = groups
+    full[0].dayBoundaryLabel = "Monday"
+    let subset = TimelineGrouping.visibleGroups(from: full, in: 1..<3)
+    expectEqual(subset.map(\.frameIndices), [[1], [2]], "clip the leading group and preserve the next")
+    expect(subset.first?.dayBoundaryLabel == nil, "hide an offscreen day boundary")
+    expectEqual(full[0].frameIndices, [0, 1], "scrolling leaves the full grouping intact")
+    expectEqual(TimelineGrouping.visibleGroups(from: full, in: 0..<2).count, 1, "exclude a group at the upper bound")
+    expect(TimelineGrouping.visibleGroups(from: full, in: 3..<5).isEmpty, "no groups past the end")
+    let run = TimelineGrouping.groups(for: (0..<5).map { makeFrame(secondsAgo: Double($0), app: "Mail") }, indexOffset: 10)
+    expectEqual(TimelineGrouping.visibleGroups(from: run, in: 11..<14).first?.frameIndices, [11, 12, 13],
+                "clip both edges of an offset group")
+
     // The segment colour follows the site, not the browser.
     expect(
         TimelineGrouping.barColor(for: groups[0]) != TimelineGrouping.barColor(for: groups[1]),
@@ -622,6 +634,14 @@ private func testZoom() {
     expectClose(s.zoom, 1.15, "first smoothing step", tolerance: 0.0001)
     for _ in 0..<200 { s.step() }
     expectClose(s.zoom, 2, "smoothing converges", tolerance: 0.0001)
+
+    var slow = TimelineZoomState(zoom: 1, target: 2)
+    slow.step(elapsed: 0.1)
+    var normal = TimelineZoomState(zoom: 1, target: 2)
+    for _ in 0..<6 { normal.step() }
+    expectClose(slow.zoom, normal.zoom, "coalesced ticks preserve smoothing", tolerance: 0.0001)
+    slow.step(elapsed: 1.0)
+    expect(slow.zoom == slow.target, "a delayed timer settles at the exact target")
 
     // Wheel with a modifier zooms; the sign is inverted.
     var w = TimelineZoomState()
@@ -902,9 +922,20 @@ private func testMeetings() {
     let meetings = TimelineMeetingDetection.detect(frames: frames)
     expectEqual(meetings.count, 1, "a qualifying cluster becomes a meeting")
     if let m = meetings.first {
+        let saved = TimelineMeetingRecord(id: 1, meeting_start: TimelineTime.iso(m.start),
+            meeting_end: TimelineTime.iso(m.end), meeting_app: "Zoom", title: "Review", note: "Draft")
+        let unrelated = TimelineMeetingRecord(id: 2, meeting_start: TimelineTime.iso(m.end),
+            meeting_end: nil, meeting_app: "Meet", title: nil, note: nil)
+        expectEqual(TimelineMeetingRecord.match([unrelated, saved], to: m)?.id, 1, "match saved notes by time")
+        expect(TimelineMeetingRecord.match([unrelated], to: m) == nil, "adjacent call cannot own these notes")
+        expect(TimelineMeetingRecord.match([saved, saved], to: m) == nil, "ambiguous notes cannot be edited")
         expectEqual(m.entryCount, 3, "meeting entry count")
         expect(m.totalSpeechSeconds >= 30, "meeting speech duration")
         expect(m.speakers.count >= 2, "meeting has multiple speakers")
+        expect(m.matches(" ada ", in: frames), "speaker search ignores case and whitespace")
+        expect(m.matches("HELLO 2", in: frames), "search includes the earliest speech")
+        expect(!m.matches("missing", in: frames), "irrelevant speech is excluded")
+        expect(!m.matches("hello", in: []), "stale frame ranges are safe during a reload")
     }
 
     // One speaker does not make a meeting.
@@ -1018,6 +1049,23 @@ private func testSubtitles() {
         currentTime: base, now: base
     )
     expectEqual(far.count, 0, "audio outside the window is ignored")
+
+    var remote = makeAudio(chunkId: 99, text: "Ada will follow up", isInput: false)
+    remote.deviceName = "Meeting Tap"
+    let captions = TimelineSubtitles.lines(candidates: [.init(audio: remote, frameDate: base)],
+                                          currentTime: base, now: base)
+    expectEqual(captions.first?.speaker, "Speaker", "device is not a speaker")
+    expectEqual(captions.first?.speaker, remote.displaySpeaker, "caption and transcript agree")
+    expect(!MeetingText.matches("@Ada", speaker: "Sam", text: remote.transcription),
+           "speaker-only search ignores speech containing the name")
+    expect(MeetingText.matches(" @ad ", speaker: "Ada", text: "hello"), "speaker-only partial name")
+    expect(MeetingText.matches("follow", speaker: "Sam", text: remote.transcription), "phrase search")
+    let note = "## Summary\n\n**Summary**\nReview\n- [ ] Call"
+    expectEqual(MeetingText.blocks(note).map(\.offset), [0, 3, 4], "dedup preserves source indices")
+    expectEqual(MeetingText.replacing(3, in: note, with: "New\nline"),
+                "## Summary\n\n**Summary**\nNew\nline\n- [ ] Call", "edit only one block")
+    expectEqual(MeetingText.replacing(1, in: "", with: "First"), "First", "initial note")
+    expectEqual(MeetingText.replacing(1, in: "First", with: "More"), "First\nMore", "append block")
 
     // Speaker labelling.
     let inputLine = TimelineSubtitles.lines(

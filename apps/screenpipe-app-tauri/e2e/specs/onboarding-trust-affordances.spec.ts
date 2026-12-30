@@ -8,26 +8,7 @@
 // `onboarding` flag) so the real gate fires and the real slide order is
 // exercised, same rationale as onboarding-first-run.spec.ts.
 //
-// What this proves that the unit tests cannot:
-//   1. The data dir chip renders the path the RUNNING app actually resolved,
-//      matching E2E_DATA_DIR on disk. The unit test mocks `getDataDir`, so it
-//      can only prove the chip renders whatever it is handed — it would still
-//      pass if the component shipped a hardcoded `~/.screenpipe` while the
-//      user had relocated storage, which is the exact case where a wrong path
-//      turns a trust affordance into a lie.
-//   2. The reassurance is actually inside the window. jsdom has no layout, so
-//      a text assertion passes on copy that renders past the bottom edge —
-//      which is exactly what happened at the old 560px slide height.
-//   3. Both promises survive on the login slide, which is the ONLY slide every
-//      platform sees — permissions auto-advances on non-mac, so a regression
-//      that moves this copy to the permissions step silently removes it for
-//      every Windows and Linux user while all mac E2E stays green.
-//   4. The timeline slide states the capture bounds where the user is actually
-//      deciding whether to allow screen capture.
-//
-// Placement is asserted per slide on purpose. The reach argument is the whole
-// point of the change, so "the text exists somewhere in onboarding" would be a
-// meaningless assertion.
+// Check the login message across platforms and the native permission wheel on macOS.
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -245,79 +226,15 @@ const textOfTestId = async (testId: string): Promise<string> =>
     // spec in e2e/COVERAGE.md.
 
     (isMac ? describe : describe.skip)("on macOS", function () {
-      // One visit, one test, deliberately.
-      //
-      // permissions-step auto-advances 600ms after the poller confirms all
-      // three grants (see the `allRequiredGranted` effect), which on any
-      // machine with TCC already granted is almost immediately. Every extra
-      // visit therefore burns the slide and pushes onboarding closer to
-      // completed, after which the window stops reopening at all — a
-      // per-test beforeEach died on its third entry for exactly that reason.
-      // Asserting the whole surface inside a single visit keeps this
-      // deterministic instead of racing a 600ms timer four times.
-      it("collapses the trust line by default and proves the real path on expand", async () => {
+      it("fits the permission wheel without a storage dropdown", async () => {
         await gotoSlide("permissions");
-        await waitForTestId("onboarding-trust-summary", 45_000);
-
-        // Collapsed: the permission wheel is the task. The first cut put a
-        // bordered data dir chip above the wheel, where it read as a fourth
-        // permission row.
-        const summary = await browser.$(
-          '[data-testid="onboarding-trust-summary"]',
+        await waitForTestId("permission-wheel", 45_000);
+        expect(await bottomOfTestId("permission-wheel")).toBeLessThanOrEqual(
+          await viewportHeight(),
         );
-        expect(await summary.getAttribute("aria-expanded")).toBe("false");
-        const summaryText = await textOfTestId("onboarding-trust-summary");
-        expect(summaryText).toContain("stored on this computer");
-        expect(summaryText).toContain("pause anytime");
-        expect(
-          await browser
-            .$('[data-testid="onboarding-data-dir-path"]')
-            .isExisting(),
-        ).toBe(false);
-
-        // jsdom has no layout, so a text assertion passes on copy that renders
-        // past the bottom edge — which is what happened at the old 560px
-        // slide height.
-        expect(
-          await bottomOfTestId("onboarding-trust-disclosure"),
-        ).toBeLessThanOrEqual(await viewportHeight());
-
-        const collapsedShot = await saveScreenshot(
-          "onboarding-trust-permissions-collapsed",
-        );
-        expect(existsSync(collapsedShot)).toBe(true);
-
-        await summary.click();
-        await waitForTestId("onboarding-data-dir-path");
-
-        // The assertion the unit test cannot make: the chip agrees with the
-        // directory this app instance was actually launched against. A
-        // hardcoded ~/.screenpipe passes every mock and fails right here.
-        const shown = await textOfTestId("onboarding-data-dir-path");
-        expect(shown).toBe(E2E_DATA_DIR);
-        expect(existsSync(shown)).toBe(true);
-
-        // Not clicked: reveal_in_default_browser shells out to `open -R`,
-        // which activates Finder, steals focus and tore down the suite when
-        // this spec tried it. The unit test covers click -> command(path);
-        // this covers that the path is real.
-        const open = await browser.$('[data-testid="onboarding-data-dir-open"]');
-        expect(await open.isEnabled()).toBe(true);
-        expect(await open.getAttribute("aria-label")).toBe(`open ${shown}`);
-
-        expect(await textOfTestId("onboarding-pause-detail")).toContain(
-          "pause recording anytime from the screenpipe icon",
-        );
-        // Disclosure that opens offscreen is the clipping bug with an extra
-        // click, so the expanded state is bounds-checked too.
-        expect(
-          await bottomOfTestId("onboarding-pause-detail"),
-        ).toBeLessThanOrEqual(await viewportHeight());
-
-        const expandedShot = await saveScreenshot(
-          "onboarding-trust-permissions",
-        );
-        expect(existsSync(expandedShot)).toBe(true);
+        expect(await browser.$('[data-testid="onboarding-trust-disclosure"]').isExisting()).toBe(false);
+        const shot = await saveScreenshot("onboarding-trust-permissions");
+        expect(existsSync(shot)).toBe(true);
       });
     });
 

@@ -10,6 +10,7 @@ import {
   E2E_BUN_PATH,
   E2E_SEED_FLAGS,
 } from "../helpers/app-launcher.js";
+import { captureWindow } from "../helpers/window-recording.js";
 import { saveScreenshot } from "../helpers/screenshot-utils.js";
 import {
   closeWindow,
@@ -385,20 +386,12 @@ async function callActivitySummaryThroughMcp(
       );
 
       await browser.switchToWindow("onboarding");
-      // This lane proves native MCP setup and saved-step recovery. Opt out of
-      // scheduled AI tasks through their real controls, so finishing setup
-      // needs neither hosted model credentials nor an external task install.
-      const defaults = await $$('[data-testid="onboarding-final-setup"] [role="switch"]');
-      expect(defaults.length).toBe(4);
-      for (const control of defaults) {
-        expect(await control.getAttribute("aria-checked")).toBe("true");
-        await control.scrollIntoView();
-        await control.click();
-        expect(await control.getAttribute("aria-checked")).toBe("false");
-      }
-      const startButton = await $("button=Start Screenpipe");
+      const capture = captureWindow("assistant-choice");
+      await capture(1900);
+      const startButton = await $("button=Skip for now");
       await startButton.scrollIntoView();
       await startButton.waitForClickable({ timeout: t(10_000) });
+      await capture(1400);
       await startButton.click();
 
       await browser.switchToWindow("home");

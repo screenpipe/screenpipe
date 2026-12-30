@@ -4,11 +4,29 @@
 
 import React from "react";
 import { fireEvent, render } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { FaviconImg, getFaviconUrl, getRootDomain } from "./favicon-utils";
+import { CachedFavicon, FaviconImg, getFaviconUrl, getRootDomain } from "./favicon-utils";
 
 describe("favicon fallback", () => {
+	it("reuses loaded favicons without adding image requests for filter options", () => {
+		const drawImage = vi.fn();
+		const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+			.mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+		try {
+			const { container, rerender, getByRole } = render(<FaviconImg domain="example.org" />);
+			fireEvent.load(getByRole("img", { name: "example.org" }));
+			rerender(<CachedFavicon domain="example.org" fallback="fallback" />);
+			expect(container.querySelector("canvas")).toBeTruthy();
+			expect(drawImage).toHaveBeenCalledTimes(2);
+			rerender(<CachedFavicon domain="unseen.example" fallback="fallback" />);
+			expect(container).toHaveTextContent("fallback");
+			expect(container.querySelector("img")).toBeNull();
+		} finally {
+			context.mockRestore();
+		}
+	});
+
 	it("finds the root domain without collapsing common country-code domains", () => {
 		expect(getRootDomain("calendar.google.com")).toBe("google.com");
 		expect(getRootDomain("portal.example.co.uk")).toBe("example.co.uk");

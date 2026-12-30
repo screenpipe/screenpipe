@@ -79,6 +79,7 @@ describe("runDailySummaryWithPi", () => {
   });
 
   it("starts an isolated Pi session and returns only the final assistant response", async () => {
+    const onText = vi.fn();
     let handler: ((envelope: any) => void) | null = null;
     const unregister = vi.fn();
     mocks.registerForeground.mockImplementation((_sessionId, nextHandler) => {
@@ -87,6 +88,9 @@ describe("runDailySummaryWithPi", () => {
     });
     mocks.piStartAndPrompt.mockImplementation(async () => {
       queueMicrotask(() => {
+        handler?.({ event: { type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "hidden" } } });
+        handler?.({ event: { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Final" } } });
+        handler?.({ event: { type: "text_delta", delta: " daily" } });
         handler?.({
           event: {
             type: "agent_end",
@@ -103,6 +107,7 @@ describe("runDailySummaryWithPi", () => {
     });
 
     const result = await runDailySummaryWithPi({
+      onText,
       date: new Date(2026, 6, 25),
       range: {
         start: "2026-07-25T07:00:00.000Z",
@@ -113,6 +118,7 @@ describe("runDailySummaryWithPi", () => {
       recoverTransientRuntimeStart: true,
     });
 
+    expect(onText.mock.calls).toEqual([["Final"], ["Final daily"]]);
     expect(result).toBe("Final daily summary");
     expect(mocks.piStartAndPrompt).toHaveBeenCalledWith(
       expect.stringContaining("daily-summary"),

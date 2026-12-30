@@ -217,7 +217,7 @@ export function AppContextPopover({
 
 	const popover = (
 		<div
-			className="fixed z-[9999] w-72 bg-popover border border-border rounded-lg shadow-2xl text-xs"
+			className="fixed z-[9999] w-72 bg-popover border border-border rounded-panel shadow-2xl text-xs"
 			style={{
 				direction: "ltr",
 				left: `clamp(144px, ${anchor.x}px, calc(100vw - 144px))`,
