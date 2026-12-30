@@ -15,6 +15,7 @@ import {
 } from "@/lib/hooks/use-keyword-search-store";
 import { buildResultTimeRanges, type ResultTimeRange } from "@/lib/search/result-facets";
 import { momentSearchTerms, searchWithScreenpipeAuto, type MomentSearchScope, type MomentSearchState, type SearchMoment } from "@/lib/search/ai-search";
+import { SearchDateFilter } from "./search-date-filter";
 import { SearchSourceIcon } from "./search-source-icon";
 import { extractDomain } from "./timeline/favicon-utils";
 import { RecentActivity } from "./recent-activity";
@@ -1828,6 +1829,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-search-date]")) return;
       if (showActivity || (contentFilterRef.current === "speech" && !selectedSpeaker && !selectedApp && !momentSearch)) {
         if (e.isComposing || !["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
         const rows = Array.from(gridRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
@@ -2021,7 +2023,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     // made "esc back" in the footer a lie for the speaker view, because the
     // window was already gone by the time the bubble handler went back.
     const captureEscape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || document.querySelector("[data-search-date][data-state=open]")) return;
       if (selectedApp || selectedSpeaker) return;
       onClose();
     };
@@ -2636,16 +2638,15 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
       <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2">
         {renderScopeSwitcher()}
         {(speechOnly || contentFilter === "screen" || contentFilter === "all") && (
-          <input aria-label={ui("Filter by date")} type="date" value={timeFilter ?? ""}
-            onChange={event => {
-              const date = event.target.value || null;
+          <SearchDateFilter value={timeFilter}
+            onChange={date => {
+              inputElRef.current?.focus();
               if (speechOnly) setTimeFilter(date);
               else {
                 applyTimeFilter(date);
                 if (momentSearch) void startMomentSearch({ date });
               }
-            }}
-            className="rounded-md border bg-background px-2 py-1 text-xs" />
+            }} />
         )}
       </div>
     );
@@ -3453,7 +3454,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
           // stretched card would just paint white space under short lists.
           // Deliberately not max-h-full: the card must be free to exceed the
           // current (80px) window height, or measuring it could never grow it.
-          home ? "max-h-[85vh] overflow-hidden" : standalone ? "h-fit rounded-panel border border-border/50 shadow-2xl overflow-hidden" : "h-full",
+          home ? "max-h-[85vh] overflow-hidden" : standalone ? "h-fit has-[[data-search-date]_button[data-state=open]]:min-h-[500px] rounded-panel border border-border/50 shadow-2xl overflow-hidden" : "h-full",
         )}>
         {/* Search Input — Raycast-style large input */}
         <div className={cn(

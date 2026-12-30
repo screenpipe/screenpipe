@@ -25,7 +25,7 @@ export function useSearchFocus(isOpen: boolean) {
     if (document.activeElement === input) return;
     // Respect deliberate keyboard navigation and filter controls.
     const active = document.activeElement;
-    if (active && active !== document.body && (active.tagName === "INPUT" || active.closest('[data-testid="search-results"] button'))) {
+    if (active && active !== document.body && (active.tagName === "INPUT" || active.closest('[data-testid="search-results"] button, [data-search-date]'))) {
       return;
     }
     input.focus();
