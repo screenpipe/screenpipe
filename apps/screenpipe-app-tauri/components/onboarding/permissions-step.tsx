@@ -197,9 +197,11 @@ export default function PermissionsStep({
         <>
           Lets Screenpipe index what&apos;s on your screen: windows, docs,
           chats, code. {" "}
-          <strong className="font-bold">
-            Restart after granting this permission.
-          </strong>
+          {!replay && (
+            <strong className="font-bold">
+              Restart after granting this permission.
+            </strong>
+          )}
         </>
       ),
       // requested last: granting this requires an app restart to take effect,
@@ -355,6 +357,7 @@ export default function PermissionsStep({
     if (!allRequiredGranted || !isSettingsLoaded || hasAdvancedRef.current || isPlatformLoading) return;
     const timeout = setTimeout(() => {
       hasAdvancedRef.current = true;
+      if (replay) return handleNextSlide();
       posthog.capture("onboarding_permissions_granted", {
         time_spent_ms: Date.now() - mountTimeRef.current,
         statuses: statusesRef.current,
@@ -363,14 +366,13 @@ export default function PermissionsStep({
       handleNextSlide();
     }, 600);
     return () => clearTimeout(timeout);
-  }, [allRequiredGranted, isSettingsLoaded, isPlatformLoading, handleNextSlide]);
+  }, [replay, allRequiredGranted, isSettingsLoaded, isPlatformLoading, handleNextSlide]);
 
   // Handle grant click with immediate refresh
   const handleGrant = async (perm: PermissionDef) => {
     if (requesting || perm.id !== focusedPerm?.id) return;
     if (replay) {
-      if (perm.id === "screen") setScreenRestartRequired(true);
-      else setStatuses(previous => ({ ...previous, [perm.id]: true }));
+      setStatuses(previous => ({ ...previous, [perm.id]: true }));
       return;
     }
     requestStartedAtRef.current[perm.id] = Date.now();
@@ -394,7 +396,6 @@ export default function PermissionsStep({
   };
 
   const handleRestart = async () => {
-    if (replay) return handleNextSlide();
     if (restarting) return;
     setRestarting(true);
     posthog.capture("onboarding_screen_recording_restart_clicked");

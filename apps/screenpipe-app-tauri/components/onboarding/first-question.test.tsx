@@ -158,7 +158,8 @@ it("replays twice while signed in without mutating permissions or assistant conf
     click(/Capture what you say/i);
     click(/Read on-screen text/i);
     click(/Capture your screen/i);
-    click(/Restart screenpipe/i);
+    expect(screen.queryByText(/Restart required/i)).toBeNull();
+    await screen.findByRole("button", { name: /Claude/ });
     click(/Claude/);
     click(/^Restart$/);
   }

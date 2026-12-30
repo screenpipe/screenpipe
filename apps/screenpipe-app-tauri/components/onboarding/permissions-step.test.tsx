@@ -325,6 +325,25 @@ describe("onboarding permission wheel", () => {
     expect(mocks.requestPermissionWithFlow).toHaveBeenCalledTimes(1);
   });
 
+  it("advances after simulated grants without demanding a restart or recording real grants", async () => {
+    vi.useFakeTimers();
+    const next = vi.fn();
+    render(<PermissionsStep replay handleNextSlide={next} />);
+    fireEvent.click(micRow());
+    fireEvent.click(accessibilityRow());
+    fireEvent.click(screenRow());
+    expect(screen.queryByTestId("screen-recording-restart-prompt")).toBeNull();
+    expect(screen.queryByText(/restart after granting/i)).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(mocks.checkScreenRecordingPermission).not.toHaveBeenCalled();
+    expect(mocks.requestPermissionWithFlow).not.toHaveBeenCalled();
+    expect(mocks.restartAfterScreenRecordingPermission).not.toHaveBeenCalled();
+    expect(mocks.posthogCapture).not.toHaveBeenCalledWith(
+      "onboarding_permissions_granted", expect.anything()
+    );
+  });
+
   it("shows an explicit restart action instead of restarting after Later", async () => {
     mocks.checkScreenRecordingPermission.mockResolvedValue("restartRequired");
     const handleNextSlide = vi.fn();
