@@ -8968,7 +8968,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "permission-flow"
 version = "0.1.40"
-source = "git+https://github.com/EzraEllette/permission-flow?rev=ea64caf32f29ecbc15252faa1fd773e4ac6e1df0#ea64caf32f29ecbc15252faa1fd773e4ac6e1df0"
+source = "git+https://github.com/EzraEllette/permission-flow?rev=624a703061017bdd687f1bc7d29dbc93fbfde7bc#624a703061017bdd687f1bc7d29dbc93fbfde7bc"
 dependencies = [
  "swift-rs",
 ]
@@ -14210,7 +14210,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-permission-flow"
 version = "0.1.40"
-source = "git+https://github.com/EzraEllette/permission-flow?rev=ea64caf32f29ecbc15252faa1fd773e4ac6e1df0#ea64caf32f29ecbc15252faa1fd773e4ac6e1df0"
+source = "git+https://github.com/EzraEllette/permission-flow?rev=624a703061017bdd687f1bc7d29dbc93fbfde7bc#624a703061017bdd687f1bc7d29dbc93fbfde7bc"
 dependencies = [
  "permission-flow",
  "serde",
