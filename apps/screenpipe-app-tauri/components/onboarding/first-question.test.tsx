@@ -73,6 +73,7 @@ it.each(["Claude", "ChatGPT"])(
       ),
     );
     expect(await screen.findByRole("status")).toHaveTextContent(/paste/i);
+    expect(screen.queryByText(/open in browser/i)).toBeNull();
     expect(mock.open).not.toHaveBeenCalled();
     expect(
       screen
@@ -232,14 +233,3 @@ it.each(["Claude", "ChatGPT"])(
     expect(screen.getByRole("status")).not.toHaveTextContent(/copied/i);
   },
 );
-
-it("offers a browser fallback when macOS accepted the launch but no chat appeared", async () => {
-  render(<FirstQuestion handleNextSlide={mock.close} />);
-  click(/Claude/);
-  click(/copy and open/i);
-  await screen.findByRole("status");
-  click(/open in browser/i);
-  await waitFor(() =>
-    expect(mock.open).toHaveBeenCalledWith("https://claude.ai/new"),
-  );
-});

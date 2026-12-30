@@ -401,40 +401,18 @@ export default function FirstQuestion({
             />
           )}
           {opened && (
-            <div className="space-y-2 text-xs">
-              <p role="status" className="flex items-center gap-2">
-                <Check size={15} />
-                {opened === "draft"
-                  ? ui("Check the draft in {app} before sending.", {
-                      app: assistant,
-                    })
-                  : mode === "recent" || opened === "browser"
-                    ? ui("Question copied. Paste it in a new chat and send.")
-                    : ui(
-                        "Question copied. If the draft is empty, paste it before sending.",
-                      )}
-              </p>
-              {opened !== "browser" && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  className="underline underline-offset-2"
-                  onClick={() =>
-                    void run(async () => {
-                      if (
-                        opened === "draft" &&
-                        (await commands.copyTextToClipboard(prompt)).status !==
-                          "ok"
-                      )
-                        throw new Error("copy");
-                      await openBrowser();
-                    }, ui("Couldn’t copy or open the browser. Select the question and paste it manually."))
-                  }
-                >
-                  {ui("Open in browser")}
-                </button>
-              )}
-            </div>
+            <p role="status" className="flex items-center gap-2 text-xs">
+              <Check size={15} />
+              {opened === "draft"
+                ? ui("Check the draft in {app} before sending.", {
+                    app: assistant,
+                  })
+                : mode === "recent" || opened === "browser"
+                  ? ui("Question copied. Paste it in a new chat and send.")
+                  : ui(
+                      "Question copied. If the draft is empty, paste it before sending.",
+                    )}
+            </p>
           )}
         </>
       )}
