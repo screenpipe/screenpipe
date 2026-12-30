@@ -3774,7 +3774,12 @@ mod tests {
     }
 }
 
-pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str) -> Option<()> {
+pub(super) fn fill_draft(
+    assistant: &str,
+    snapshot: &TreeSnapshot,
+    prompt: &str,
+    guide: &mut dyn FnMut(Option<[f64; 4]>) -> bool,
+) -> Option<()> {
     let (app, pid, name, bundle) = resolve_focused_ax_app(true)?;
     let expected = if assistant == "Claude" {
         "com.anthropic.claudefordesktop"
@@ -3808,15 +3813,16 @@ pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str)
     if !known || crate::platform::macos::get_focused_pid_fresh()? != pid {
         return None;
     }
-    // Animate the question, then insert the context in one operation. Abort on
+    // Animate the question, then insert each source as a unit. Abort on
     // any user edit, focus change, or editor that can't confirm the last write.
-    let (question, _) = prompt.split_once('\n')?;
     let mut written = String::new();
-    for piece in question
-        .split_inclusive(' ')
-        .chain(std::iter::once(&prompt[question.len()..]))
-    {
-        if !get_bool_attr(&field, ax::attr::focused())?
+    for piece in super::draft_steps(prompt) {
+        if !guide(get_element_frame(&field).map(|(x, y, w, h)| [x, y, w, h])) {
+            return None;
+        }
+
+        if crate::platform::macos::get_focused_pid_fresh()? != pid
+            || !get_bool_attr(&field, ax::attr::focused())?
             || get_string_attr(&field, ax::attr::value())? != written
         {
             return None;
@@ -3825,7 +3831,14 @@ pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str)
             .set_attr(ax::attr::selected_text(), &cf::String::from_str(piece))
             .ok()?;
         written.push_str(piece);
-        std::thread::sleep(Duration::from_millis(65));
+        std::thread::sleep(Duration::from_millis(if piece.len() == 1 {
+            32
+        } else {
+            85
+        }));
     }
-    Some(())
+    if get_string_attr(&field, ax::attr::value())? != prompt {
+        return None;
+    }
+    guide(get_element_frame(&field).map(|(x, y, w, h)| [x, y, w, h])).then_some(())
 }

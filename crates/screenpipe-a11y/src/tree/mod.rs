@@ -1726,16 +1726,21 @@ mod tests {
 
 /// Fill only a recognized empty chat composer. Never send keyboard events:
 /// the user may switch windows between a focus check and an input event.
-pub fn fill_assistant_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str) -> bool {
+pub fn fill_assistant_draft(
+    assistant: &str,
+    snapshot: &TreeSnapshot,
+    prompt: &str,
+    mut guide: impl FnMut(Option<[f64; 4]>) -> bool,
+) -> bool {
     if !matches!(assistant, "Claude" | "ChatGPT") || prompt.is_empty() || prompt.len() > 2048 {
         return false;
     }
     #[cfg(target_os = "macos")]
-    return macos::fill_draft(assistant, snapshot, prompt).is_some();
+    return macos::fill_draft(assistant, snapshot, prompt, &mut guide).is_some();
     #[cfg(target_os = "linux")]
-    return linux::fill_draft(assistant, snapshot, prompt).is_some();
+    return linux::fill_draft(assistant, snapshot, prompt, &mut guide).is_some();
     #[cfg(target_os = "windows")]
-    return windows::fill_draft(assistant, snapshot, prompt).is_some();
+    return windows::fill_draft(assistant, snapshot, prompt, &mut guide).is_some();
     #[allow(unreachable_code)]
     false
 }
@@ -1753,6 +1758,7 @@ fn composer_label(assistant: &str, name: &str) -> bool {
                 | "message chatgpt"
                 | "ask chatgpt"
                 | "ask codex anything"
+                | "do anything"
         ),
         "Claude" => matches!(
             label.as_str(),
@@ -1786,3 +1792,6 @@ pub fn foreground_frame() -> Option<(u32, [f64; 4])> {
     #[allow(unreachable_code)]
     None
 }
+
+mod draft_steps;
+use draft_steps::draft_steps;

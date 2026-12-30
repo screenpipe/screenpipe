@@ -2327,7 +2327,12 @@ mod tests {
     }
 }
 
-pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str) -> Option<()> {
+pub(super) fn fill_draft(
+    assistant: &str,
+    snapshot: &TreeSnapshot,
+    prompt: &str,
+    guide: &mut dyn FnMut(Option<[f64; 4]>) -> bool,
+) -> Option<()> {
     use windows::Win32::System::Com::{CoCreateInstance, CoUninitialize, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_ValuePatternId,
@@ -2371,12 +2376,19 @@ pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str)
         }
         let value: IUIAutomationValuePattern =
             field.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
-        let (question, _) = prompt.split_once('\n')?;
         let mut written = String::new();
-        for piece in question
-            .split_inclusive(' ')
-            .chain(std::iter::once(&prompt[question.len()..]))
-        {
+        for piece in super::draft_steps(prompt) {
+            if !guide(field.CurrentBoundingRectangle().ok().map(|r| {
+                [
+                    r.left as f64,
+                    r.top as f64,
+                    (r.right - r.left) as f64,
+                    (r.bottom - r.top) as f64,
+                ]
+            })) {
+                return None;
+            }
+
             if GetForegroundWindow() != hwnd
                 || !field.CurrentHasKeyboardFocus().ok()?.as_bool()
                 || value.CurrentValue().ok()?.to_string() != written
@@ -2387,9 +2399,24 @@ pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str)
             value
                 .SetValue(&windows::core::BSTR::from(written.as_str()))
                 .ok()?;
-            std::thread::sleep(Duration::from_millis(65));
+            std::thread::sleep(Duration::from_millis(if piece.len() == 1 {
+                32
+            } else {
+                85
+            }));
         }
-        Some(())
+        if value.CurrentValue().ok()?.to_string() != prompt {
+            return None;
+        }
+        guide(field.CurrentBoundingRectangle().ok().map(|r| {
+            [
+                r.left as f64,
+                r.top as f64,
+                (r.right - r.left) as f64,
+                (r.bottom - r.top) as f64,
+            ]
+        }))
+        .then_some(())
     }
 }
 

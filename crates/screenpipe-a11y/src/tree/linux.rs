@@ -1574,7 +1574,12 @@ mod tests {
     }
 }
 
-pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str) -> Option<()> {
+pub(super) fn fill_draft(
+    assistant: &str,
+    snapshot: &TreeSnapshot,
+    prompt: &str,
+    guide: &mut dyn FnMut(Option<[f64; 4]>) -> bool,
+) -> Option<()> {
     let conn = connect_to_atspi_bus().ok()?;
     let (name, title, window, _) = find_focused_window(&conn)?;
     if name != snapshot.app_name
@@ -1616,12 +1621,15 @@ pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str)
     {
         return None;
     }
-    let (question, _) = prompt.split_once('\n')?;
     let mut written = String::new();
-    for piece in question
-        .split_inclusive(' ')
-        .chain(std::iter::once(&prompt[question.len()..]))
-    {
+    for piece in super::draft_steps(prompt) {
+        if !guide(
+            get_component_extents(&conn, &field)
+                .map(|(x, y, w, h)| [x as f64, y as f64, w as f64, h as f64]),
+        ) {
+            return None;
+        }
+
         if !has_state(&get_accessible_state(&conn, &field), STATE_FOCUSED) {
             return None;
         }
@@ -1656,9 +1664,17 @@ pub(super) fn fill_draft(assistant: &str, snapshot: &TreeSnapshot, prompt: &str)
         if !ok {
             return None;
         }
-        std::thread::sleep(std::time::Duration::from_millis(65));
+        std::thread::sleep(std::time::Duration::from_millis(if piece.len() == 1 {
+            32
+        } else {
+            85
+        }));
     }
-    Some(())
+    guide(
+        get_component_extents(&conn, &field)
+            .map(|(x, y, w, h)| [x as f64, y as f64, w as f64, h as f64]),
+    )
+    .then_some(())
 }
 
 pub(super) fn foreground_frame() -> Option<(u32, [f64; 4])> {

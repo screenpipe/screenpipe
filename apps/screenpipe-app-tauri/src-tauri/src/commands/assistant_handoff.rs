@@ -89,10 +89,46 @@ use screenpipe_a11y::tree::foreground_frame;
 #[derive(Default)]
 struct Anchor {
     last: Option<[f64; 4]>,
+    area: Option<([f64; 4], f64)>,
+    point: Option<(i32, i32)>,
+    field: Option<[f64; 4]>,
 }
 impl Anchor {
+    fn move_to(&mut self, pill: &WebviewWindow, to: (i32, i32), steps: u32) -> tauri::Result<()> {
+        let from = self.point.unwrap_or(to);
+        if self.point == Some(to) {
+            return Ok(());
+        }
+        for i in 1..=steps {
+            let (px, py) = placement::glide(from, to, i as f64 / steps as f64);
+            #[cfg(target_os = "macos")]
+            pill.set_position(tauri::LogicalPosition::new(px as f64, py as f64))?;
+            #[cfg(not(target_os = "macos"))]
+            pill.set_position(tauri::PhysicalPosition::new(px, py))?;
+            if i < steps {
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        }
+        self.point = Some(to);
+        Ok(())
+    }
+    fn guide(&mut self, pill: &WebviewWindow, field: Option<[f64; 4]>) -> bool {
+        if pill.app_handle().get_webview_window(LABEL).is_none() {
+            return false;
+        }
+        if let (Some(b), Some((area, scale))) = (field, self.area) {
+            if let Some(to) = placement::dock(area, b, scale) {
+                let steps = if self.field.is_none() { 26 } else { 6 };
+                self.field = Some(b);
+                return self.move_to(pill, to, steps).is_ok();
+            }
+        }
+        true
+    }
     fn hide(&mut self, pill: &WebviewWindow) {
         if self.last.take().is_some() {
+            self.point = None;
+            self.field = None;
             let _ = pill.hide();
         }
     }
@@ -118,6 +154,7 @@ impl Anchor {
                 * ((y + h).min(top + height) - y.max(top)).max(0.);
             if overlap > best {
                 best = overlap;
+                self.area = Some(([left, top, width, height], m.scale_factor() / unit));
                 target = Some(placement::position(
                     frame,
                     [left, top, width, height],
@@ -129,10 +166,15 @@ impl Anchor {
             self.hide(pill);
             return Ok(());
         };
-        #[cfg(target_os = "macos")]
-        pill.set_position(tauri::LogicalPosition::new(px as f64, py as f64))?;
-        #[cfg(not(target_os = "macos"))]
-        pill.set_position(tauri::PhysicalPosition::new(px, py))?;
+        let mut point = (px, py);
+        if let (Some(old), Some(b), Some((area, scale))) =
+            (self.last, self.field.as_mut(), self.area)
+        {
+            b[0] += x - old[0] + (w - old[2]) / 2.;
+            b[1] += y - old[1] + h - old[3];
+            point = placement::dock(area, *b, scale).unwrap_or(point);
+        }
+        self.move_to(pill, point, 1)?;
         if self.last.is_none() {
             #[cfg(target_os = "macos")]
             {
@@ -441,15 +483,29 @@ fn monitor(source: &WebviewWindow, pill: &WebviewWindow, assistant: &str, prompt
             && !feedback
             && start.elapsed() < Duration::from_secs(7)
         {
-            if fill_assistant_draft(assistant, &s, prompt) {
+            let mut started = false;
+            if fill_assistant_draft(assistant, &s, prompt, |field| {
+                if !started {
+                    started = true;
+                    let _ = pill.eval("window.statusLine?.('Typing your question…')");
+                }
+                anchor.guide(pill, field)
+            }) {
                 attempted = true;
                 drafted = true;
+            } else if started {
+                attempted = true;
             }
         }
         if matched || stop || copy || feedback {
             attempted = true;
         }
         let state = progress.observe(matched, editing, stop, copy, feedback, start.elapsed());
+        if state == "waiting" && anchor.field.take().is_some() {
+            if let Some((area, scale)) = anchor.area {
+                let _ = anchor.move_to(pill, placement::position(bounds, area, scale), 22);
+            }
+        }
         if state == "return" {
             if active()
                 && pill.is_visible().unwrap_or(false)
