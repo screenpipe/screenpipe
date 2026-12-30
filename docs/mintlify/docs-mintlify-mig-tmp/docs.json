@@ -211,6 +211,25 @@
             ]
           },
           {
+            "group": "Workflow discovery and documentation",
+            "pages": [
+              "vs-scribe",
+              "vs-mimica",
+              "vs-skan-ai",
+              "vs-celonis",
+              "vs-uipath",
+              "vs-automation-anywhere"
+            ]
+          },
+          {
+            "group": "Screen capture and SOPs",
+            "pages": [
+              "vs-tango",
+              "vs-loom",
+              "vs-guidde"
+            ]
+          },
+          {
             "group": "Computer history and AI memory",
             "pages": [
               "vs-chatgpt-computer-history",
@@ -221,25 +240,6 @@
               "vs-recall",
               "vs-screenmemory",
               "vs-limitless"
-            ]
-          },
-          {
-            "group": "Screen capture and SOPs",
-            "pages": [
-              "vs-scribe",
-              "vs-tango",
-              "vs-loom",
-              "vs-guidde"
-            ]
-          },
-          {
-            "group": "Workflow discovery and task mining",
-            "pages": [
-              "vs-celonis",
-              "vs-skan-ai",
-              "vs-mimica",
-              "vs-uipath",
-              "vs-automation-anywhere"
             ]
           },
           {
