@@ -14,6 +14,7 @@ Connect Screenpipe to Codex, Claude, Cursor, or another MCP client to search scr
 | What you want to search | Connection |
 | --- | --- |
 | Your own screen and audio history | Run Screenpipe on the recording computer and set up the local server using the client instructions below. |
+| Your own recordings already shared through Data Sync | Use the [Screenpipe Cloud connector](/connect-your-assistant#connect-to-your-synced-recordings) in a supported remote AI client. |
 | Recordings shared by your team | Use the hosted MCP configuration from the workspace dashboard. Follow [Teams](/teams#connect-an-ai-to-the-workspace) for access and verification. |
 
 If you're using ChatGPT as a model inside Screenpipe, follow [ChatGPT sign-in](/chatgpt). That setup serves a different purpose from connecting an external AI client to a Screenpipe MCP server.
@@ -34,7 +35,8 @@ Moving from Granola? Connect both servers to your assistant and use the [copyabl
 | Cline in VS Code | Settings → Connections → AI apps | Refresh MCP servers | Default VS Code profile only |
 | Kiro IDE | Settings → Connections → AI apps | Reconnect if needed | Workspace and agent configs can override the global entry |
 | Perplexity on Mac | Settings → Connections → AI apps → Set up | Follow Perplexity's helper setup | Manual setup, status and removal in Perplexity |
-| Continue, Gemini CLI, OpenCode | Stdio MCP | Depends on client | Use `npx -y screenpipe-mcp` |
+| OpenCode | [Add Screenpipe in OpenCode](/opencode#setup) | New session | Check `opencode mcp list` |
+| Continue, Gemini CLI | Stdio MCP | Depends on client | Use `npx -y screenpipe-mcp` |
 
 <Tip>
 The personal MCP server talks to the Screenpipe REST API. Use the [capture check](/missing-recordings) and [API search recipe](/api-recipes#2-search-the-last-24-hours) to diagnose an empty search.

@@ -35,16 +35,6 @@
             ]
           },
           {
-            "group": "Connect an AI",
-            "pages": [
-              "connect-your-assistant",
-              "mcp-server",
-              "claude-code",
-              "chatgpt",
-              "ollama"
-            ]
-          },
-          {
             "group": "Recording and privacy",
             "pages": [
               "recording-controls",
@@ -74,6 +64,39 @@
               "api-recipes",
               "cli-reference"
             ]
+          }
+        ]
+      },
+      {
+        "tab": "AI and integrations",
+        "groups": [
+          {
+            "group": "Connect your AI",
+            "pages": [
+              "connect-your-assistant",
+              "mcp-server"
+            ]
+          },
+          {
+            "group": "Coding agents",
+            "pages": [
+              "claude-code",
+              "opencode",
+              "cline",
+              "continue",
+              "gemini-cli",
+              "copilot-cli"
+            ]
+          },
+          {
+            "group": "Chat and assistants",
+            "pages": [
+              "chatgpt",
+              "hermes",
+              "openclaw",
+              "ollama",
+              "msty"
+            ]
           },
           {
             "group": "Connect an app",
@@ -81,19 +104,6 @@
               "connections",
               "connection-reference",
               "obsidian"
-            ]
-          },
-          {
-            "group": "More AI clients",
-            "pages": [
-              "opencode",
-              "openclaw",
-              "hermes",
-              "cline",
-              "continue",
-              "gemini-cli",
-              "copilot-cli",
-              "msty"
             ]
           }
         ]

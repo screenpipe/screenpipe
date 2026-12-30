@@ -11,6 +11,14 @@ icon: "users"
 
 Use a **Business (Shared Team Data)** workspace to see how recurring work moves between apps and teammates. Start with one process, review the steps and exceptions together, and turn the result into an SOP or an automation candidate.
 
+## Choose the first workflow
+
+| If your team needs to | Start here |
+| --- | --- |
+| Understand work in a client deployment | [Map a workflow](/workflow-discovery) inside one agreed workspace. Review the evidence with the client before drafting an SOP. |
+| Follow invoice or reconciliation exceptions across apps | [Review a finance workflow](/workflow-discovery#example-reviewing-invoice-exceptions) and document the approval steps. |
+| Give an AI or n8n access to shared work context | [Connect to the workspace](#connect-an-ai-to-the-workspace) and run one bounded read before building a workflow. |
+
 ## Set up a Business workspace
 
 1. Open [Screenpipe pricing](https://screenpipe.com/onboarding) and choose **Business**. If you already have a workspace, open **Settings → Team** in the desktop app and choose **Open team on the web** or **Open account dashboard**. Assign recording seats to the people doing the work you want to understand. Dashboard admins who only review the workspace do not need a recording seat.
@@ -20,7 +28,9 @@ Use a **Business (Shared Team Data)** workspace to see how recurring work moves 
 
 ## Connect an AI to the workspace
 
-An authorized admin can find the hosted MCP or API setup details in the workspace dashboard. Add the MCP connection to a compatible client using the instructions in the dashboard, and keep the workspace credential in the client configuration. Use [the shared MCP guide](https://screenpipe.com/blog/shared-team-mcp-server-claude-chatgpt) for the client setup overview.
+Open the workspace dashboard or follow your dashboard admin invite. Choose **Connect Claude** or **Connect ChatGPT** when available. For another OAuth-compatible client, copy the workspace MCP URL shown in the dashboard and complete authorization in that client. For a REST integration, use the workspace API setup in the dashboard.
+
+Check the workspace name before authorizing access. Start with a read-only search, and review the input and output before sending work context to another system. See the [shared MCP guide](https://screenpipe.com/blog/shared-team-mcp-server-claude-chatgpt) or [n8n setup](https://screenpipe.com/integrations/n8n).
 
 Ask the connected client to find the same harmless test activity within a narrow time window. Confirm the tool ran against the intended workspace and check the reported app and time against the dashboard. For a first workflow, start with the [report template library](https://screenpipe.com/templates).
 
