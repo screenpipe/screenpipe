@@ -13,7 +13,7 @@ icon: "rocket"
 
 ## Free and paid installation options
 
-Downloading the official desktop app is not the same as choosing a free source build. Check the [current checkout](https://screenpi.pe/onboarding) for trial eligibility, payment details, renewal, and cancellation terms before starting.
+Choose the install that matches what you want to do. Use the desktop app for the timeline, the CLI for terminal or headless capture, or a source build if you maintain your own installation. Check the [current checkout](https://screenpi.pe/onboarding) for plan access, trial eligibility, and payment terms.
 
 | Choose | What it provides | License and payment |
 | --- | --- | --- |
@@ -148,6 +148,8 @@ Check **Require API Authentication** in your app settings. CLI authentication is
 Get the local token with `npx -y screenpipe@latest auth token` and pass it in an `Authorization: Bearer` header as above. Keep tokens out of shared URLs, screenshots, logs, and chat. An AI provider key is not the Screenpipe local API token.
 
 If you get `401` or `403`, verify the token belongs to the same running Screenpipe instance and data directory. Refresh client credentials after rotating the token. Keep authentication enabled when making Screenpipe reachable from another machine.
+
+To verify actual capture, record a short test and [find it in the timeline](/quickstart#the-5-minute-setup) or [search it with the REST API](/api-recipes#2-search-the-last-24-hours). A health response confirms the API is reachable.
 
 ## Connect to AI
 
