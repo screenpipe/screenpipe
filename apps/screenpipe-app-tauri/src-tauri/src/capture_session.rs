@@ -110,6 +110,14 @@ impl CaptureSession {
         Some(manager.as_deref().map_or("not_started", screenpipe_engine::routes::health::raw_frame_status))
     }
 
+    /// A raw session can keep audio running while macOS withholds screen
+    /// access. A live manager owns monitor startup, lock and idle recovery.
+    #[cfg(feature = "enterprise-support")]
+    pub(crate) fn missing_raw_vision(&self) -> bool {
+        self.without_database && !self.vision_disabled
+            && self.raw_vision.as_ref().and_then(std::sync::Weak::upgrade).is_none()
+    }
+
     pub(crate) fn runs_without_database(&self) -> bool {
         self.without_database
     }

@@ -1259,6 +1259,7 @@ fn apply_database_free_capture_status(
     base_status: RecordingStatus,
     server_responding: bool,
     running_without_database: Option<bool>,
+    missing_raw_vision: bool,
     raw_only_mode: bool,
     start_in_progress: bool,
     schedule_paused: bool,
@@ -1271,6 +1272,9 @@ fn apply_database_free_capture_status(
         return RecordingStatus::ScheduledPause;
     }
     if running_without_database == Some(true) {
+        if missing_raw_vision {
+            return RecordingStatus::Error;
+        }
         return RecordingStatus::Recording;
     }
     if start_in_progress {
@@ -1582,20 +1586,24 @@ pub async fn start_health_check(app: tauri::AppHandle) -> Result<()> {
                 current_status,
             );
 
-            let (capture_running, running_without_database, start_in_progress_raw, capture_intended) =
+            let (capture_running, running_without_database, missing_raw_vision, start_in_progress_raw, capture_intended) =
                 if let Some(recording_state) = app.try_state::<crate::recording::RecordingState>()
                 {
                     let start_in_progress = recording_state.is_starting.load(Ordering::SeqCst)
                         || recording_state.is_starting_capture.load(Ordering::SeqCst);
-                    let (capture_running, running_without_database) =
+                    let (capture_running, running_without_database, missing_raw_vision) =
                         match recording_state.capture.try_lock() {
                             Ok(capture) => (
                                 Some(capture.is_some()),
                                 Some(capture.as_ref().is_some_and(
                                     crate::capture_session::CaptureSession::runs_without_database,
                                 )),
+                                #[cfg(feature = "enterprise-support")]
+                                capture.as_ref().is_some_and(crate::capture_session::CaptureSession::missing_raw_vision),
+                                #[cfg(not(feature = "enterprise-support"))]
+                                false,
                             ),
-                            Err(_) => (None, None),
+                            Err(_) => (None, None, false),
                         };
                     // Source of truth for "the user wants capture on" — lets the
                     // tray tell a deliberate pause (intent OFF → Paused) from a
@@ -1604,11 +1612,12 @@ pub async fn start_health_check(app: tauri::AppHandle) -> Result<()> {
                     (
                         capture_running,
                         running_without_database,
+                        missing_raw_vision,
                         start_in_progress,
                         recording_state.capture_intended(),
                     )
                 } else {
-                    (None, None, false, false)
+                    (None, None, false, false, false)
                 };
             #[cfg(feature = "enterprise-support")]
             if crate::enterprise::recording_events::is_bound() {
@@ -1702,6 +1711,7 @@ pub async fn start_health_check(app: tauri::AppHandle) -> Result<()> {
                 status,
                 health_result.is_ok(),
                 running_without_database,
+                missing_raw_vision,
                 raw_only_mode && !ever_connected,
                 start_in_progress,
                 schedule_paused,
@@ -3942,9 +3952,16 @@ mod tests {
     fn test_database_free_raw_only_capture_status_without_server() {
         assert_eq!(
             apply_database_free_capture_status(
+                RecordingStatus::Recording, false, Some(true), true, true, false, false, true,
+            ),
+            RecordingStatus::Error
+        );
+        assert_eq!(
+            apply_database_free_capture_status(
                 RecordingStatus::Stopped,
                 false,
                 Some(true),
+                false,
                 true,
                 false,
                 false,
@@ -3957,6 +3974,7 @@ mod tests {
                 RecordingStatus::Stopped,
                 false,
                 Some(true),
+                false,
                 true,
                 false,
                 true,
@@ -3969,6 +3987,7 @@ mod tests {
                 RecordingStatus::Stopped,
                 false,
                 Some(false),
+                false,
                 true,
                 false,
                 false,
@@ -3981,6 +4000,7 @@ mod tests {
                 RecordingStatus::Stopped,
                 false,
                 Some(false),
+                false,
                 true,
                 true,
                 false,
