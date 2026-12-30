@@ -56,7 +56,7 @@ tauri-plugin-autostart = "=2.5.1"
 tauri-plugin-shell = "=2.3.5"
 tauri-plugin-store = "=2.4.4"
 tauri-plugin-http = "=2.5.7"
-tauri-plugin-permission-flow = { git = "https://github.com/EzraEllette/permission-flow", rev = "624a703061017bdd687f1bc7d29dbc93fbfde7bc", package = "tauri-plugin-permission-flow" }
+tauri-plugin-permission-flow = { git = "https://github.com/EzraEllette/permission-flow", rev = "fcd9cf14f1e6800fc7bd39f2b55bdcd915ec7eb3", package = "tauri-plugin-permission-flow" }
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
