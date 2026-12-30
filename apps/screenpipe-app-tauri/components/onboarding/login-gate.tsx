@@ -10,8 +10,6 @@ import { commands } from "@/lib/utils/tauri";
 import posthog from "posthog-js";
 import { isDevLoginSkipEnabled } from "@/lib/app-entitlement";
 import { ArrowRight } from "lucide-react";
-import { SampleDay } from "./sample-day";
-
 
 const FAILURE_COPY: Record<string, string> = {
   cancelled: msg("sign in was cancelled in your browser.", {}),
@@ -34,7 +32,6 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
   const m = useMessages();
   const { settings, isSettingsLoaded } = useSettings();
   const hasAdvanced = useRef(false);
-  const [demo, setDemo] = useState(false);
   const [showSkip, setShowSkip] = useState(false);
   // Non-null once the system browser has been handed the login (Windows/Linux).
   const [awaitingBrowser, setAwaitingBrowser] = useState(false);
@@ -113,8 +110,6 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
           <p role="status" className="break-words text-sm">
             ✓ signed in as {settings.user?.email || gt("user")}
           </p>
-        ) : demo ? (
-          <SampleDay back={() => setDemo(false)} start={() => { setDemo(false); handleLogin(); }} />
         ) : awaitingBrowser ? (
           <div data-testid="login-browser-waiting" className="space-y-4">
             <h1 role="status" className="text-2xl font-semibold tracking-tight">
@@ -160,12 +155,6 @@ const OnboardingLogin: React.FC<OnboardingLoginProps> = ({
               <p className="text-xs text-muted-foreground">
                 {suppressAutoAdvance ? gt("Sign in with your enterprise account") : gt("Sign in or create a free account")}
               </p>
-              {!suppressAutoAdvance && (
-                <button type="button" data-testid="try-sample" onClick={() => setDemo(true)}
-                  className="rounded px-2 py-1 text-xs font-medium underline underline-offset-4 hover:bg-muted">
-                  {gt("Try an interactive demo")}
-                </button>
-              )}
               <p data-testid="login-locality" className="text-xs text-muted-foreground">
                 {gt("your recordings are stored on this computer")} · {gt("pause anytime")}
               </p>

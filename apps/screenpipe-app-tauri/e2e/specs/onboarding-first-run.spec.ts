@@ -9,7 +9,7 @@
 // exercised — the same reason onboarding-redirect.spec.ts exists. Other specs
 // seed onboarding as complete and would never see any of this.
 //
-// Verify the welcome demo, restoration of legacy steps, assistant choice,
+// Verify the welcome screen, restoration of legacy steps, assistant choice,
 // and checkout eligibility through the native onboarding store.
 
 import { existsSync } from "node:fs";
@@ -361,34 +361,16 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
     expect(await bodyText()).toContain("screenpipe");
   });
 
-  it("checks the sample answer against both sources and returns to setup", async () => {
-    const capture = captureWindow("sample");
+  it("fits the sign-in screen without a demo link", async () => {
+    const capture = captureWindow("welcome");
     const fits = () => browser.execute(() => {
       const region = document.querySelector('[data-testid="onboarding-scroll-region"]');
       return !!region && region.scrollHeight <= region.clientHeight + 1 &&
         region.scrollWidth <= region.clientWidth + 1;
     });
-    const press = async (id: string) => {
-      const control = await waitForTestId(id);
-      await control.click();
-    };
     await capture(2200);
     expect(await fits()).toBe(true);
-    await press("try-sample");
-    await capture(1800);
-    await waitForBodyText("promise sam");
-    await press("sample-answer");
-    await capture(2500);
-    await waitForBodyText("approval");
-    expect(await fits()).toBe(true);
-    await press("sample-mail");
-    await capture(2200);
-    await waitForBodyText("sam wrote");
-    await press("sample-call");
-    await capture(1800);
-    await waitForBodyText("you said");
-    await press("sample-back");
-    await capture(1300);
+    expect(await $('[data-testid="try-sample"]').isExisting()).toBe(false);
     await waitForTestId("login-cta");
   });
 
