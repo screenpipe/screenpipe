@@ -114,7 +114,7 @@ export default function AccessibilityNotice({
   onContinue,
 }: {
   showsWarnings: boolean;
-  onCancel: () => void;
+  onCancel: (method: "button" | "escape") => void;
   onContinue: () => void;
 }) {
   const ui = useGT();
@@ -128,7 +128,7 @@ export default function AccessibilityNotice({
           event.preventDefault();
           title.current?.focus();
         }}
-        onEscapeKeyDown={onCancel}
+        onEscapeKeyDown={() => onCancel("escape")}
       >
         <AlertDialogTitle ref={title} tabIndex={-1} className="shrink-0 px-6 pb-3 pt-5 text-base outline-none">
           {showsWarnings ? ui("A heads-up about macOS permissions") : ui("Why Screenpipe needs Accessibility")}
@@ -145,7 +145,7 @@ export default function AccessibilityNotice({
           )}
         </div>
         <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t px-6 py-4">
-          <AlertDialogCancel className="mt-0" onClick={onCancel}>{ui("Cancel")}</AlertDialogCancel>
+          <AlertDialogCancel className="mt-0" onClick={() => onCancel("button")}>{ui("Cancel")}</AlertDialogCancel>
           <AlertDialogAction onClick={onContinue}>
             {ui("Continue")} <span aria-hidden="true" className="ml-2">→</span>
           </AlertDialogAction>

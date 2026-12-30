@@ -26,6 +26,8 @@ interface PermissionsStepProps {
   onProgressChange?: (granted: number, total: number) => void;
 }
 
+type NoticeVariant = "deviceControl" | "protectionOverride";
+
 interface PermissionDef {
   id: string;
   icon: React.ReactNode;
@@ -146,14 +148,18 @@ export default function PermissionsStep({
   const { settings, isSettingsLoaded } = useSettings();
   const { isMac, isLoading: isPlatformLoading } = usePlatform();
   const [statuses, setStatuses] = useState<Record<string, boolean>>({});
-  const [notice, setNotice] = useState<"deviceControl" | "protectionOverride" | null>(null);
+  const [notice, setNotice] = useState<NoticeVariant | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [screenRestartRequired, setScreenRestartRequired] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const hasAdvancedRef = useRef(false);
   const mountTimeRef = useRef(Date.now());
   const statusesRef = useRef<Record<string, boolean>>({});
-  const requestStartedAtRef = useRef<Record<string, number>>({});
+  // The notice has closed by the time macOS confirms a grant.
+  const pendingRequests = useRef<Record<string, {
+    startedAt: number;
+    properties: { permission: string; notice_variant?: NoticeVariant };
+  }>>({});
   const pollInFlightRef = useRef(false);
   const pollAgainRef = useRef(false);
   const permissionPolicyEpoch = useRef(0);
@@ -284,17 +290,13 @@ export default function PermissionsStep({
           (k) => results[k] === true && statusesRef.current[k] === false
         );
         for (const id of Object.keys(results)) {
-          if (
-            results[id] === true &&
-            statusesRef.current[id] === false &&
-            requestStartedAtRef.current[id]
-          ) {
+          const request = pendingRequests.current[id];
+          if (results[id] === true && statusesRef.current[id] === false && request) {
             posthog.capture("onboarding_permission_grant_confirmed", {
-              permission: id,
-              confirmation_latency_ms:
-                Date.now() - requestStartedAtRef.current[id],
+              ...request.properties,
+              confirmation_latency_ms: Date.now() - request.startedAt,
             });
-            delete requestStartedAtRef.current[id];
+            delete pendingRequests.current[id];
           }
         }
         statusesRef.current = { ...statusesRef.current, ...results };
@@ -377,6 +379,10 @@ export default function PermissionsStep({
       const pane = macAccessibilityPane();
       if (pane === "deviceControl" || pane === "protectionOverride") {
         setNotice(pane);
+        posthog.capture("onboarding_permission_notice_shown", {
+          permission: perm.id,
+          notice_variant: pane,
+        });
         return;
       }
     }
@@ -385,20 +391,20 @@ export default function PermissionsStep({
 
   const requestGrant = async (perm: PermissionDef) => {
     if (requesting || perm.id !== focusedPerm?.id) return;
-    requestStartedAtRef.current[perm.id] = Date.now();
-    posthog.capture("onboarding_permission_grant_clicked", {
+    const properties = {
       permission: perm.id,
-    });
+      ...(notice ? { notice_variant: notice } : {}),
+    };
+    pendingRequests.current[perm.id] = { startedAt: Date.now(), properties };
+    posthog.capture("onboarding_permission_grant_clicked", properties);
     setRequesting(true);
     try {
       await perm.request();
       // Immediate recheck after requesting
       await pollPermissions();
     } catch (err) {
-      delete requestStartedAtRef.current[perm.id];
-      posthog.capture("onboarding_permission_grant_request_failed", {
-        permission: perm.id,
-      });
+      delete pendingRequests.current[perm.id];
+      posthog.capture("onboarding_permission_grant_request_failed", properties);
       console.error("failed to request permission:", err);
     } finally {
       setRequesting(false);
@@ -491,7 +497,14 @@ export default function PermissionsStep({
           {notice && focusedPerm?.id === "accessibility" && (
             <AccessibilityNotice
               showsWarnings={notice === "protectionOverride"}
-              onCancel={() => setNotice(null)}
+              onCancel={(method) => {
+                setNotice(null);
+                posthog.capture("onboarding_permission_notice_cancelled", {
+                  permission: focusedPerm.id,
+                  notice_variant: notice,
+                  cancel_method: method,
+                });
+              }}
               onContinue={() => {
                 setNotice(null);
                 void requestGrant(focusedPerm);

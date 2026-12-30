@@ -142,6 +142,21 @@ describe("onboarding permission wheel", () => {
     expect(mocks.checkAccessibilityPermissionLiveCmd).toHaveBeenCalled();
   });
 
+  it("links Continue and the later observed grant to the notice without counting a cancellation", async () => {
+    const dialog = await openNotice();
+    const properties = { permission: "accessibility", notice_variant: "protectionOverride" };
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Continue" })); });
+    mocks.checkAccessibilityPermissionLiveCmd.mockResolvedValue("granted");
+    await advance(2000);
+    expect(mocks.posthogCapture.mock.calls.filter(([event]) =>
+      event.startsWith("onboarding_permission_")
+    )).toEqual([
+      ["onboarding_permission_notice_shown", properties],
+      ["onboarding_permission_grant_clicked", properties],
+      ["onboarding_permission_grant_confirmed", { ...properties, confirmation_latency_ms: 1000 }],
+    ]);
+  });
+
   it("reveals the five warnings on demand without opening Settings", async () => {
     const dialog = await openNotice("27.3.0");
     const toggle = dialog.getByRole("button", { name: /what each of Apple’s five warnings means/i });
@@ -178,15 +193,24 @@ describe("onboarding permission wheel", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(mocks.requestPermissionWithFlow).not.toHaveBeenCalled();
     expect(mocks.checkAccessibilityPermissionLiveCmd).not.toHaveBeenCalled();
-    expect(mocks.posthogCapture).not.toHaveBeenCalledWith(
-      "onboarding_permission_grant_clicked", expect.anything(),
-    );
+    const properties = { permission: "accessibility", notice_variant: "protectionOverride" };
+    expect(mocks.posthogCapture.mock.calls.filter(([event]) =>
+      event.startsWith("onboarding_permission_")
+    )).toEqual([
+      ["onboarding_permission_notice_shown", properties],
+      ["onboarding_permission_notice_cancelled", { ...properties, cancel_method: "button" }],
+      ["onboarding_permission_notice_shown", properties],
+      ["onboarding_permission_notice_cancelled", { ...properties, cancel_method: "escape" }],
+    ]);
   });
 
   it.each(["27.0.0", "27.2.1"])("uses the earlier Golden Gate pane name on %s", async (version) => {
     const dialog = await openNotice(version);
     expect(dialog.getByText(/Device Control and Data Access/)).toBeInTheDocument();
     expect(dialog.queryByText(/five warnings/)).toBeNull();
+    expect(mocks.posthogCapture).toHaveBeenCalledWith("onboarding_permission_notice_shown", {
+      permission: "accessibility", notice_variant: "deviceControl",
+    });
     expect(dialog.queryByRole("checkbox")).toBeNull();
     expect(dialog.queryByRole("timer")).toBeNull();
     expect(dialog.getByRole("button", { name: "Continue" })).toBeEnabled();
@@ -200,6 +224,9 @@ describe("onboarding permission wheel", () => {
     await advance(1000);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(screenRow()).toBeEnabled();
+    expect(mocks.posthogCapture).not.toHaveBeenCalledWith(
+      "onboarding_permission_notice_cancelled", expect.anything(),
+    );
     expect(mocks.requestPermissionWithFlow).not.toHaveBeenCalled();
   });
 
@@ -211,6 +238,9 @@ describe("onboarding permission wheel", () => {
     expect(mocks.checkMicrophonePermission).not.toHaveBeenCalled();
     fireEvent.click(accessibilityRow());
     expect(mocks.requestPermissionWithFlow).toHaveBeenCalledWith("accessibility");
+    expect(mocks.posthogCapture).toHaveBeenCalledWith("onboarding_permission_grant_clicked", {
+      permission: "accessibility",
+    });
     expect(mocks.requestPermission).not.toHaveBeenCalled();
   });
 
