@@ -1,11 +1,11 @@
 ---
 title: "Remote-support job logs and billing reports"
 sidebarTitle: "Remote-support jobs"
-description: "Ten copyable prompts for IT support: reconstruct jobs, review client time, connect email context, export service reports, and control scheduled AI work."
+description: "Ten copyable prompts for IT support: reconstruct jobs, review client time, connect email context, and export service reports."
 icon: "headset"
 ---
 
-Turn a remote-support session into a job record you can review for billing. Start with one client, one recorded session, and one useful service report. After the result is accurate, save the workflow and choose a schedule.
+Turn a remote-support session into a job record you can review for billing. Start with one client, one recorded session, and one useful service report. Save the prompt after verifying the result.
 
 ## Start with one real job
 
@@ -27,7 +27,6 @@ Screenpipe on your computer captures the remote session as it appears on your sc
 | Client job | Your support ticket or piece of work. You choose its ID and client. |
 | Job log | A local file you ask the agent to maintain. This guide does not require a built-in ticket system or live billing timer. |
 | Chat | Ask for a report or make a correction once. |
-| Scheduled task | A saved AI instruction with a trigger or schedule, such as preparing the daily job log. |
 | Run | One execution of that instruction. It can query recordings and write a report. |
 | Recording | Collecting screen or audio evidence. Stopping an AI run is a separate action. |
 
@@ -141,37 +140,13 @@ flag it for reconciliation instead of assuming it is unbilled. Flag missing
 rates and disputed time. Save a local draft for review; do not issue invoices.
 ```
 
-### 9. Build the daily job-report automation
+### 9. Draft a daily job report
 
-```text
-Create a manual Screenpipe scheduled task named support-job-report, or update the
-existing equivalent after showing me its current configuration.
+Ask your connected assistant to review a specific workday using the saved client mapping and job log. Request a local draft with sources, evidence gaps, and items that need review. Verify entries against the source before writing to a client or billing system.
 
-Use my saved client mapping and job log. For a requested local date, query
-activity-summary for active-time totals and bounded search for context.
-Produce a local report and proposed job entries with evidence, gaps, and
-needs-review items. Preserve approved corrections and stable entry IDs.
-Never duplicate entries, send reports, or update client systems.
+### 10. Keep searches small
 
-Test once on [date]. Verify the output file and final run status. If data is
-missing, write a no-data report instead of inventing jobs or reporting zero
-work. Keep it manual until I approve the result. Then ask for my weekday
-schedule and timezone, and show how to disable future runs.
-```
-
-### 10. Understand and reduce AI usage
-
-```text
-Review support-job-report's prompt, schedule, selected model, recent run
-history, and available usage information. Explain which AI provider it uses
-and which usage is measured, estimated, or unavailable.
-
-Suggest a smaller time window, less frequent schedule, and economical model
-that can still produce the report. Show the proposed changes before applying
-them. Explain how I can view usage, stop a run, and disable future runs.
-Check available allowance warnings. Do not claim a custom spending cap or
-per-run cost estimate unless the installed product or provider supports it.
-```
+Start with one job and a short time window. Use app filters when you know the source and widen the query only if you need more evidence.
 
 ## Example output
 
@@ -203,28 +178,6 @@ DEMO-104-20260901,DEMO-104,Example Client,2026-09-01,America/New_York,27,5,,need
 
 Use the first report to agree on the fields your ticket or billing system needs. HTML is useful for reading and copying; CSV is useful for a reviewed import. A generated file does not mean your existing database has been updated.
 
-## Run, schedule, or stop
-
-Open **Scheduled tasks → My tasks** and select the task. Check the task name before changing it.
-
-| Intent | Action | Verify |
-| --- | --- | --- |
-| Generate a report once | Select **Run now** | The run finishes successfully and the output file exists. |
-| Stop the current report generation | Select **Stop** | Wait for the run to leave the running/stopping state. |
-| Prevent future automatic runs | Turn **auto-run** off | The task shows **auto-run off**. Stop an already running execution separately. |
-| Resume automatic reports | Review the schedule and timezone, then turn **auto-run** on | The displayed schedule matches what you intended. |
-| Finish a client job | Update the job log using prompt 3 | The job has a confirmed end timestamp. |
-
-Stopping a run does not undo files or external actions it already completed. Disabling auto-run does not pause screen recording or close a client job. See [scheduled task debugging](/task-troubleshooting) if a run remains stuck.
-
-## AI usage and warnings
-
-Review **Usage** in Settings for available usage statistics and hosted AI limits. Screenpipe Cloud chat and background scheduled tasks can draw on the same account allowance. Using a connected provider or your own API key can have separate provider limits and charges; check the selected model and provider before scheduling.
-
-Versions with background allowance warnings can notify you when the service reports that scheduled Scheduled tasks are consuming most of the allowance. These notices depend on the service response and notification preferences. They are not a user-configured dollar cap or a guaranteed warning before every costly run.
-
-Start with a manual report over a short session. After it is useful, schedule one daily report rather than repeatedly analyzing the entire day. Recording evidence and asking an AI to analyze it are separate activities; running more reports creates more AI work. See [AI usage and controls](/ai-usage-and-controls) for missing usage information and [reliable reports](/reliable-reports) for verifying scheduled output.
-
 ## Troubleshooting the first report
 
 | Symptom | Next step |
@@ -235,14 +188,12 @@ Start with a manual report over a short session. After it is useful, schedule on
 | The same job appears twice | Match stable entry IDs and preserve the existing corrected entry before rerunning. |
 | Client email cannot be found | Check the account connection and date range. Captured email is only partial evidence of a mailbox. |
 | There is a chat answer but no report file | Specify the output folder and format, then require the agent to verify the saved file. |
-| A task runs again after stopping | Turn auto-run off as well as stopping the current execution. |
 
 ## More examples and setup guides
 
 - [Quickstart](/quickstart): check recording and connect AI.
 - [Consultant time tracking](/consultant-time-tracking): understand active-time evidence and review.
 - [Weekly client reports](/client-weekly-report): report outcomes as well as hours.
-- [Scheduled tasks](/scheduled-tasks): save prompts, schedules, permissions, and output artifacts.
 - [Connections](/connections): inspect available email and other integrations.
 - [Incident reconstruction](/incident-reconstruction): build a detailed troubleshooting timeline.
 - [Capture an SOP](/team-sop-capture): turn a verified repair procedure into reusable instructions.

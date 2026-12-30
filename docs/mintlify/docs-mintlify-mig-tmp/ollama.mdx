@@ -79,7 +79,7 @@ If Screenpipe says "unauthorized" when accessing the local API, but your custom 
 
 The model provider key and the Screenpipe recorder token are different credentials. A working AI endpoint does not prove access to the recorder.
 
-**Fix:** configure your scheduled task or app to use the API key explicitly:
+**Fix:** configure your client to use the API key explicitly:
 ```bash
 curl "http://localhost:3030/search?limit=5" \
   -H "Authorization: Bearer YOUR_SCREENPIPE_API_KEY"

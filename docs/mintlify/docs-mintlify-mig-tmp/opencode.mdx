@@ -1,157 +1,45 @@
 ---
-title: "OpenCode - terminal AI with screen memory"
+title: "Connect Screenpipe to OpenCode"
 sidebarTitle: "OpenCode"
-description: "Integrate Screenpipe with OpenCode to give your terminal AI assistant access to your screen history, audio transcriptions, and app context."
+description: "Add Screenpipe MCP to OpenCode and verify that your coding agent can retrieve browser research, meeting decisions, and terminal errors from recent work."
 icon: "code"
 ---
 
-[OpenCode](https://github.com/opencode-ai/opencode) is a powerful terminal-based AI coding assistant written in Go. It implements the [Agent Skills](https://opencode.ai/docs/skills) open standard, which means Screenpipe skills work out of the box.
+{/* screenpipe — AI that knows everything you've seen, said, or heard */}
+{/* https://screenpipe.com */}
+
+Connect OpenCode to Screenpipe so it can retrieve context from outside the repository, such as a browser tab you closed, an error in another terminal, or a decision from a meeting.
 
 ## Setup
 
-OpenCode discovers skills from multiple locations. Copy the Screenpipe skills to any of these:
+1. Start Screenpipe and [verify a recording](/quickstart).
+2. In the project where you run OpenCode, add the Screenpipe MCP server:
 
-### Option 1: project-level
+   ```bash
+   opencode mcp add screenpipe -- npx -y screenpipe-mcp
+   opencode mcp list
+   ```
 
-```bash
-# copy to current project
-mkdir -p .opencode/skills
-cp -r /path/to/screenpipe/.claude/agents/* .opencode/skills/
-```
+   Use `--global` before `--` to enable the server across projects. If your OpenCode version uses a different setup command, follow the [OpenCode MCP guide](https://opencode.ai/docs/mcp-servers/) for your installed version. Keep existing MCP servers in your configuration.
 
-### Option 2: user-level (global)
-
-```bash
-# copy to home directory for all projects
-mkdir -p ~/.opencode/skills
-cp -r /path/to/screenpipe/.claude/agents/* ~/.opencode/skills/
-```
-
-### Option 3: clone directly
-
-```bash
-# clone screenpipe and symlink skills
-git clone https://github.com/screenpipe/screenpipe ~/screenpipe
-ln -s ~/screenpipe/.claude/agents ~/.opencode/skills/screenpipe
-```
-
-<Note>
-OpenCode uses the same Agent Skills format as Claude Code. Files in `.claude/agents/` work in `.opencode/skills/` and vice versa.
-</Note>
-
-## Available skills
-
-| Skill | Description |
-|-------|-------------|
-| `screenpipe-query` | Search accessibility-first screen text, audio transcriptions, and UI events (keyboard input, clicks, app switches, clipboard) |
-| `screenpipe-health` | Check status, diagnose issues, verify permissions |
-| `screenpipe-logs` | Retrieve and analyze Screenpipe logs |
+3. Start a new OpenCode session. Ask it to find a harmless phrase from a recent recording and return the app and timestamp. Check the tool result against the Screenpipe timeline.
 
 ## Usage
 
-OpenCode automatically discovers installed skills. Invoke them in your prompts:
-
-```bash
-# start OpenCode
-opencode
-
-> @screenpipe-query find what I was reading about docker compose
-
-> @screenpipe-health check if recording is working
-
-> @screenpipe-logs show me errors from today
-```
-
-Or let OpenCode choose automatically:
-
-```bash
-> what was I working on in VS Code this morning?
-# OpenCode will invoke screenpipe-query
-
-> is my screen recording working?
-# OpenCode will invoke screenpipe-health
-```
-
-## MCP alternative
-
-OpenCode also supports MCP servers. If you prefer MCP over skills:
-
-```bash
-# add to your opencode config
-opencode config mcp add screenpipe "npx -y screenpipe-mcp"
-```
-
-<Tip>
-Skills are more token-efficient than MCP. The OpenCode team recommends skills for most use cases, with MCP for external API integrations.
-</Tip>
+Use Screenpipe when the context for a task happened outside the repo. After starting a new chat or clearing context, ask OpenCode to search a bounded time window for earlier work. Connected tools retrieve context when called.
 
 ## Example workflows
 
-**Context-aware coding:**
-```
-> I was looking at a react component earlier that had a cool
-> animation effect, use screenpipe to find it and help me
-> implement something similar
-```
-
-**Recall documentation:**
-```
-> use screenpipe to find that kubernetes docs page I was
-> reading about pod scheduling
-```
-
-**Meeting follow-up:**
-```
-> what did we discuss in the team call about the database
-> migration? use screenpipe to find it
-```
-
-**Debug from memory:**
-```
-> there was an error in my terminal earlier, use screenpipe
-> to find it and help me fix it
-```
-
-## Skill format reference
-
-Screenpipe skills follow the Agent Skills standard:
-
-```markdown
----
-name: screenpipe-query
-description: Query screen recordings and audio transcriptions
-tools:
-  - Bash
-  - WebFetch
----
-
-# Screenpipe Query Agent
-
-Instructions for querying screenpipe data...
-```
-
-You can customize these skills or create your own following the same format.
+- **Recover a terminal error.** Search for `[error phrase]` in the last 15 minutes in the terminal app. Return the exact error and when it appeared.
+- **Find the decision behind a ticket.** Search meeting transcripts for `[project name]` during `[meeting window]`. Give me the decisions with timestamps and explicitly flag any open questions.
+- **Pick up where I left off.** Search the last hour for activity related to `[project]`. Summarize the last observed step and cite the app and time.
 
 ## Requirements
 
-- Screenpipe running on localhost:3030
-- OpenCode installed (`go install github.com/opencode-ai/opencode@latest`)
-- Skills copied to `.opencode/skills/` or `~/.opencode/skills/`
+Run Screenpipe and OpenCode on the same computer for the local MCP setup. Node.js is required for the `npx` command. For team history, use the separate [workspace MCP connection](/teams#connect-an-ai-to-the-workspace) with an account that can access that workspace.
 
 ## Troubleshooting
 
-**Skills not discovered?**
-- Run `opencode skills list` to see available skills
-- Verify files are in correct location with valid yaml frontmatter
-- Check skill file ends in `.md`
-
-**Queries returning no data?**
-- Verify Screenpipe is running: `curl http://localhost:3030/health`
-- Check data exists: `curl "http://localhost:3030/search?limit=1"`
-- Ensure Screenpipe has screen recording permissions
-
-**OpenCode not using skills?**
-- Mention the skill explicitly: `@screenpipe-query find...`
-- Check skill description matches your query intent
-
-Still stuck? [ask in our Discord](https://discord.gg/screenpipe).
+- If OpenCode does not list Screenpipe, confirm which project configuration you added it to and restart the session.
+- If the tool cannot connect, check `curl --fail-with-body http://localhost:3030/health`. Follow [MCP verification and authentication](/mcp-server#verify-a-real-retrieval) if the protected search fails.
+- If the tool runs and returns no matches, check the app, time range, and [recording coverage](/missing-recordings).
