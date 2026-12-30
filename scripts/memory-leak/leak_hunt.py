@@ -593,6 +593,7 @@ def scenario_health_poll(client: ApiClient, state: SharedState, duration_sec: fl
         "/data/storage-preview",
         "/data/device-storage",
         "/sync/status",
+        "/archive/status",
         "/retention/status",
         "/vault/status",
         "/browser/status",

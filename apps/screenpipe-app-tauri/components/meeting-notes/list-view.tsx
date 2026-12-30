@@ -90,9 +90,8 @@ export function ListView({
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="max-w-3xl mx-auto px-5 py-6 sm:px-10 sm:py-9">
-        <header className="mb-6 space-y-4">
-          <h1 className="text-2xl font-semibold tracking-tight">{ui("Meetings")}</h1>
+      <div className="max-w-3xl mx-auto px-12 py-10">
+        <header className="mb-8">
           {meetingActive && activeMeeting ? (
             <RecordingStrip
               meeting={activeMeeting}
@@ -103,7 +102,7 @@ export function ListView({
             />
           ) : (
             !trulyEmpty && (
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-end gap-2">
                 <SearchBar
                   value={searchInput}
                   onChange={onSearchInputChange}
@@ -221,7 +220,7 @@ function SearchBar({
 }) {
 
   const ui = useGT();
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(value.trim() !== "");
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Keep the bar open while there's an active query so reloads (e.g. tab
@@ -231,7 +230,7 @@ function SearchBar({
   }, [value]);
 
   useEffect(() => {
-    if (open && value) inputRef.current?.focus();
+    if (open) inputRef.current?.focus();
   }, [open]);
 
   const collapse = () => {
@@ -244,7 +243,7 @@ function SearchBar({
       <Button
         variant="ghost"
         size="sm"
-        onClick={() => { setOpen(true); requestAnimationFrame(() => inputRef.current?.focus()); }}
+        onClick={() => setOpen(true)}
         className="h-9 w-9 p-0 normal-case tracking-normal text-muted-foreground hover:text-foreground"
         title={ui("Search meetings")}
         aria-label={ui("Search meetings")}
@@ -257,8 +256,8 @@ function SearchBar({
   return (
     <div
       className={cn(
-        "flex items-center gap-2 min-w-0 flex-1 h-9 px-2.5 rounded-lg border border-border bg-muted/40",
-        "transition-colors focus-within:border-foreground/50",
+        "flex items-center gap-2 h-9 px-2.5 border border-border bg-background",
+        "transition-[width] duration-150 w-56",
       )}
     >
       {searching ? (
@@ -276,7 +275,6 @@ function SearchBar({
             collapse();
           }
         }}
-        aria-label={ui("Search meetings")}
         placeholder={ui("Search by title, email, note…")}
         className="flex-1 min-w-0 bg-transparent text-sm placeholder:text-muted-foreground/50 focus:outline-none"
       />

@@ -493,10 +493,12 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
+    static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn star_and_unstar_append_immediately_to_raw_ledger_without_sqlite_and_survive_reopen(
     ) -> Result<()> {
-        let _guard = raw_capture_ledger::TEST_LOCK.lock().await;
+        let _guard = TEST_LOCK.lock().await;
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -625,7 +627,7 @@ mod tests {
     async fn persist_failure_does_not_emit_raw_ledger_or_advance_sequence() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
 
-        let _guard = raw_capture_ledger::TEST_LOCK.lock().await;
+        let _guard = TEST_LOCK.lock().await;
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {

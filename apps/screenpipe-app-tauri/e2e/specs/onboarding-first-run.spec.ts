@@ -9,13 +9,24 @@
 // exercised — the same reason onboarding-redirect.spec.ts exists. Other specs
 // seed onboarding as complete and would never see any of this.
 //
-// Verify the welcome screen, restoration of legacy steps, assistant choice,
-// and checkout eligibility through the native onboarding store.
+// What this proves that unit tests cannot:
+//   1. The new acquisition slide is actually reachable in the shipped slide
+//      order, and the progress bar counts it (a slide added to the render
+//      switch but not to SLIDE_ORDER renders never; the reverse renders a
+//      blank step — both look fine in isolation).
+//   2. One tap writes through to store.bin via the real settings command,
+//      not a mocked updateSettings.
+//   3. Skip records nothing at all.
+//   4. Existing entitlements cannot be restored into mandatory checkout, even
+//      when an older build persisted the plan step.
+//
+// The post-setup learning window lives in first-run-learning-window.spec.ts:
+// it renders on Brain, which is behind the account gate, so it needs the
+// authenticated seed that this fresh-install spec deliberately omits.
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { E2E_DATA_DIR, E2E_SEED_FLAGS } from "../helpers/app-launcher.js";
-import { captureWindow } from "../helpers/window-recording.js";
 import { saveScreenshot } from "../helpers/screenshot-utils.js";
 import {
   closeWindow,
@@ -53,13 +64,6 @@ const waitForBodyText = async (needle: string, timeout = 10_000) => {
   });
 };
 
-// The Windows driver can lose async IPC callbacks when a webview is
-// recreated under the same label. Use the long-lived Home handle for
-// native commands and the onboarding webview for user actions.
-const useCommandWindow = async () => {
-  if (process.platform === "win32") await browser.switchToWindow("home");
-};
-
 /**
  * Drive the setup flow to a specific slide without a real login round-trip.
  *
@@ -68,20 +72,15 @@ const useCommandWindow = async () => {
  * cold packaged app can spend part of that window installing bundled Pi
  * dependencies. Same shape as screen-recording-restart.spec.ts.
  */
-const gotoSlide = async (step: string, prepare?: () => Promise<void>) => {
+const gotoSlide = async (step: string) => {
   // Destroy and recreate rather than just showing: showWindow on a live
   // window only focuses it, so the mount-time restore effect never re-runs
   // and the flow stays on whatever slide it was already displaying.
-  if (process.platform !== "win32") {
-    await showWindow({ Home: { page: null } });
-  }
+  await showWindow({ Home: { page: null } });
   await waitForWindowHandle("home", t(20_000));
   await browser.switchToWindow("home");
   await closeWindow("Onboarding");
   await waitForWindowClosed("onboarding", t(15_000));
-
-  // Change account fixtures with the old controller stopped.
-  await prepare?.();
 
   // Save only after the old window is gone: its permission/engine effects can
   // still advance and overwrite the requested step while it is closing.
@@ -256,30 +255,6 @@ const seedFreeOnboardingUser = async () => {
   });
 };
 
-// Keep the initial free-account test intact. Subsequent slide actions need
-// a stable local webview: a free account can enter hosted checkout as soon
-// as the engine becomes ready, where Tauri store access is correctly denied.
-const seedSubscriber = async () => {
-  await clearOnboardingUser();
-  await seedOnboardingUser({
-    id: "e2e-setup-subscriber",
-    clerk_id: "e2e-setup-subscriber",
-    email: "setup-subscriber@screenpipe.test",
-    token: "e2e-setup-subscriber",
-    cloud_subscribed: true,
-    app_entitled: true,
-    subscription_plan: "standard",
-    entitlement_source: "subscription",
-    entitlement: {
-      active: true,
-      plan: "standard",
-      source: "subscription",
-      checked_at: new Date().toISOString(),
-      features: { app: true, cloud: true },
-    },
-  });
-};
-
 /**
  * Wait for an element to exist in the DOM.
  *
@@ -349,7 +324,6 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
   });
 
   after(async () => {
-    await useCommandWindow();
     await clearOnboardingUser().catch(() => {});
   });
 
@@ -359,19 +333,6 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
     const url = new URL(await browser.getUrl());
     expect(url.pathname).toBe("/onboarding");
     expect(await bodyText()).toContain("screenpipe");
-  });
-
-  it("fits the sign-in screen without a demo link", async () => {
-    const capture = captureWindow("welcome");
-    const fits = () => browser.execute(() => {
-      const region = document.querySelector('[data-testid="onboarding-scroll-region"]');
-      return !!region && region.scrollHeight <= region.clientHeight + 1 &&
-        region.scrollWidth <= region.clientWidth + 1;
-    });
-    await capture(2200);
-    expect(await fits()).toBe(true);
-    expect(await $('[data-testid="try-sample"]').isExisting()).toBe(false);
-    await waitForTestId("login-cta");
   });
 
   it("returns a signed-out restored post-login step to login", async () => {
@@ -390,14 +351,76 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
     ).toBe(false);
   });
 
-  it("skips the old survey when resuming setup", async () => {
-    await gotoSlide("acquisition", seedFreeOnboardingUser);
-    await browser.waitUntil(async () => {
-      const text = await bodyText();
-      return /choose what to capture|record screenshots|choose an assistant|opening secure checkout/.test(text)
-        || await $('[data-testid="onboarding-engine-startup"]').isExisting();
-    }, { timeout: t(45_000) });
-    expect(await $('[data-testid="onboarding-acquisition"]').isExisting()).toBe(false);
+  it("reaches the acquisition slide in the shipped slide order", async () => {
+    // The shipped flow reaches acquisition only after account creation. Seed
+    // that authenticated handoff before directly restoring post-login slides.
+    await seedFreeOnboardingUser();
+    await gotoSlide("acquisition");
+    await waitForTestId("onboarding-acquisition", 45_000);
+    await waitForBodyText("how did you find screenpipe");
+
+    const filepath = await saveScreenshot("onboarding-acquisition");
+    expect(existsSync(filepath)).toBe(true);
+  });
+
+  it("counts the acquisition slide in the progress bar", async () => {
+    // A slide the progress bar does not know about makes the bar jump and
+    // undercount, which reads as the flow skipping a step.
+    const text = await bodyText();
+    const match = text.match(/setup[^0-9]*(\d+)\s*of\s*(\d+)/);
+    expect(match).not.toBeNull();
+    const [, current, total] = match!.map(Number);
+    expect(total).toBeGreaterThanOrEqual(4);
+    expect(current).toBeGreaterThanOrEqual(2);
+    expect(current).toBeLessThanOrEqual(total);
+  });
+
+  it("never asks the user to type their answer", async () => {
+    // Free text here would put arbitrary user prose into an analytics
+    // property. The answer set is fixed on purpose.
+    const inputs = await browser.execute(
+      () =>
+        document.querySelectorAll(
+          '[data-testid="onboarding-acquisition"] input',
+        ).length +
+        document.querySelectorAll(
+          '[data-testid="onboarding-acquisition"] textarea',
+        ).length,
+    );
+    expect(inputs).toBe(0);
+  });
+
+  // Skip runs before the answer case on purpose: it asserts that nothing was
+  // written, which is only meaningful while the setting is still unset.
+  it("lets the user skip without recording an answer", async () => {
+    await clearSetting("acquisitionSource");
+    await gotoSlide("acquisition");
+    const skip = await waitForTestId("acquisition-skip");
+    await skip.click();
+
+    await waitForBodyText("permission", 15_000);
+    const recorded = await readSetting<string>("acquisitionSource");
+    expect(recorded === undefined || recorded === null || recorded === "").toBe(
+      true,
+    );
+  });
+
+  it("records the answer to the real store and advances in one tap", async () => {
+    await gotoSlide("acquisition");
+    const option = await waitForTestId("acquisition-option-reddit");
+    await option.click();
+
+    // Read back from store.bin, so this proves the value survived to disk
+    // rather than that a component held it in React state.
+    await browser.waitUntil(
+      async () => (await readSetting<string>("acquisitionSource")) === "reddit",
+      {
+        timeout: t(15_000),
+        timeoutMsg: "acquisitionSource was never persisted to the store",
+      },
+    );
+
+    await waitForBodyText("permission", 15_000);
   });
 
   it("keeps recommended setup final for an authenticated install with no goal picker", async () => {
@@ -411,10 +434,13 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
     expect(text).not.toContain("what do you want first");
     expect(text).not.toContain("build my first live view");
 
-    expect(text).toContain("connect your ai apps to screenpipe?");
-    expect(text).toContain("skip for now");
-    expect(text).not.toContain("connect gmail");
-    await saveScreenshot("onboarding-first-question");
+    // Final setup explains the defaults without requiring account connections.
+    expect(text).toContain("remember my work");
+    expect(text).toContain("recognize meeting speakers");
+    expect(text).toContain("start screenpipe");
+    expect(text).toContain("connect gmail");
+    expect(text).toContain("connect calendar");
+    expect(text).toContain("email my daily recap");
     const match = text.match(/setup[^0-9]*(\d+)\s*of\s*(\d+)/);
     if (match) {
       const [, current, total] = match.map(Number);
@@ -423,7 +449,6 @@ const seedLearningWindow = async (state: Record<string, unknown>) => {
   });
 
   it("keeps lifetime ownership out of mandatory checkout", async () => {
-    await useCommandWindow();
     // The preceding scenarios install a different synthetic token. Clear
     // it first so changing fixtures exercises a clean account transition.
     await clearOnboardingUser();

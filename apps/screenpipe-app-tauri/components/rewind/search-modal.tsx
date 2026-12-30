@@ -15,11 +15,6 @@ import {
 } from "@/lib/hooks/use-keyword-search-store";
 import { buildResultTimeRanges, type ResultTimeRange } from "@/lib/search/result-facets";
 import { momentSearchTerms, searchWithScreenpipeAuto, type MomentSearchScope, type MomentSearchState, type SearchMoment } from "@/lib/search/ai-search";
-import { SearchDateFilter } from "./search-date-filter";
-import { SearchSourceIcon } from "./search-source-icon";
-import { extractDomain } from "./timeline/favicon-utils";
-import { RecentActivity } from "./recent-activity";
-import { SpeechSearch } from "./speech-search";
 import { SearchAudioResult } from "./search-audio-result";
 
 import {
@@ -35,7 +30,9 @@ import { useSearchFocus } from "./hooks/use-search-focus";
 import { listen, emit } from "@tauri-apps/api/event";
 import {
   CHAT_HISTORY_INITIAL_LIMIT,
+  getCachedRecentChats,
   listConversations,
+  prefetchRecentChats,
   searchConversations,
   type ConversationMeta,
 } from "@/lib/chat-storage";
@@ -87,7 +84,6 @@ interface SearchModalProps {
   embedded?: boolean;
   /** When true, this is rendered in its own Tauri window (no backdrop, always open) */
   standalone?: boolean;
-  home?: React.ReactNode;
 }
 
 type SearchResultType =
@@ -126,6 +122,68 @@ function buildSearchAnalyticsKey(
   ]);
 }
 
+// stopwords to filter out from suggestions — keep this minimal so real
+// content words survive. Only filter grammatical words and code tokens.
+const STOP_WORDS = new Set([
+  // grammar / function words
+  "the", "a", "an", "and", "or", "but", "in", "on", "at", "to", "for",
+  "of", "with", "by", "from", "is", "it", "this", "that", "was", "are",
+  "be", "has", "had", "have", "not", "no", "do", "does", "did", "will",
+  "can", "could", "would", "should", "may", "might", "shall", "if", "so",
+  "as", "he", "she", "we", "they", "you", "my", "your", "his", "her",
+  "its", "our", "their", "me", "him", "us", "them", "am", "been", "being",
+  "were", "what", "which", "who", "whom", "when", "where", "why", "how",
+  "all", "each", "every", "both", "few", "more", "most", "other", "some",
+  "such", "than", "too", "very", "just", "about", "above", "after", "again",
+  "also", "any", "because", "before", "between", "here", "there", "then",
+  "these", "those", "through", "under", "until", "while", "into", "over",
+  "only", "own", "same", "still", "now",
+  // code / web tokens
+  "com", "www", "http", "https", "html", "css", "div", "span", "class",
+  "true", "false", "null", "undefined", "var", "let", "const", "function",
+  "return", "import", "export", "default", "type", "interface", "void",
+  "png", "jpg", "svg", "gif", "src", "img", "alt",
+  "width", "height", "style", "font", "size", "color",
+]);
+
+function isGarbageWord(word: string): boolean {
+  if (word.length < 3 || word.length > 25) return true;
+  // too many consonants in a row = OCR garbage
+  if (/[bcdfghjklmnpqrstvwxyz]{5,}/i.test(word)) return true;
+  // pure numbers
+  if (/^\d+$/.test(word)) return true;
+  // numbers mixed with letters (like "h3" "x11" etc)
+  if (/\d/.test(word) && /[a-z]/i.test(word) && word.length < 6) return true;
+  // repeated chars
+  if (/(.)\1{3,}/.test(word)) return true;
+  // common file extensions / code tokens
+  if (/^\.(js|ts|py|rs|md|json|yaml|toml|lock|env|cfg)$/i.test(word)) return true;
+  return false;
+}
+
+// words that are proper nouns (Capitalized in original text) are more interesting
+function extractInterestingWords(text: string): Map<string, { count: number; original: string }> {
+  const words = new Map<string, { count: number; original: string }>();
+  // split on whitespace/punctuation, match words 3-25 chars (letters, including unicode)
+  const tokens = text.match(/[\p{L}]{3,25}/gu) || [];
+  for (const token of tokens) {
+    const lower = token.toLowerCase();
+    if (STOP_WORDS.has(lower)) continue;
+    if (isGarbageWord(lower)) continue;
+    const existing = words.get(lower);
+    if (existing) {
+      existing.count++;
+      // prefer the Capitalized version
+      if (token[0] === token[0].toUpperCase() && token.slice(1) === token.slice(1).toLowerCase()) {
+        existing.original = token;
+      }
+    } else {
+      words.set(lower, { count: 1, original: token });
+    }
+  }
+  return words;
+}
+
 function getChatTimeBucket(ts: number): "today" | "yesterday" | "week" | "older" {
   const now = new Date();
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -145,6 +203,149 @@ const CHAT_BUCKET_LABELS: Record<string, string> = {
   older: "older",
 };
 const CHAT_BUCKET_ORDER = ["today", "yesterday", "week", "older"] as const;
+
+function useSuggestions(isOpen: boolean, enabled: boolean) {
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen || !enabled) {
+      return;
+    }
+
+    let cancelled = false;
+    const controller = new AbortController();
+    setIsLoading(true);
+
+    const run = async () => {
+      try {
+        const now = new Date();
+        const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        // Match the keyword search exclusion window (1 minute) so suggestions
+        // only contain words from data that's already FTS-indexed.
+        const endTime = new Date(now.getTime() - 60_000);
+
+        const params = new URLSearchParams({
+          content_type: "ocr",
+          limit: "100",
+          offset: "0",
+          start_time: oneDayAgo.toISOString(),
+          end_time: endTime.toISOString(),
+        });
+
+        const resp = await localFetch(`/search?${params}`, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
+        });
+        if (cancelled) return;
+        if (!resp.ok) {
+          if (!cancelled) setIsLoading(false);
+          return;
+        }
+
+        const data = await resp.json();
+        const items = data?.data || [];
+
+        // collect app names (always useful as suggestions)
+        const appNameCounts = new Map<string, { count: number; original: string }>();
+        const allWords = new Map<string, { count: number; original: string }>();
+
+        for (const item of items) {
+          const content = item?.content || {};
+          const appName = (content.app_name || "").trim();
+          if (appName) {
+            const lower = appName.toLowerCase();
+            const existing = appNameCounts.get(lower);
+            if (existing) {
+              existing.count++;
+            } else {
+              appNameCounts.set(lower, { count: 1, original: appName });
+            }
+          }
+
+          const text = content.text || "";
+          const extracted = extractInterestingWords(text);
+          for (const [lower, info] of extracted) {
+            const existing = allWords.get(lower);
+            if (existing) {
+              existing.count += info.count;
+              if (info.original[0] === info.original[0].toUpperCase()) {
+                existing.original = info.original;
+              }
+            } else {
+              allWords.set(lower, { ...info });
+            }
+          }
+        }
+
+        if (cancelled) return;
+
+        const appNameSet = new Set(appNameCounts.keys());
+
+        // filter keywords: exclude app names, not too frequent (UI chrome)
+        const maxCount = Math.max(items.length * 0.6, 5);
+        const candidates = [...allWords.entries()]
+          .filter(([lower]) => !appNameSet.has(lower))
+          .filter(([, info]) => info.count >= 1 && info.count < maxCount)
+          .sort((a, b) => {
+            const aProper = a[1].original[0] === a[1].original[0].toUpperCase() ? 1 : 0;
+            const bProper = b[1].original[0] === b[1].original[0].toUpperCase() ? 1 : 0;
+            if (bProper !== aProper) return bProper - aProper;
+            return b[1].count - a[1].count;
+          });
+
+        // take top 20 then randomly pick 8 for variety
+        const topPool = candidates.slice(0, 20);
+        const shuffled = topPool.sort(() => Math.random() - 0.5);
+        let picked = shuffled.slice(0, 8).map(([, info]) => info.original);
+
+        // fallback: always fill remaining slots with top app names
+        // (app names are the most reliable suggestions — always available)
+        if (picked.length < 8 && appNameCounts.size > 0) {
+          const topApps = [...appNameCounts.entries()]
+            .sort((a, b) => b[1].count - a[1].count)
+            .slice(0, 8 - picked.length)
+            .map(([, info]) => info.original);
+          picked = [...picked, ...topApps];
+        }
+
+        if (!cancelled) {
+          setSuggestions(picked);
+          setIsLoading(false);
+        }
+      } catch {
+        if (!cancelled) setIsLoading(false);
+      }
+    };
+
+    // Defer the 24h OCR scan off the open/first-paint path so this cosmetic
+    // suggestion query (empty-state chips) doesn't compete with the initial
+    // render + first keyword search for the engine's heavy-read slots when the
+    // modal opens. Runs when the main thread next goes idle (or after a short
+    // fallback delay where requestIdleCallback is unavailable).
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+    let idleHandle = 0;
+    let timeoutHandle = 0;
+    if (typeof w.requestIdleCallback === "function") {
+      idleHandle = w.requestIdleCallback(() => void run(), { timeout: 1500 });
+    } else {
+      timeoutHandle = window.setTimeout(() => void run(), 200);
+    }
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (idleHandle && typeof w.cancelIdleCallback === "function") {
+        w.cancelIdleCallback(idleHandle);
+      }
+      if (timeoutHandle) window.clearTimeout(timeoutHandle);
+    };
+  }, [enabled, isOpen]);
+
+  return { suggestions, isLoading };
+}
 
 // Frame thumbnail component with loading state and retry logic
 const FrameThumbnail = ({
@@ -395,7 +596,7 @@ function UiEventItem({ evt, onNavigate, selected = false, navIndex, onHover }: {
   );
 }
 
-export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded = false, home, standalone = false }: SearchModalProps) {
+export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded = false, standalone = false }: SearchModalProps) {
   const uiLocale = useUiLocale();
   const ui = useGT();
   const analyticsSurface: SearchAnalyticsSurface = standalone
@@ -405,7 +606,6 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
       : "modal";
   const { isMac } = usePlatform();
   const [query, setQuery] = useState("");
-  const [searchSteps, setSearchSteps] = useState<string[]>([]);
   const [momentSearch, setMomentSearch] = useState<MomentSearchState | null>(null);
   const [selectedMomentId, setSelectedMomentId] = useState<string>();
   const [expandedAudioId, setExpandedAudioId] = useState<string>();
@@ -548,7 +748,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   const entityFilter = parseEntityFilter(query) ?? "";
 
   // Content type filter
-  type ContentFilter = "all" | "screen" | "speech" | "input" | "chats";
+  type ContentFilter = "all" | "screen" | "input" | "chats";
   const [contentFilter, setContentFilter] = useState<ContentFilter>("all");
 
   // A selectable row, identified so selection survives lists being re-sorted
@@ -557,8 +757,11 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     | { kind: "uievent"; id: string }
     | { kind: "frame"; index: number };
 
-  const [chatResults, setChatResults] = useState<ConversationMeta[]>([]);
-  const [isLoadingChats, setIsLoadingChats] = useState(false);
+  // Chat search state. Seed from the prewarm cache so a reopened search window
+  // paints its recent chats on the first frame instead of after a disk scan.
+  const cachedChats = getCachedRecentChats();
+  const [chatResults, setChatResults] = useState<ConversationMeta[]>(cachedChats ?? []);
+  const [isLoadingChats, setIsLoadingChats] = useState(!cachedChats);
   // Which query `chatResults` actually belongs to. Without this the list held
   // whatever loaded when the palette opened, so a fresh query briefly painted
   // the previous (non-matching) chats before its own search returned.
@@ -571,8 +774,17 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   // effect itself sets and clears in the same tick it dispatches cannot stick.
   const [chatsPassPending, setChatsPassPending] = useState(false);
   const chatSearchRequestRef = useRef(0);
+  const recentChatRequestRef = useRef(0);
   const resultNavigationInFlightRef = useRef(false);
-  const dispatchedChatQueryRef = useRef<string | null>(null);
+  // The query a chat load has already been dispatched for. Guards against
+  // refetching the same query when only the scope changed. Seeded from the
+  // prewarm cache, which holds the no-query list the Chats scope would ask for.
+  const dispatchedChatQueryRef = useRef<string | null>(cachedChats ? "" : null);
+  // Recent chats shown in the suggestions area (loaded on open, independent of chats tab)
+  const [recentChats, setRecentChats] = useState<ConversationMeta[]>(
+    cachedChats ? cachedChats.slice(0, 5) : [],
+  );
+  const visibleRecentChats = contentFilter === "all" ? recentChats : [];
 
   // App filter (for screen results and speaker drill-down)
   const [appFilter, setAppFilter] = useState<string | null>(null);
@@ -584,7 +796,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   // day headings in the Screen scope group what is already loaded and do not
   // replace it.
   const [timeFilter, setTimeFilter] = useState<string | null>(null);
-  const canSearchMoments = (standalone || !!home) && !isTagSearch && !isEntitySearch && !selectedSpeaker
+  const canSearchMoments = standalone && !isTagSearch && !isEntitySearch && !selectedSpeaker
     && !selectedApp && (contentFilter === "all" || contentFilter === "screen")
     && momentSearchTerms(query).length > 0;
   const { screenMoments, audioMoments, orderedMoments } = useMemo(() => {
@@ -598,45 +810,27 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     window_name: moment.title, url: moment.url ?? "", text: moment.excerpt,
     text_positions: [], confidence: 0,
   })), [screenMoments]);
-  const startMomentSearch = useCallback(async (filters?: Partial<MomentSearchScope>, previous?: MomentSearchState) => {
+  const startMomentSearch = useCallback(async (filters?: Partial<MomentSearchScope>) => {
     if (!canSearchMoments || (momentRequest.current && !filters)) return;
     momentRequest.current?.abort();
     const controller = new AbortController();
     momentRequest.current = controller;
-    if (previous) {
-      setMomentSearch({ ...previous, loadingMore: true, retryMore: false });
-    } else {
-      setSelectedMomentId(undefined);
-      setExpandedAudioId(undefined);
-      setSearchSteps([]);
-      setMomentSearch({ phase: "finding", moments: [] });
-      if (gridRef.current) gridRef.current.scrollTop = 0;
-      focusInput();
-    }
+    setSelectedMomentId(undefined);
+    setExpandedAudioId(undefined);
+    setMomentSearch({ phase: "finding", moments: [] });
+    focusInput();
     const scope = { screenOnly: contentFilter === "screen", app: appFilter, domain: domainFilter, date: timeFilter, ...filters };
     try {
       const result = await searchWithScreenpipeAuto(query, scope, controller.signal, moments => {
-        if (!controller.signal.aborted) setMomentSearch(previous
-          ? { ...previous, loadingMore: true, moments }
-          : { phase: "searching", moments });
-      }, step => {
-        if (!controller.signal.aborted) setSearchSteps(steps => [...steps, step]);
-      }, previous);
+        if (!controller.signal.aborted) setMomentSearch({ phase: "searching", moments });
+      });
       if (!controller.signal.aborted) setMomentSearch(result);
     } catch {
-      if (!controller.signal.aborted) setMomentSearch(previous
-        ? { ...previous, retryMore: true }
-        : { phase: "error", moments: [] });
+      if (!controller.signal.aborted) setMomentSearch({ phase: "error", moments: [] });
     } finally {
       if (momentRequest.current === controller) momentRequest.current = null;
     }
   }, [appFilter, canSearchMoments, contentFilter, domainFilter, focusInput, query, timeFilter]);
-
-  const loadMoreMoments = () => {
-    if (momentSearch?.more && !momentSearch.loadingMore && !momentRequest.current) {
-      void startMomentSearch(undefined, momentSearch);
-    }
-  };
 
   const [speakerTimeFilter, setSpeakerTimeFilter] = useState<string | null>(null);
 
@@ -653,6 +847,12 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   const TRANSCRIPTION_PAGE_SIZE = 30;
 
   const debouncedQuery = useDebounce(query, 250);
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const { suggestions, isLoading: suggestionsLoading } = useSuggestions(
+    isOpen,
+    query.trim().length === 0,
+  );
   const loadChats = useCallback(async (q: string) => {
     const requestId = ++chatSearchRequestRef.current;
     setIsLoadingChats(true);
@@ -897,7 +1097,6 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     // Chat rows only count once they belong to the query being typed
     const chatsFresh = chatsQuery === q;
 
-    if (contentFilter === "speech") return items;
     if (contentFilter === "chats") {
       // This scope hides its rows while reloading, so they must leave navItems
       // too — everything downstream (skeleton, empty message, footer hints)
@@ -908,7 +1107,12 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
       return items;
     }
 
-    if (contentFilter === "all" && !query.trim()) return items;
+    // Empty state: the recent chats strip is the only content, so it owns
+    // selection — this is what makes Enter work the moment search opens.
+    if (contentFilter === "all" && !query.trim()) {
+      for (const chat of recentChats) items.push({ kind: "chat", id: chat.id });
+      return items;
+    }
 
     if (contentFilter === "all" && q.length >= MIN_QUERY_CHARS && chatsFresh) {
       for (const chat of filteredChats.slice(0, 5)) items.push({ kind: "chat", id: chat.id });
@@ -936,6 +1140,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     isTagSearch,
     query,
     readyThumbnailFrameIds,
+    recentChats,
     resultSource.length,
     selectedSpeaker,
     uiEventResults,
@@ -1010,6 +1215,43 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
 
   const { setHighlight, clear: clearHighlight } = useSearchHighlight();
 
+  // Load all chats on open — powers both the inline chat section in "All" view
+  // and the recent chats strip in the empty state
+  useEffect(() => {
+    if (!isOpen) return;
+    const requestId = ++recentChatRequestRef.current;
+    // Only show the loading state when we have nothing cached to paint; with a
+    // cache this refresh is silent and simply replaces the list when it lands.
+    if (!queryRef.current.trim() && !getCachedRecentChats()) {
+      setIsLoadingChats(true);
+    }
+    prefetchRecentChats()
+      .then((all) => {
+        if (recentChatRequestRef.current !== requestId) return;
+        setRecentChats(all.slice(0, 5));
+        if (!queryRef.current.trim()) {
+          setChatResults(all);
+          setChatsQuery("");
+          // Same list the Chats scope would fetch for an empty query, so mark
+          // it dispatched and let entering that scope reuse it.
+          dispatchedChatQueryRef.current = "";
+          setNavIndex(0);
+        }
+      })
+      .catch(() => {
+        if (recentChatRequestRef.current === requestId && !queryRef.current.trim()) {
+          setChatResults([]);
+          setChatsQuery("");
+          setNavIndex(0);
+        }
+      })
+      .finally(() => {
+        if (recentChatRequestRef.current === requestId && !queryRef.current.trim()) {
+          setIsLoadingChats(false);
+        }
+      });
+  }, [isOpen]);
+
   useEffect(() => {
     if (isOpen) {
       setNavIndex(0);
@@ -1077,7 +1319,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
 
     setAppFilter(null);
     setDomainFilter(null);
-    if (contentFilterRef.current !== "speech") setTimeFilter(null);
+    setTimeFilter(null);
     // The scope is the user's explicit choice and survives editing the query.
     // This used to snap back to "all" on every keystroke past 3 characters,
     // with "chats" specially exempted — so Screen and Keys silently dropped the
@@ -1821,27 +2063,11 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     void navigateToResult(moment.timestamp, moment.frameId, momentSearchTerms(query), JSON.stringify(navigationResults), query);
   }, [navigateToResult, query, momentFrames]);
 
-  const showActivity = isOpen && !query.trim() && !momentSearch && !selectedApp &&
-    !selectedSpeaker && contentFilter === "all" && !timeFilter;
-
   // Keyboard navigation — uses refs for data arrays to avoid re-mounting when results change
   useEffect(() => {
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof Element && e.target.closest("[data-search-date]")) return;
-      if (showActivity || (contentFilterRef.current === "speech" && !selectedSpeaker && !selectedApp && !momentSearch)) {
-        if (e.isComposing || !["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
-        const rows = Array.from(gridRef.current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
-        const index = rows.findIndex(row => row === document.activeElement);
-        if (!rows.length || (index < 0 && document.activeElement !== inputElRef.current)) return;
-        if (e.key === "Enter" && (index >= 0 || showActivity)) return;
-        e.preventDefault();
-        if (e.key === "Enter") rows[0].click();
-        else if (e.key === "ArrowUp" && index <= 0) inputElRef.current?.focus();
-        else rows[Math.min(rows.length - 1, index + (e.key === "ArrowDown" ? 1 : -1))]?.focus();
-        return;
-      }
       const inputFocused = document.activeElement === inputElRef.current;
       const commandEnter = e.key === "Enter" && (e.metaKey || e.ctrlKey);
       const target = e.target instanceof HTMLElement ? e.target : null;
@@ -1855,7 +2081,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
         if (start !== end) return true;
         return key === "ArrowLeft" ? start > 0 : end < el.value.length;
       };
-      if ((standalone || home) && (e.isComposing || (e.key === "Enter" && target?.closest("[data-find-moments]")))) return;
+      if (standalone && (e.isComposing || (e.key === "Enter" && target?.closest("[data-find-moments]")))) return;
       if (momentSearch) {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -1892,8 +2118,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
         }
         return;
       }
-      // Arrow keys move the selection without moving focus out of the query.
-      if (commandEnter && canSearchMoments && inputFocused) {
+      if (commandEnter && canSearchMoments && inputFocused && !gridNavModeRef.current) {
         e.preventDefault();
         void startMomentSearch();
         return;
@@ -2023,7 +2248,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
     // made "esc back" in the footer a lie for the speaker view, because the
     // window was already gone by the time the bubble handler went back.
     const captureEscape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || document.querySelector("[data-search-date][data-state=open]")) return;
+      if (e.key !== "Escape") return;
       if (selectedApp || selectedSpeaker) return;
       onClose();
     };
@@ -2032,7 +2257,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
       window.removeEventListener("keydown", handleKeyDown);
       document.removeEventListener("keydown", captureEscape, true);
     };
-  }, [showActivity, isOpen, selectedSpeaker, selectedApp, handleBackFromApp, onClose, navigateToResult, handleSelectResult, handleSendToAI, handleBackFromSpeaker, handleOpenChatResult, trackSearchResultSelected, embedded, frameColumns, standalone, momentSearch, selectedMoment, orderedMoments, expandedAudioId, toggleAudioMoment, startMomentSearch, backToKeywordSearch, openMoment, canSearchMoments]);
+  }, [isOpen, selectedSpeaker, selectedApp, handleBackFromApp, onClose, navigateToResult, handleSelectResult, handleSendToAI, handleBackFromSpeaker, handleOpenChatResult, trackSearchResultSelected, embedded, frameColumns, standalone, momentSearch, selectedMoment, orderedMoments, expandedAudioId, toggleAudioMoment, startMomentSearch, backToKeywordSearch, openMoment, canSearchMoments]);
 
   // Scroll selected row into view (only on arrow-key navigation, not on new page load)
   const prevNavIndex = useRef(navIndex);
@@ -2256,12 +2481,13 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   const SCOPE_NOUNS: Record<ContentFilter, string> = {
     all: "results",
     screen: "screen matches",
-    speech: "speech matches",
     input: "keyboard or clipboard matches",
     chats: "chats",
   };
 
-  // Keep the scope controls on their own row. Use a segmented control
+  // Scope lives in the search bar rather than as a row of chips above the
+  // results: filters only mean something once there are results, and a row that
+  // appears on the first keystroke would shove the whole list down. Rendered as
   // a segmented control instead of a dropdown because the search window is
   // sized to its card — a popup menu would be clipped by the window frame.
   const renderScopeSwitcher = () => {
@@ -2278,12 +2504,11 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
       // reflows as you switch.
       // The outer surface and its controls follow the shared 8px / 6px tiers.
       // At roughly 25% of the control height they stay softened, not pill-shaped.
-      <div className="flex flex-wrap items-center gap-0.5 rounded-lg bg-muted/60 p-0.5">
+      <div className="flex items-center gap-0.5 shrink-0 rounded-lg bg-muted/60 p-0.5">
         {([
           { key: "all" as ContentFilter, label: ui("All"), icon: null },
           { key: "screen" as ContentFilter, label: ui("Screen"), icon: Monitor },
-          { key: "speech" as ContentFilter, label: ui("Speech"), icon: Mic },
-          { key: "input" as ContentFilter, label: ui("Typed text"), icon: Keyboard },
+          { key: "input" as ContentFilter, label: ui("Keys"), icon: Keyboard },
           { key: "chats" as ContentFilter, label: ui("Chats"), icon: MessageSquare },
         ] as const).map(({ key, label, icon: Icon }) => {
           const isActive = contentFilter === key;
@@ -2298,7 +2523,6 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
                   if (key === "all" || key === "screen") void startMomentSearch({ screenOnly: key === "screen" });
                   else backToKeywordSearch();
                 }
-                if (contentFilter === "speech" && timeFilter) applyTimeFilter(null);
                 setContentFilter(key);
                 setNavIndex(0);
               }}
@@ -2357,13 +2581,12 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   };
 
   const renderFrameCard = ({
-    result, index, navIndex, excerpt, momentId, isActive, active, group, highlightTerms, onSelect, onHover, onUnavailable,
+    result, index, navIndex, momentId, isActive, active, group, highlightTerms, onSelect, onHover, onUnavailable,
   }: {
     result: Pick<SearchMatch, "frame_id" | "timestamp" | "app_name" | "window_name" | "url" | "text_positions">;
     index: number;
     navIndex?: number;
     momentId?: string;
-    excerpt?: string;
     isActive: boolean;
     active: boolean;
     group?: SearchMatchGroup;
@@ -2439,12 +2662,10 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
               ? `${formatRelativeTime(group.start_time, uiLocale)} – ${formatRelativeTime(group.end_time, uiLocale)}`
               : formatRelativeTime(result.timestamp, uiLocale)}
           </span>
-          <SearchSourceIcon app={result.app_name} domain={result.url ? extractDomain(result.url) : null} />
           <p className="text-xs text-foreground truncate">
             {result.app_name}
           </p>
         </div>
-        {excerpt && <p className="mx-2 mb-2 line-clamp-2 text-xs leading-4 text-muted-foreground" title={excerpt}>{excerpt}</p>}
       </div>
     );
   };
@@ -2557,31 +2778,9 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
   };
 
   const renderMomentResults = (state: MomentSearchState) => {
-    const busy = state.loadingMore || state.phase === "finding" || state.phase === "searching";
+    const busy = state.phase === "finding" || state.phase === "searching";
     return (
       <>
-        {state.answer && (
-          <section aria-live="polite" className="mx-2 my-3 border-b pb-4">
-            <h3 className="mb-2 flex items-center gap-2 text-xs font-medium text-muted-foreground">
-              <Sparkles size={14}/>{ui("AI answer")}
-            </h3>
-            <p className="select-text whitespace-pre-wrap break-words text-sm leading-relaxed">{state.answer}</p>
-          </section>
-        )}
-        {(busy || searchSteps.length > 0) && (
-          <details className="group mx-2 my-1 text-xs text-muted-foreground">
-            <summary className="flex items-center gap-2 cursor-pointer py-1.5 hover:text-foreground">
-              {busy ? <Loader2 aria-hidden size={14} className="shrink-0 motion-safe:animate-spin" /> : <Search aria-hidden size={14} />}
-              <span role="status" className="truncate">
-                {busy ? searchSteps.at(-1) || ui("Starting search…") : ui("Search activity")}
-              </span>
-              {searchSteps.length > 0 && <span aria-hidden className="shrink-0 group-open:rotate-90">›</span>}
-            </summary>
-            <ol className="ml-1.5 border-l pl-3">
-              {searchSteps.map((step, index) => <li key={index} className="py-1 break-words">{step}</li>)}
-            </ol>
-          </details>
-        )}
         {state.partial && <p role="status" className="px-2 pt-2 text-xs text-muted-foreground">{ui("Some captures could not be searched")}</p>}
         {!busy && !orderedMoments.length && (
           <EmptyMessage
@@ -2593,9 +2792,9 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
         {renderScreenFacets(momentFrames.some(result => Boolean(result.url)))}
         {screenMoments.length > 0 && (
           <div>
-            <div data-frame-grid className="grid gap-2.5" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 200px), 1fr))" }}>
+            <div data-frame-grid className="grid gap-2.5" style={FRAME_GRID_STYLE}>
               {screenMoments.map((moment, index) => renderFrameCard({
-                result: momentFrames[index], excerpt: moment.excerpt,
+                result: momentFrames[index],
                 index, momentId: moment.id, isActive: selectedMoment?.id === moment.id,
                 active: true, highlightTerms: [],
                 onSelect: () => openMoment(moment),
@@ -2614,47 +2813,11 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             ))}
           </div>
         )}
-        {state.more && (
-          <div className="flex justify-center py-2 text-xs text-muted-foreground">
-            {state.loadingMore ? (
-              <span role="status" className="flex items-center gap-2">
-                <Loader2 aria-hidden size={14} className="motion-safe:animate-spin" />
-                {ui("Looking for more matches…")}
-              </span>
-            ) : (
-              <button type="button" className="rounded-md px-3 py-1.5 hover:bg-muted hover:text-foreground"
-                onClick={loadMoreMoments}>{state.retryMore ? ui("Try again") : ui("Show more")}</button>
-            )}
-          </div>
-        )}
       </>
     );
   };
 
-  const speechOnly = contentFilter === "speech" && !selectedApp && !selectedSpeaker && !isTagSearch && !isEntitySearch;
-  const renderScopeRow = () => {
-    if (selectedApp || selectedSpeaker || isTagSearch || isEntitySearch || (!query.trim() && contentFilter === "all")) return null;
-    return (
-      <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2">
-        {renderScopeSwitcher()}
-        {(speechOnly || contentFilter === "screen" || contentFilter === "all") && (
-          <SearchDateFilter value={timeFilter}
-            onChange={date => {
-              inputElRef.current?.focus();
-              if (speechOnly) setTimeFilter(date);
-              else {
-                applyTimeFilter(date);
-                if (momentSearch) void startMomentSearch({ date });
-              }
-            }} />
-        )}
-      </div>
-    );
-  };
-  const renderResults = () => speechOnly ? (
-    <SpeechSearch key={JSON.stringify([query.trim(), timeFilter])} query={query.trim()}
-      date={timeFilter} navigate={timestamp => void navigateToResult(timestamp)} />
-  ) : (
+  const renderResults = () => (
     <>
       {/* === Speaker drill-down view === */}
       {selectedSpeaker ? (
@@ -3436,15 +3599,80 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             )}
 
 
+          {/* Suggestions when no query */}
+          {!query.trim() && !isSearching && contentFilter !== "chats" && (
+            <div className="pb-2 space-y-2">
+              {/* Recent chats — list with timestamps */}
+              {visibleRecentChats.length > 0 && (
+                <div>
+                  {/* No icon here — the chip in the search bar already names
+                      this list as chats, and each row carries its own icon. */}
+                  <SectionLabel>Recent</SectionLabel>
+                  <div className="flex flex-col">
+                    {visibleRecentChats.map((chat) => {
+                      const ts = new Date(chat.lastUserMessageAt ?? chat.updatedAt).toISOString();
+                      const navKey = `chat:${chat.id}`;
+                      const pos = navPositions.get(navKey);
+                      return (
+                        <button
+                          key={chat.id}
+                          data-nav-index={pos}
+                          onClick={() => handleOpenChatResult(chat.id, "click")}
+                          onMouseEnter={() => pos !== undefined && setNavIndex(pos)}
+                          className={cn(
+                            "w-full flex items-center gap-2.5 px-2 py-2 rounded text-left transition-colors",
+                            isNavActive(navKey) ? "bg-muted" : "hover:bg-muted/50",
+                          )}
+                        >
+                          <MessageSquare className="h-3.5 w-3.5 text-muted-foreground/40 shrink-0" />
+                          <span className="text-sm truncate">{chat.title}</span>
+                          <span className="ml-auto text-[11px] text-muted-foreground font-mono shrink-0">
+                            {formatRelativeTime(ts, uiLocale)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {/* Suggestion chips from recent screen activity */}
+              {suggestions.length > 0 && (
+                <div>
+                  <SectionLabel>From your recent activity</SectionLabel>
+                  <div className="flex flex-wrap gap-2">
+                    {suggestions.map((suggestion) => (
+                      <button
+                        key={suggestion}
+                        onClick={() => {
+                          setQuery(suggestion);
+                          setSearchEpoch((epoch) => epoch + 1);
+                        }}
+                        className="px-3 py-1.5 text-sm border border-border rounded-md
+                          hover:bg-muted hover:border-foreground/30 transition-colors
+                          text-foreground/80 hover:text-foreground cursor-pointer"
+                      >
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {/* Nothing recent to show yet — orient rather than sit blank:
+                  name what this searches and what typing will do. */}
+              {!visibleRecentChats.length && !suggestionsLoading && !isLoadingChats && (
+                <EmptyMessage
+                  title={ui("Nothing recent yet")}
+                  hint="Start typing to search everything you've seen, said, or heard"
+                />
+              )}
+            </div>
+          )}
         </>
       )}
     </>
   );
 
-  const showHome = !!home && showActivity;
-  const activity = isOpen && <RecentActivity active={showActivity} compact={!!home}
-    onOpen={(timestamp, id) => void navigateToResult(timestamp, id)} />;
-  if (standalone || embedded || home) {
+  if (standalone || embedded) {
     return (
       <div
         ref={cardRef}
@@ -3454,12 +3682,12 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
           // stretched card would just paint white space under short lists.
           // Deliberately not max-h-full: the card must be free to exceed the
           // current (80px) window height, or measuring it could never grow it.
-          home ? "max-h-[85vh] overflow-hidden" : standalone ? "h-fit has-[[data-search-date]_button[data-state=open]]:min-h-[500px] rounded-panel border border-border/50 shadow-2xl overflow-hidden" : "h-full",
+          standalone ? "h-fit rounded-lg border border-border/50 shadow-2xl overflow-hidden" : "h-full",
         )}>
         {/* Search Input — Raycast-style large input */}
         <div className={cn(
           "flex items-center gap-3 px-5 border-b border-border/50",
-          (standalone || home) ? "py-3.5" : "py-3 px-4",
+          standalone ? "py-3.5" : "py-3 px-4",
           canSearchMoments && "gap-2 px-4",
         )}
         data-tauri-drag-region={standalone ? true : undefined}
@@ -3485,10 +3713,10 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
               }
             }}
             onPointerDown={() => { gridNavModeRef.current = false; }}
-            placeholder={ui("Search your screen, meetings and speech")}
+            placeholder={ui("Search memory & chats... (# tags, @ apps & people)")}
             className={cn(
               "min-w-[120px] flex-1 bg-transparent text-foreground placeholder:text-muted-foreground/60 outline-none",
-              (standalone || home) && !canSearchMoments ? "text-base" : "text-sm",
+              standalone && !canSearchMoments ? "text-base" : "text-sm",
             )}
             {...searchInputBehaviorProps}
           />
@@ -3505,11 +3733,10 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
               <X className="w-4 h-4 text-muted-foreground" />
             </button>
           )}
+          {renderScopeSwitcher()}
         </div>
-        {showHome && <button className="absolute right-4 top-4 text-xs text-muted-foreground" onClick={onClose}>Esc</button>}
-        {!showHome && renderScopeRow()}
 
-        {/* Search results and recent activity */}
+        {/* Results area — also hosts the empty state (recent chats + suggestions) */}
         <div
           key={contentFilter}
           ref={gridRef}
@@ -3531,23 +3758,18 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             if (isAtTop || isAtBottom) e.preventDefault();
           }}
           onTouchMove={(e) => e.stopPropagation()}
-          onScroll={momentSearch ? e => {
-            const grid = e.currentTarget;
-            if (grid.scrollTop > 0 && grid.scrollHeight - grid.scrollTop - grid.clientHeight < 120
-                && !momentSearch.retryMore) loadMoreMoments();
-          } : speechOnly ? undefined : handleScroll}
+          onScroll={momentSearch ? undefined : handleScroll}
         >
-          {activity}
-          {showActivity ? home : momentSearch ? renderMomentResults(momentSearch) : renderResults()}
+          {momentSearch ? renderMomentResults(momentSearch) : renderResults()}
         </div>
 
         {/* Footer — compact keyboard hints */}
-        {!showHome && <div className={cn(
+        <div className={cn(
           "px-4 py-1.5 border-t border-border/50 flex items-center justify-between text-[10px] text-muted-foreground/70 font-mono",
           standalone ? "bg-muted/20" : "bg-muted/30 py-2",
         )}>
           <div className="flex items-center gap-4">
-            {showActivity ? <span>{ui("↑↓ navigate · Enter to select")}</span> : speechOnly ? <span>{ui("↑↓ navigate · Enter to open in timeline")}</span> : momentSearch ? selectedMoment && <>
+            {momentSearch ? selectedMoment && <>
               <span>{selectedMoment.kind === "screen" ? ui("←→↑↓ navigate") : ui("↑↓ navigate")}</span>
               <span>{selectedMoment.kind === "audio" && expandedAudioId !== selectedMoment.id ? ui("↵ preview audio") : ui("⏎ go to timeline")}</span>
             </>
@@ -3557,9 +3779,14 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             {momentSearch && (
               <>
                 <span role="status" className="flex items-center gap-1.5">
-                  {momentSearch.phase === "finding" || momentSearch.phase === "searching" ? null : {
+                  {momentSearch.phase === "finding" || momentSearch.phase === "searching" ? (
+                    <>
+                      <Loader2 aria-hidden="true" size={12} className="shrink-0 motion-safe:animate-spin" />
+                      {ui("Searching…")}
+                    </>
+                  ) : {
                     complete: ui("AI results"),
-                    fallback: momentSearch.quotaReached ? ui("AI limit reached · Saved matches") : ui("AI unavailable · Saved matches"),
+                    fallback: momentSearch.quotaReached ? ui("AI limit reached · Related matches") : ui("Related matches"),
                     error: ui("Search unavailable"),
                   }[momentSearch.phase]}
                 </span>
@@ -3578,7 +3805,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             )}
             <span>Esc {momentSearch ? ui("back") : ui("close")}</span>
           </div>
-        </div>}
+        </div>
       </div>
     );
   }
@@ -3600,7 +3827,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
       />
 
       {/* Modal */}
-      <div className="relative w-full max-w-4xl mx-4 bg-card border border-border shadow-2xl overflow-hidden rounded-panel isolate">
+      <div className="relative w-full max-w-4xl mx-4 bg-card border border-border shadow-2xl overflow-hidden rounded-lg isolate">
         {/* Search Input */}
         <div className="flex items-center gap-3 px-4 py-3 border-b border-border">
           <Search className="w-4 h-4 text-muted-foreground flex-shrink-0" />
@@ -3620,7 +3847,7 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
                 setHasMoreTranscriptions(true);
               }
             }}
-            placeholder={ui("Search your screen, meetings and speech")}
+            placeholder={ui("Search memory & chats... (# tags, @ apps & people)")}
             className="min-w-[120px] flex-1 bg-transparent text-foreground placeholder:text-muted-foreground text-sm outline-none"
             {...searchInputBehaviorProps}
           />
@@ -3636,8 +3863,8 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
               <X className="w-4 h-4 text-muted-foreground" />
             </button>
           )}
+          {renderScopeSwitcher()}
         </div>
-        {renderScopeRow()}
 
         {/* Results area - isolate scroll to prevent timeline from scrolling */}
         <div
@@ -3659,10 +3886,9 @@ export function SearchModal({ isOpen, onClose, onNavigateToTimestamp, embedded =
             if (isAtTop || isAtBottom) e.preventDefault();
           }}
           onTouchMove={(e) => e.stopPropagation()}
-          onScroll={speechOnly ? undefined : handleScroll}
+          onScroll={handleScroll}
         >
-          {activity}
-          {!showActivity && renderResults()}
+          {renderResults()}
         </div>
 
         {/* Footer with keyboard hints */}

@@ -277,11 +277,7 @@ export function SetupAiTools({
 
   return (
     <div className="mt-2" data-testid="onboarding-ai-tools">
-      <h3 className="mt-4 text-base font-semibold tracking-tight">{ui("Connect your AI")}</h3>
-      <p className="mb-3 mt-1 text-xs leading-relaxed text-muted-foreground">
-        {ui("Connected assistants can search your recordings. Choose a connected assistant to try a question.")}
-      </p>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="flex gap-2">
         {tools.map((tool) => {
           const isBusy = busyId === tool.id;
           const target = tool.connected ? handoffTargetById(tool.id) : null;
@@ -293,7 +289,7 @@ export function SetupAiTools({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-10 min-w-0 justify-start gap-2 rounded-lg border-border bg-muted/40 text-xs normal-case text-foreground"
+                className="h-8 flex-1 gap-1.5 border-border bg-muted/40 text-[10px] normal-case text-foreground"
                 disabled={disabled || !target || testingHandoffId !== null}
                 title={
                   target
@@ -321,7 +317,7 @@ export function SetupAiTools({
               type="button"
               variant="outline"
               size="sm"
-              className="h-10 min-w-0 justify-start gap-2 rounded-lg text-xs normal-case"
+              className="h-8 flex-1 gap-1.5 text-[10px] normal-case"
               disabled={disabled || busyId !== null}
               aria-busy={isBusy}
               onClick={() => void handleConnect(tool)}

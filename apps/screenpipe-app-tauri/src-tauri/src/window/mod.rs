@@ -20,6 +20,7 @@ mod util;
 // exactly as they used `crate::window::*`.
 
 pub use gesture::init_magnify_handler;
+pub use panel::main_label_for_mode;
 pub use show::{RewindWindowId, ShowRewindWindow};
 pub use util::with_autorelease_pool;
 

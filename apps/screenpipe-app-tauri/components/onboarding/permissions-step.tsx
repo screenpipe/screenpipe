@@ -9,6 +9,7 @@ import { Monitor, Mic, Keyboard, Check, RefreshCw } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands } from "@/lib/utils/tauri";
 import { requestPermissionWithFlow } from "@/lib/utils/permission-flow";
+import TrustDisclosure from "./trust-disclosure";
 import { usePlatform } from "@/lib/hooks/use-platform";
 import { useSettings } from "@/lib/hooks/use-settings";
 import { isMicrophoneRequired } from "@/lib/utils/permission-requirements";
@@ -19,7 +20,6 @@ import { useGT } from "gt-react";
 
 
 interface PermissionsStepProps {
-  replay?: boolean;
   handleNextSlide: () => void;
   onProgressChange?: (granted: number, total: number) => void;
 }
@@ -79,7 +79,7 @@ function PermissionRow({
     <button
       onClick={interactive ? onGrant : undefined}
       disabled={!interactive}
-      className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg border origin-center transition-all duration-[250ms] ease-out group disabled:cursor-default ${
+      className={`w-full flex items-center gap-3 px-4 py-3 border origin-center transition-all duration-[250ms] ease-out group disabled:cursor-default ${
         WHEEL_DIM[Math.min(distance, 2)]
       } ${
         interactive
@@ -110,9 +110,9 @@ function PermissionRow({
       </div>
 
       <div className="flex flex-col items-start min-w-0 text-left">
-        <span className="text-sm font-medium">{title}</span>
+        <span className="font-mono text-xs font-medium">{title}</span>
         <span
-          className={`text-xs text-muted-foreground leading-tight text-left ${
+          className={`font-mono text-[10px] text-muted-foreground leading-tight text-left ${
             interactive ? "group-hover:text-background/50" : ""
           }`}
         >
@@ -122,11 +122,11 @@ function PermissionRow({
 
       <div className="ml-auto shrink-0">
         {granted ? (
-          <span className="text-xs text-muted-foreground">
+          <span className="font-mono text-[10px] text-muted-foreground">
             Granted
           </span>
         ) : interactive ? (
-          <span className="text-xs text-muted-foreground group-hover:text-background/70">
+          <span className="font-mono text-[10px] text-muted-foreground group-hover:text-background/70">
             Grant →
           </span>
         ) : null}
@@ -138,7 +138,6 @@ function PermissionRow({
 export default function PermissionsStep({
   handleNextSlide,
   onProgressChange,
-  replay = false,
 }: PermissionsStepProps) {
 
   const ui = useGT();
@@ -196,11 +195,9 @@ export default function PermissionsStep({
         <>
           Lets Screenpipe index what&apos;s on your screen: windows, docs,
           chats, code. {" "}
-          {!replay && (
-            <strong className="font-bold">
-              Restart after granting this permission.
-            </strong>
-          )}
+          <strong className="font-bold">
+            Restart after granting this permission.
+          </strong>
         </>
       ),
       // requested last: granting this requires an app restart to take effect,
@@ -338,13 +335,13 @@ export default function PermissionsStep({
 
   // Start polling
   useEffect(() => {
-    if (replay || isPlatformLoading || !isMac) return;
+    if (isPlatformLoading || !isMac) return;
 
     // Immediate first check
     pollPermissions();
     const interval = setInterval(pollPermissions, 1000);
     return () => clearInterval(interval);
-  }, [replay, isPlatformLoading, isMac, pollPermissions, microphoneRequired]);
+  }, [isPlatformLoading, isMac, pollPermissions, microphoneRequired]);
 
   // Report per-permission sub-progress for the split progress-bar segment
   useEffect(() => {
@@ -356,7 +353,6 @@ export default function PermissionsStep({
     if (!allRequiredGranted || !isSettingsLoaded || hasAdvancedRef.current || isPlatformLoading) return;
     const timeout = setTimeout(() => {
       hasAdvancedRef.current = true;
-      if (replay) return handleNextSlide();
       posthog.capture("onboarding_permissions_granted", {
         time_spent_ms: Date.now() - mountTimeRef.current,
         statuses: statusesRef.current,
@@ -365,15 +361,11 @@ export default function PermissionsStep({
       handleNextSlide();
     }, 600);
     return () => clearTimeout(timeout);
-  }, [replay, allRequiredGranted, isSettingsLoaded, isPlatformLoading, handleNextSlide]);
+  }, [allRequiredGranted, isSettingsLoaded, isPlatformLoading, handleNextSlide]);
 
   // Handle grant click with immediate refresh
   const handleGrant = async (perm: PermissionDef) => {
     if (requesting || perm.id !== focusedPerm?.id) return;
-    if (replay) {
-      setStatuses(previous => ({ ...previous, [perm.id]: true }));
-      return;
-    }
     requestStartedAtRef.current[perm.id] = Date.now();
     posthog.capture("onboarding_permission_grant_clicked", {
       permission: perm.id,
@@ -415,11 +407,14 @@ export default function PermissionsStep({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4 }}
     >
-      <div className="mb-6 flex flex-col items-center text-center">
-        <h1 className="text-2xl tracking-tight font-semibold text-foreground">
-          Choose what to capture
+      {/* Branding */}
+      <div className="flex flex-col items-center mb-6">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="w-12 h-12 mb-2" src="/128x128.png" alt={ui("Screenpipe")} />
+        <h1 className="font-mono text-base font-bold text-foreground">
+          Unlock the full experience
         </h1>
-        <p className="text-xs text-muted-foreground mt-1 text-center max-w-xs">
+        <p className="font-mono text-[10px] text-muted-foreground mt-1 text-center max-w-xs">
           Three permissions turn on recording.
         </p>
       </div>
@@ -430,7 +425,7 @@ export default function PermissionsStep({
           data-testid="screen-recording-restart-prompt"
         >
           <h2 className="font-mono text-sm font-semibold">Restart required</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
+          <p className="mt-1 font-mono text-xs text-muted-foreground">
             Screenpipe won&apos;t work until you restart.
           </p>
           <button
@@ -447,23 +442,34 @@ export default function PermissionsStep({
           </button>
         </div>
       ) : (
-        <div
-          data-testid="permission-wheel"
-          className="space-y-2 w-full max-w-sm"
-        >
-          {activePermissions.map((perm, i) => (
-            <PermissionRow
-              key={perm.id}
-              icon={perm.icon}
-              title={perm.title}
-              subtitle={perm.subtitle}
-              granted={statuses[perm.id] === true}
-              focused={focusIndex === i}
-              distance={focusIndex === -1 ? 0 : Math.abs(i - focusIndex)}
-              onGrant={() => handleGrant(perm)}
-            />
-          ))}
-        </div>
+        <>
+          {/* Permission wheel — rows recede the further they are from the
+              focused step; only the focused row is interactive */}
+          <div
+            data-testid="permission-wheel"
+            className="space-y-2 w-full max-w-sm"
+          >
+            {activePermissions.map((perm, i) => (
+              <PermissionRow
+                key={perm.id}
+                icon={perm.icon}
+                title={perm.title}
+                subtitle={perm.subtitle}
+                granted={statuses[perm.id] === true}
+                focused={focusIndex === i}
+                distance={focusIndex === -1 ? 0 : Math.abs(i - focusIndex)}
+                onGrant={() => handleGrant(perm)}
+              />
+            ))}
+          </div>
+
+          {/* Trust sits BELOW the wheel and collapsed by default: the
+              permissions are the task, and the reassurance should not
+              outweigh them. The login gate carries the same promise as plain
+              copy, because this step auto-advances on non-mac and would leave
+              Windows and Linux told nothing. */}
+          <TrustDisclosure surface="permissions" />
+        </>
       )}
     </motion.div>
   );

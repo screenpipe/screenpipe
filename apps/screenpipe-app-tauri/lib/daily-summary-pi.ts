@@ -32,7 +32,6 @@ export type RunDailySummaryOptions = {
   preset: AIPreset;
   userToken: string | null;
   signal?: AbortSignal;
-  onText?: (text: string) => void;
   prompt?: string;
   systemPrompt?: string;
   sessionPrefix?: string;
@@ -131,7 +130,6 @@ async function runDailySummaryAttempt(
 
   let settled = false;
   let lastAssistant = "";
-  let streamed = "";
   let emptyCompletionRetries = 0;
   let resolveResponse!: (value: string) => void;
   let rejectResponse!: (error: Error) => void;
@@ -157,17 +155,7 @@ async function runDailySummaryAttempt(
   };
 
   const handler = (envelope: AgentEventEnvelope) => {
-    if (settled || options.signal?.aborted) return;
     const event = envelope.event;
-    if (event.type === "message_start" && event.message?.role === "assistant") {
-      streamed = "";
-    }
-    const update = event.type === "message_update" ? event.assistantMessageEvent : event;
-    if (update?.type === "text_delta" && update.delta &&
-        (!event.message?.role || event.message.role === "assistant")) {
-      streamed += update.delta;
-      options.onText?.(streamed);
-    }
     if (event.type === "message_end" && event.message?.role === "assistant") {
       const terminalError = terminalAssistantError(event.message);
       if (terminalError && event.willRetry !== true) {
@@ -175,8 +163,7 @@ async function runDailySummaryAttempt(
         return;
       }
       const candidate = contentText(event.message.content).trim();
-      if (candidate && !terminalError) lastAssistant = candidate;
-      streamed = "";
+      if (candidate) lastAssistant = candidate;
     }
     if (event.type === "agent_end") {
       const terminalError = finalAssistantError(envelope);

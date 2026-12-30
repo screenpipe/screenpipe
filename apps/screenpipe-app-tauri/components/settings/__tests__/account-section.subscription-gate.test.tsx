@@ -28,7 +28,7 @@ import {
 } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
-  state: { user: null as any, dataSyncEnabled: false, pipeSyncEnabled: false, memoriesSyncEnabled: false, connectionsSyncEnabled: false },
+  state: { user: null as any, dataSyncEnabled: false, pipeSyncEnabled: false },
   managed: false,
   managedAuthenticated: true,
   updateSettings: vi.fn().mockResolvedValue(undefined),
@@ -54,9 +54,8 @@ vi.mock("@/lib/hooks/use-settings", () => ({
     settings: {
       user: mocks.state.user,
       pipeSyncEnabled: mocks.state.pipeSyncEnabled,
-      memoriesSyncEnabled: mocks.state.memoriesSyncEnabled,
-      connectionsSyncEnabled: mocks.state.connectionsSyncEnabled,
-      dataSyncAccountId: "u1",
+      memoriesSyncEnabled: false,
+      connectionsSyncEnabled: false,
       deviceId: "test-device-id",
       dataSyncEnabled: mocks.state.dataSyncEnabled,
       dataSyncDeviceName: "Work laptop",
@@ -150,8 +149,6 @@ describe("AccountSection subscription/login gating", () => {
     mocks.state.user = null;
     mocks.state.dataSyncEnabled = false;
     mocks.state.pipeSyncEnabled = false;
-    mocks.state.memoriesSyncEnabled = false;
-    mocks.state.connectionsSyncEnabled = false;
     mocks.dataSyncFetch.mockReset();
     mocks.managed = false;
     mocks.managedAuthenticated = true;
@@ -628,41 +625,42 @@ describe("AccountSection subscription/login gating", () => {
     mocks.dataSyncFetch.mockResolvedValue(new Response(JSON.stringify({ devices: [] })));
     render(<AccountSection />);
 
-    expect(screen.getByRole("button", { name: "Local" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Cloud" })).toBeDisabled();
+    expect(screen.getByRole("switch", { name: "Upload history from this device" })).toBeChecked();
   });
 
-  it("preserves partial settings until Local is chosen and does not request history access", async () => {
+  it("keeps an existing partial choice and enables both preferences with one write", async () => {
     signInForDataSync();
     mocks.state.pipeSyncEnabled = true;
     render(<AccountSection />);
+
     const sync = screen.getByRole("region", { name: "Data sync" });
-    expect(within(sync).queryByRole("switch")).toBeNull();
-    expect(within(sync).queryByRole("checkbox")).toBeNull();
-    const local = within(sync).getByRole("button", { name: "Local" });
-    expect(local).toHaveAttribute("aria-pressed", "false");
-    expect(within(sync).getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "false");
+    const combined = within(sync).getByRole("checkbox", { name: "Tasks and memories" });
+    expect(combined).toHaveAttribute("aria-checked", "mixed");
     expect(mocks.updateSettings).not.toHaveBeenCalled();
-    fireEvent.click(local);
+
+    fireEvent.click(combined);
+    expect(mocks.updateSettings).toHaveBeenCalledTimes(1);
     expect(mocks.updateSettings).toHaveBeenCalledWith({
-      pipeSyncEnabled: false, memoriesSyncEnabled: false, connectionsSyncEnabled: false,
-      dataSyncEnabled: false, dataSyncAccountId: "",
+      pipeSyncEnabled: true,
+      memoriesSyncEnabled: true,
     });
     expect(mocks.dataSyncFetch).not.toHaveBeenCalled();
+    expect(within(sync).getByRole("switch", { name: "Connected accounts" })).not.toBeChecked();
   });
 
-  it.each(["lifetime", "standard", "basic"])("never enables Cloud for %s with a stale cloud flag", plan => {
+  it("keeps connection sync an independent opt-in", () => {
     signInForDataSync();
-    mocks.state.user.subscription_plan = plan;
-    mocks.state.user.entitlement.plan = plan;
     render(<AccountSection />);
+
     const sync = screen.getByRole("region", { name: "Data sync" });
-    fireEvent.click(within(sync).getByRole("button", { name: "Cloud" }));
+    fireEvent.click(within(sync).getByRole("switch", { name: "Connected accounts" }));
+
+    expect(mocks.updateSettings).toHaveBeenCalledTimes(1);
+    expect(mocks.updateSettings).toHaveBeenCalledWith({ connectionsSyncEnabled: true });
     expect(mocks.dataSyncFetch).not.toHaveBeenCalled();
-    expect(mocks.updateSettings).not.toHaveBeenCalled();
   });
 
-  it("enables all categories in one write after consent and device registration", async () => {
+  it("enables account consent and this device from the visible switch before saving locally", async () => {
     signInForDataSync();
     let finishDevice!: (response: Response) => void;
     mocks.dataSyncFetch
@@ -672,7 +670,7 @@ describe("AccountSection subscription/login gating", () => {
       }));
     render(<AccountSection />);
     expect(screen.queryByTestId("account-data-sync-locked")).not.toBeInTheDocument();
-    const sync = screen.getByRole("button", { name: "Cloud" });
+    const sync = screen.getByRole("switch", { name: "Upload history from this device" });
     expect(sync).toBeVisible();
     expect(sync.closest("details")).toBeNull();
     expect(mocks.dataSyncFetch).not.toHaveBeenCalled();
@@ -706,7 +704,6 @@ describe("AccountSection subscription/login gating", () => {
     await act(async () => finishDevice(new Response("{}")));
     expect(mocks.updateSettings).toHaveBeenCalledWith({
       dataSyncEnabled: true,
-      pipeSyncEnabled: true, memoriesSyncEnabled: true, connectionsSyncEnabled: true,
       dataSyncDeviceName: "Work laptop",
       dataSyncAccountId: "u1",
       dataSyncEnabledAt: expect.any(String),
@@ -721,9 +718,9 @@ describe("AccountSection subscription/login gating", () => {
       JSON.stringify({ error: "sync service unavailable" }), { status: 503 },
     ));
     render(<AccountSection />);
-    fireEvent.click(screen.getByRole("button", { name: "Cloud" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Upload history from this device" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Could not update syncing on this device");
-    expect(screen.getByRole("button", { name: "Cloud" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("switch", { name: "Upload history from this device" })).toHaveAttribute("aria-checked", "false");
     expect(mocks.updateSettings).not.toHaveBeenCalled();
     expect(mocks.dataSyncFetch).toHaveBeenCalledTimes(stage === "account" ? 1 : 2);
 
@@ -738,18 +735,13 @@ describe("AccountSection subscription/login gating", () => {
   it("disables only this device and leaves deletion on the website", async () => {
     signInForDataSync();
     mocks.state.dataSyncEnabled = true;
-    mocks.state.pipeSyncEnabled = true;
-    mocks.state.memoriesSyncEnabled = true;
-    mocks.state.connectionsSyncEnabled = true;
     mocks.dataSyncFetch.mockImplementation(async () => new Response(JSON.stringify({ devices: [] })));
     render(<AccountSection />);
-    fireEvent.click(screen.getByText("Cloud details"));
     await screen.findByText("Waiting for the first upload. Keep Screenpipe running.");
     mocks.dataSyncFetch.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Local" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Upload history from this device" }));
     await waitFor(() => expect(mocks.updateSettings).toHaveBeenCalledWith({
       dataSyncEnabled: false,
-      pipeSyncEnabled: false, memoriesSyncEnabled: false, connectionsSyncEnabled: false,
       dataSyncDeviceName: "Work laptop",
       dataSyncAccountId: "",
     }));
@@ -758,7 +750,7 @@ describe("AccountSection subscription/login gating", () => {
       expect.stringMatching(/\/api\/user\/data-sync\/ingest$/),
       expect.objectContaining({ method: "PATCH", body: JSON.stringify({ enabled: false }) }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "View or delete cloud data" }));
+    fireEvent.click(screen.getByRole("button", { name: "Manage or delete cloud data on website" }));
     await waitFor(() => expect(mocks.openUrl).toHaveBeenCalledWith("https://screenpipe.com/account"));
     expect(mocks.dataSyncFetch).toHaveBeenCalledTimes(1);
   });

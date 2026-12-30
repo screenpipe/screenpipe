@@ -47,17 +47,6 @@ struct ScrubberLayout {
         return viewport.start + local
     }
 }
-
-@MainActor
-enum ScrubberCursor {
-    static func resolve(frame: Int?, overBadge: Bool, dragging: Bool) -> NSCursor {
-        if overBadge && !dragging { return .pointingHand }
-        guard frame != nil || dragging else { return .arrow }
-        if #available(macOS 15, *) { return .columnResize }
-        return .resizeLeftRight
-    }
-}
-
 struct TimelineScrubberView: View {
     @ObservedObject private var uiLocalization = UILocalization.shared
     @ObservedObject var model: TimelineViewModel
@@ -67,7 +56,6 @@ struct TimelineScrubberView: View {
     /// Room below for the time axis.
     private let bottomPadding: CGFloat = 24
 
-    @State private var hoveredBadge: Int?
     @State private var dragAnchor: Int?
     @State private var hasDragMoved = false
 
@@ -112,31 +100,18 @@ struct TimelineScrubberView: View {
             playhead(x: size.width / 2, height: size.height)
         }
         .contentShape(Rectangle())
+        .timelinePointerCursor()
         .gesture(dragGesture(layout: layout, size: size, offset: offset))
         .onContinuousHover { phase in
             switch phase {
             case .active(let point):
                 let index = layout.globalIndex(atX: point.x - offset)
-                // Reassert on movement because the hosting view can reset the
-                // cursor when the preview appears or the playhead moves.
-                ScrubberCursor.resolve(frame: index, overBadge: hoveredBadge != nil,
-                                       dragging: dragAnchor != nil).set()
                 model.hoveredIndex = index
                 model.hoveredScrubberX = point.x
             case .ended:
-                hoveredBadge = nil
-                NSCursor.arrow.set()
                 model.hoveredIndex = nil
                 model.hoveredScrubberX = nil
             }
-        }
-        .onDisappear {
-            if model.hoveredScrubberX != nil {
-                NSCursor.arrow.set()
-                model.hoveredIndex = nil
-                model.hoveredScrubberX = nil
-            }
-            hoveredBadge = nil
         }
     }
 
@@ -293,20 +268,11 @@ struct TimelineScrubberView: View {
                     group: group,
                     isActive: model.activePopoverGroupIndex == index
                 )
-                .contentShape(Rectangle())
-                .onHover { inside in
-                    if inside {
-                        hoveredBadge = index
-                    } else if hoveredBadge == index {
-                        hoveredBadge = nil
-                    }
-                    ScrubberCursor.resolve(frame: model.hoveredIndex, overBadge: hoveredBadge != nil,
-                                           dragging: dragAnchor != nil).set()
-                }
                 .position(x: center, y: topPadding - 18)
                 .onTapGesture {
                     model.activePopoverGroupIndex = model.activePopoverGroupIndex == index ? nil : index
                 }
+                .timelinePointerCursor()
             }
         }
     }

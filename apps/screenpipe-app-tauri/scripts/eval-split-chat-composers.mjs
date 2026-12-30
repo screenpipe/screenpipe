@@ -1,7 +1,7 @@
 // screenpipe — AI that knows everything you've seen, said, or heard
 // https://screenpipe.com
 // Run against bun run dev:web. Synthetic IPC only; no native process or AI request.
-import { chromium } from "playwright";
+import { chromium } from "../../screenpipe-workflows-web/node_modules/playwright/index.mjs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import assert from "node:assert/strict";

@@ -48,9 +48,28 @@ vi.mock("@/lib/utils/tauri", () => ({
   commands: { openLoginWindow: mocks.openLoginWindow },
 }));
 vi.mock("posthog-js", () => ({ default: { capture: mocks.capture } }));
+vi.mock("framer-motion", () => ({
+  motion: new Proxy(
+    {},
+    {
+      get:
+        () =>
+        ({ children, ...rest }: any) => {
+          // strip framer-only props that React would warn about
+          const { whileTap, initial, animate, transition, exit, ...domProps } =
+            rest;
+          return <div {...domProps}>{children}</div>;
+        },
+    },
+  ),
+  AnimatePresence: ({ children }: any) => <>{children}</>,
+}));
+
 import OnboardingLogin from "./login-gate";
 
 beforeEach(() => {
+  // jsdom has no canvas; the decorative canvas hooks guard on a null context.
+  HTMLCanvasElement.prototype.getContext = vi.fn(() => null) as any;
   mocks.settings = { user: null };
   mocks.isSettingsLoaded = true;
   mocks.loadUser.mockReset().mockResolvedValue(undefined);
@@ -233,22 +252,14 @@ describe("onboarding login gate", () => {
     vi.useRealTimers();
   });
 
-  it.each([false, true])("keeps the welcome screen focused on sign-in (preview %s)", (replay) => {
-    mocks.settings = { user: null };
-    render(<OnboardingLogin replay={replay} handleNextSlide={vi.fn()} />);
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeVisible();
-    expect(screen.queryByText(/interactive demo/i)).not.toBeInTheDocument();
-  });
-
   it("shows the sign-in action when not signed in", () => {
     mocks.settings = { user: null };
     mocks.hasAppEntitlement.mockReturnValue(false);
     render(<OnboardingLogin handleNextSlide={vi.fn()} />);
-    expect(screen.getByRole("heading", { name: "Sign in to Screenpipe" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.getByText(/^get started$/i)).toBeInTheDocument();
   });
 
-  it("makes the consumer sign-in action primary and shows a direction icon", () => {
+  it("makes the consumer get-started action primary and shows a direction icon", () => {
     mocks.settings = { user: null };
     mocks.hasAppEntitlement.mockReturnValue(false);
 
@@ -266,11 +277,30 @@ describe("onboarding login gate", () => {
     mocks.openLoginWindow.mockResolvedValue({ status: "ok", data: "" });
 
     render(<OnboardingLogin handleNextSlide={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Create a free account" }));
+    fireEvent.click(screen.getByTestId("login-cta"));
 
     await waitFor(() =>
       expect(mocks.openLoginWindow).toHaveBeenCalledWith(null, "sign-up"),
     );
+  });
+
+  // Everyone reaching this slide on a consumer build is a fresh install with
+  // no account. Labelling the only affordance "sign in" tells them the app is
+  // for people who already have one, and nothing on the slide offered to
+  // create an account: "sign up" appeared exactly once in the whole app UI,
+  // inside unrelated referral copy.
+  it("does not ask a brand-new user to sign in to an account they do not have", () => {
+    mocks.settings = { user: null };
+    mocks.hasAppEntitlement.mockReturnValue(false);
+
+    render(<OnboardingLogin handleNextSlide={vi.fn()} />);
+
+    expect(screen.getByText(/^get started$/i)).toBeInTheDocument();
+    expect(screen.queryByText(/^sign in$/i)).toBeNull();
+    // Creating an account must be named, and it must stay free.
+    expect(
+      screen.getByText(/sign in or create a free account/i),
+    ).toBeInTheDocument();
   });
 
   it("still sends enterprise users to sign in, because their account already exists", () => {
@@ -359,15 +389,12 @@ describe("onboarding login gate", () => {
     expect(screen.queryByText(/code/i)).toBeNull();
   });
 
-  it.each([
-    ["Sign in", "sign-in"],
-    ["Create a free account", "sign-up"],
-  ])("preserves %s when switching to the in-app window", async (label, mode) => {
+  it("offers the in-app window as an escape hatch while waiting", async () => {
     mocks.settings = { user: null };
     mocks.openLoginWindow.mockResolvedValue({ status: "ok", data: "" });
     render(<OnboardingLogin handleNextSlide={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole("button", { name: label }));
+    fireEvent.click(screen.getByTestId("login-cta"));
     await waitFor(() =>
       expect(screen.getByTestId("login-browser-waiting")).toBeInTheDocument(),
     );
@@ -376,7 +403,7 @@ describe("onboarding login gate", () => {
 
     // `true` requests the isolated-profile WebView, the one path that still
     // works when the default browser is unusable.
-    expect(mocks.openLoginWindow).toHaveBeenCalledWith(true, mode);
+    expect(mocks.openLoginWindow).toHaveBeenCalledWith(true, "sign-up");
     expect(mocks.capture).toHaveBeenCalledWith(
       "onboarding_login_webview_fallback_clicked",
     );
@@ -420,6 +447,6 @@ describe("onboarding login gate", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("login-browser-failure")).toBeNull(),
     );
-    expect(mocks.openLoginWindow).toHaveBeenCalledWith(null, "sign-in");
+    expect(mocks.openLoginWindow).toHaveBeenCalledWith(null, "sign-up");
   });
 });

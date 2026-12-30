@@ -65,7 +65,7 @@ export function useTimelineFilters(opts: {
 
 	// Pre-computed sorted list of frame indices matching all active filters.
 	// Used by scroll handler and arrow keys to navigate in "matching frame space".
-	const filterMatches = useMemo(() => {
+	const matchingIndices = useMemo(() => {
 		const filterDevice = selectedDeviceId !== "all" && allDeviceIds.length > 1;
 		const filterApp = selectedAppName !== "all";
 		const filterDomain = selectedDomain !== "all";
@@ -94,11 +94,8 @@ export function useTimelineFilters(opts: {
 				indices.push(i);
 			}
 		}
-		return indices;
+		return indices.length > 0 ? indices : null;
 	}, [frames, selectedDeviceId, allDeviceIds.length, selectedAppName, selectedDomain, selectedSpeaker, selectedTag, tags, selectedMeeting, meetings]);
-
-	// Navigation needs a nonempty index list, while the picker must show zero matches.
-	const matchingIndices = filterMatches?.length ? filterMatches : null;
 
 	// Find next frame index matching active filters in a given direction
 	const findNextDevice = useCallback((fromIndex: number, dir: 1 | -1): number => {
@@ -234,8 +231,7 @@ export function useTimelineFilters(opts: {
 		if (meetingId === "all") return;
 		const meeting = meetings.find((m) => m.id === meetingId);
 		if (meeting) {
-			// Audio entries are chronological even when the frame array is newest first.
-			const snapped = meeting.audioEntries[0]?.frameIndex ?? meeting.frameIndexRange.first;
+			const snapped = meeting.frameIndexRange.first;
 			if (snapped !== currentIndex && snapped < frames.length) {
 				setCurrentIndex(snapped);
 				setCurrentFrame(frames[snapped]);
@@ -251,7 +247,6 @@ export function useTimelineFilters(opts: {
 		selectedTag,
 		selectedMeeting,
 		matchingIndices,
-		momentCount: filterMatches?.length ?? frames.length,
 		resetFilters,
 		allDeviceIds,
 		frameMatchesDevice,

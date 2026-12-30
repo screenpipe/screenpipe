@@ -765,27 +765,16 @@ impl DesktopAgentReconciler {
         api_url: &str,
         opted_out: &BTreeSet<String>,
     ) -> DesktopAgentSetupReport {
-        self.reconcile_allowed(home, bun_path, api_key, api_url, |id| !opted_out.contains(id))
-    }
-
-    pub fn reconcile_allowed(
-        &mut self,
-        home: &Path,
-        bun_path: &Path,
-        api_key: Option<&str>,
-        api_url: &str,
-        allowed: impl Fn(&str) -> bool,
-    ) -> DesktopAgentSetupReport {
         let detected = detected_desktop_agents_in(home);
         self.connected
-            .retain(|id| allowed(id) && detected.iter().any(|agent| agent.id == *id));
+            .retain(|id| !opted_out.contains(*id) && detected.iter().any(|agent| agent.id == *id));
         let mut report = DesktopAgentSetupReport {
             detected: detected.len(),
             ..DesktopAgentSetupReport::default()
         };
 
         for agent in detected {
-            if !allowed(agent.id) {
+            if opted_out.contains(agent.id) {
                 report.opted_out += 1;
                 continue;
             }

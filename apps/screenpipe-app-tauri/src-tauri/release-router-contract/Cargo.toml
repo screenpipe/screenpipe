@@ -19,10 +19,8 @@ path = "../../../../crates/screenpipe-engine/tests/router_contract_test.rs"
 [dev-dependencies]
 axum = { version = "0.7", features = ["ws", "multipart"] }
 screenpipe-audio = { path = "../../../../crates/screenpipe-audio" }
-screenpipe-core = { path = "../../../../crates/screenpipe-core" }
 screenpipe-db = { path = "../../../../crates/screenpipe-db" }
 screenpipe-engine = { path = "../../../../crates/screenpipe-engine", default-features = false, features = ["qwen3-asr", "parakeet", "redact-onnx-cpu"] }
-serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.4", features = ["util"] }

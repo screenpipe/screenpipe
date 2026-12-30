@@ -31,7 +31,6 @@ export const audioSearchIndex: SettingsField[] = [
   { label: msg("Capture audio", {}), keywords: ["continuous", "meetings only"] },
   { label: msg("Transcription engine", {}), keywords: ["whisper", "cloud", "stt"] },
   { label: msg("Max batch duration (seconds)", {}), keywords: ["batch", "timeout", "openai", "retranscription"], conditional: true },
-  { label: msg("Recognize meeting speakers", {}), keywords: ["voice", "match", "calendar"], conditional: true },
   { label: msg("Live meeting notes", {}), keywords: ["captions", "meeting", "live"], conditional: true },
   { label: msg("Append typed text to note", {}), keywords: ["note", "append"], conditional: true },
   { label: msg("Automatic meeting detection", {}), keywords: ["zoom", "teams", "meet"], conditional: true },
@@ -62,12 +61,6 @@ export const searchIndex: SettingsField[] = [
   ...audioSearchIndex,
   ...screenSearchIndex,
 ];
-import {
-  FALLBACK_TRANSCRIPTION_ENGINE,
-  getAudioEngineResolution,
-  getTranscriptionEngineLabel,
-  type AudioEngineFallbackReason,
-} from "./recording-modes";
 import { RecordingDetailCard } from "./recording-detail-card";
 import { ScreenshotFrameRateCard } from "./screenshot-frame-rate-card";
 import { LockedSetting, ManagedSwitch } from "@/components/enterprise-locked-setting";
@@ -216,7 +209,7 @@ const getAppIconUrl = (appName: string): string => {
   return `http://localhost:11435/app-icon?name=${encodeURIComponent(appName)}`;
 };
 
-
+const FALLBACK_TRANSCRIPTION_ENGINE = "whisper-large-v3-turbo-quantized";
 
 type OpenAICompatibleDraft = {
   endpoint: string;
@@ -233,6 +226,73 @@ const getOpenAICompatibleDraft = (settings: Settings): OpenAICompatibleDraft => 
   headers: settings.openaiCompatibleHeaders || undefined,
   rawAudio: settings.openaiCompatibleRawAudio || false,
 });
+
+const TRANSCRIPTION_ENGINE_LABELS: Record<string, string> = {
+  "screenpipe-cloud": "Screenpipe Cloud",
+  deepgram: "Deepgram",
+  "whisper-large-v3-turbo": "Whisper Turbo",
+  "whisper-large-v3-turbo-quantized": "Whisper Turbo (fast)",
+  "whisper-tiny": "Whisper Tiny",
+  "whisper-tiny-quantized": "Whisper Tiny (fast)",
+  "openai-compatible": "OpenAI Compatible",
+  "qwen3-asr": "Qwen3-ASR",
+  parakeet: "Parakeet",
+  "parakeet-mlx": "Parakeet MLX",
+  disabled: "Disabled (capture only)",
+};
+
+type AudioEngineFallbackReason =
+  | "notLoggedIn"
+  | "missingDeepgramKey";
+
+type AudioEngineResolution = {
+  requested: string;
+  active: string;
+  fallbackReason: AudioEngineFallbackReason | null;
+};
+
+type AudioEngineResolutionSettings = Pick<
+  Settings,
+  "audioTranscriptionEngine" | "deepgramApiKey" | "user"
+>;
+
+const getTranscriptionEngineLabel = (engine: string) =>
+  TRANSCRIPTION_ENGINE_LABELS[engine] ?? engine;
+
+const getAudioEngineResolution = (
+  settings: AudioEngineResolutionSettings
+): AudioEngineResolution => {
+  const requested = settings.audioTranscriptionEngine;
+  const fallback = FALLBACK_TRANSCRIPTION_ENGINE;
+  const hasCloudAuth = Boolean(settings.user?.token);
+  const hasDeepgramKey = Boolean(
+    settings.deepgramApiKey && settings.deepgramApiKey !== "default"
+  );
+
+  if (requested === "screenpipe-cloud" && !hasCloudAuth) {
+    return {
+      requested,
+      active: fallback,
+      fallbackReason: "notLoggedIn",
+    };
+  }
+
+  // Signed-in users get cloud transcription on every plan (the free tier
+  // includes an allowance enforced server-side) — never gate on subscription.
+  if (requested === "deepgram" && !hasDeepgramKey) {
+    return {
+      requested,
+      active: fallback,
+      fallbackReason: "missingDeepgramKey",
+    };
+  }
+
+  return {
+    requested,
+    active: requested,
+    fallbackReason: null,
+  };
+};
 
 const getAudioFallbackMessage = (reason: AudioEngineFallbackReason) => {
   switch (reason) {
@@ -1704,12 +1764,7 @@ function HighFpsCard({
 
 type RecordingSettingsSection = "audio" | "screen";
 
-export function RecordingSettings({ section, overview, detail, onDetail }: {
-  detail?: "screen" | "audio" | "languages" | "transcription";
-  onDetail?: (page: "languages" | "exclusions") => void;
-  section: RecordingSettingsSection;
-  overview?: (change: (update: Partial<Pick<SettingsStore, "disableAudio" | "disableVision">>) => void, pending: boolean) => React.ReactNode;
-}) {
+export function RecordingSettings({ section }: { section: RecordingSettingsSection }) {
   const uiLanguage = useLocale();
 
   const uiMessages = useMessages();
@@ -2182,8 +2237,6 @@ export function RecordingSettings({ section, overview, detail, onDetail }: {
   });
 
   useEffect(() => {
-    // Opening the overview must never reconcile the user's device list.
-    if (overview && !detail) return;
     const loadDevices = async () => {
       try {
         // Fetch monitors using Tauri command
@@ -2191,7 +2244,7 @@ export function RecordingSettings({ section, overview, detail, onDetail }: {
         if (monitorResult.status === "error") {
           throw new Error(`Failed to fetch monitors: ${monitorResult.error}`);
         }
-        const monitors = monitorResult.data ?? [];
+        const monitors = monitorResult.data;
         console.log("monitors", monitors);
         setAvailableMonitors(monitors);
 
@@ -2200,11 +2253,9 @@ export function RecordingSettings({ section, overview, detail, onDetail }: {
         if (audioResult.status === "error") {
           throw new Error(`Failed to fetch audio devices: ${audioResult.error}`);
         }
-        const audioDevices = audioResult.data ?? [];
+        const audioDevices = audioResult.data;
         setAvailableAudioDevices(audioDevices);
-        if (!monitors.length || !audioResult.data) return;
 
-        if (overview) return;
         // Update monitors — match by stable ID, with backward compat for old numeric IDs
         // and fuzzy fallback when only position changed (name+resolution still match)
         const availableStableIds = monitors.map((m) => m.stableId);
@@ -2282,7 +2333,7 @@ export function RecordingSettings({ section, overview, detail, onDetail }: {
 
     loadDevices();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detail]);
+  }, []);
 
   // Enhanced validation for specific fields
   const validateDeepgramApiKey = useCallback((apiKey: string): FieldValidationResult => {
@@ -2676,582 +2727,6 @@ Your screen is a pipe. Everything you see, hear, and type flows through it. Scre
     handleSettingsChange({ ignoredMeetingApps: next }, true);
   };
 
-  // Share the provider setup, credential checks and fallback UI with full settings.
-  function renderModelPicker() {
-    return <>
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-2.5">
-          <Mic className="h-4 w-4 text-muted-foreground shrink-0" />
-          <h3 className="text-sm font-medium text-foreground flex items-center gap-1.5">
-            {overview ? ui("Model") : ui("Transcription engine")}
-            <HelpTooltip text={ui("Local models use this device’s processor and memory. Cloud models send audio to the provider.")} />
-          </h3>
-        </div>
-        <div className="flex items-center gap-2">
-          {!overview && settings.audioTranscriptionEngine !== "disabled" && (
-            <BackgroundTranscriptionDialog audioPipeline={audioPipeline} />
-          )}
-          <Select
-            value={settings.audioTranscriptionEngine}
-            onValueChange={(value) => handleAudioTranscriptionModelChange(value)}
-          >
-            <SelectTrigger aria-label={ui("Transcription model")} className="w-[200px] h-7 text-xs">
-              <SelectValue placeholder={ui("Select engine")} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                <SelectLabel className="text-[10px] text-muted-foreground/70 normal-case tracking-wider">{ui("Cloud")}</SelectLabel>
-                <SelectItem value="screenpipe-cloud">
-                  Screenpipe Cloud{hwCapability?.recommendedEngine === "screenpipe-cloud" && " ★"}
-                </SelectItem>
-                <SelectItem value="deepgram">Deepgram</SelectItem>
-              </SelectGroup>
-              <SelectGroup>
-                <SelectLabel className="text-[10px] text-muted-foreground/70 normal-case tracking-wider">{ui("Local")}</SelectLabel>
-                <SelectItem value="whisper-large-v3-turbo">Whisper Turbo</SelectItem>
-                <SelectItem value="whisper-large-v3-turbo-quantized">Whisper Turbo (fast)</SelectItem>
-                <SelectItem value="whisper-tiny">Whisper Tiny</SelectItem>
-                <SelectItem value="whisper-tiny-quantized">Whisper Tiny (fast)</SelectItem>
-                {!isMacOS && <SelectItem value="qwen3-asr">Qwen3-ASR</SelectItem>}
-                <SelectItem value="parakeet">Parakeet{isMacOS ? ui(" (experimental)") : ""}</SelectItem>
-              </SelectGroup>
-              <SelectGroup>
-                <SelectLabel className="text-[10px] text-muted-foreground/70 normal-case tracking-wider">Other</SelectLabel>
-                <SelectItem value="openai-compatible">OpenAI Compatible</SelectItem>
-                <SelectItem value="disabled">Disabled (capture only)</SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-      {audioEngineResolution.fallbackReason && (
-        <Alert
-          data-testid="audio-engine-fallback-alert"
-          className="mt-2 ml-[26px] border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100"
-        >
-          <AlertCircle className="h-4 w-4" />
-          <AlertTitle className="text-xs font-semibold">
-            {getTranscriptionEngineLabel(audioEngineResolution.requested)} is not active
-          </AlertTitle>
-          <AlertDescription className="space-y-2 text-xs">
-            <p>{getAudioFallbackMessage(audioEngineResolution.fallbackReason)}</p>
-            <div className="grid gap-1">
-              <div>
-                Saved choice:{" "}
-                <span className="font-medium">
-                  {getTranscriptionEngineLabel(audioEngineResolution.requested)}
-                </span>
-              </div>
-              <div>
-                Active now:{" "}
-                <span className="font-medium">
-                  {getTranscriptionEngineLabel(audioEngineResolution.active)}
-                </span>
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2 pt-1">
-              {audioEngineResolution.fallbackReason === "notLoggedIn" && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-7 px-2 text-xs"
-                  data-testid="audio-engine-fallback-login"
-                  onClick={() => checkLogin(settings.user)}
-                >
-                  Log in
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 px-2 text-xs"
-                data-testid="audio-engine-fallback-use-whisper"
-                onClick={() =>
-                  handleSettingsChange(
-                    { audioTranscriptionEngine: FALLBACK_TRANSCRIPTION_ENGINE },
-                    true
-                  )
-                }
-              >
-                Use Whisper setting
-              </Button>
-            </div>
-          </AlertDescription>
-        </Alert>
-      )}
-      {settings.audioTranscriptionEngine === "deepgram" && (
-        <div className="mt-2 ml-[26px] relative">
-          <ValidatedInput
-            id="deepgramApiKey"
-            label=""
-            type={showApiKey ? "text" : "password"}
-            value={settings.deepgramApiKey || ""}
-            onChange={handleDeepgramApiKeyChange}
-            validation={validateDeepgramApiKey}
-            placeholder={ui("Deepgram API key")}
-            required={true}
-            className="pr-8 h-7 text-xs"
-          />
-          <Button type="button" variant="ghost" size="icon" className="absolute right-0 top-0 h-7 w-7" onClick={() => setShowApiKey(!showApiKey)}>
-            {showApiKey ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-          </Button>
-        </div>
-      )}
-      {(settings.audioTranscriptionEngine === "openai-compatible" || isOpenAICompatibleSetupOpen) && (
-        <div className="mt-2 ml-[26px] space-y-2">
-          {isOpenAICompatibleSetupOpen && (
-            <Alert className="border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100">
-              <AlertCircle className="h-4 w-4" />
-              <AlertTitle className="text-xs font-semibold">Endpoint verification required</AlertTitle>
-              <AlertDescription className="text-xs">
-                These edits are not saved or applied until this endpoint completes a test transcription. This prevents recordings that cannot be searched.
-              </AlertDescription>
-            </Alert>
-          )}
-          {/* API Endpoint Input */}
-          <ValidatedInput
-            id="openaiCompatibleEndpoint"
-            label=""
-            value={openAICompatibleDraft.endpoint}
-            onChange={(value: string) => updateOpenAICompatibleDraft({ endpoint: value })}
-            onBlur={() => fetchOpenAIModels(openAICompatibleDraft.endpoint, openAICompatibleDraft.apiKey)}
-            onKeyDown={(e: React.KeyboardEvent) => {
-              if (e.key === 'Enter') {
-                fetchOpenAIModels(openAICompatibleDraft.endpoint, openAICompatibleDraft.apiKey);
-              }
-            }}
-            placeholder={ui("API Endpoint (e.g., http://127.0.0.1:8080)")}
-            className="h-7 text-xs"
-          />
-
-          {/* API Key Input */}
-          <div className="relative">
-            <ValidatedInput
-              id="openaiCompatibleApiKey"
-              label=""
-              type={showOpenAIApiKey ? "text" : "password"}
-              value={openAICompatibleDraft.apiKey}
-              onChange={(value: string) => updateOpenAICompatibleDraft({ apiKey: value })}
-              placeholder={ui("API Key (optional)")}
-              className="pr-8 h-7 text-xs"
-            />
-            <Button type="button" variant="ghost" size="icon" className="absolute right-0 top-0 h-7 w-7" onClick={() => setShowOpenAIApiKey(!showOpenAIApiKey)}>
-              {showOpenAIApiKey ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-            </Button>
-          </div>
-
-          {/* Model Input — editable with dropdown suggestions */}
-          <div className="space-y-1.5">
-            <div className="relative">
-              <Input
-                value={openAICompatibleDraft.model}
-                onChange={(e) => updateOpenAICompatibleDraft({ model: e.target.value })}
-                placeholder={isLoadingModels ? ui("Loading models...") : ui("Model name (e.g., whisper-large-v3-turbo)")}
-                className="h-7 text-xs pr-8"
-              />
-              {isLoadingModels && (
-                <Loader2 className="h-3 w-3 animate-spin absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
-              )}
-            </div>
-            {openAIModels.length > 0 && !openAIModels.includes('!API_Error') && (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">
-                    Available models ({openAIModels.length})
-                  </span>
-                  {allOpenAIModels.length > 0 && (
-                    <button
-                      type="button"
-                      className="text-xs text-muted-foreground hover:text-foreground transition-colors"
-                      onClick={() => setFilterTranscriptionModels(!filterTranscriptionModels)}
-                    >
-                      {filterTranscriptionModels ? ui("Show all") : ui("Filter STT only")}
-                    </button>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {openAIModels.map((model) => (
-                    <button
-                      key={model}
-                      type="button"
-                      className={cn(
-                        "px-2 py-0.5 rounded text-xs border transition-colors",
-                        openAICompatibleDraft.model === model
-                          ? "bg-foreground text-background border-foreground"
-                          : "hover:bg-accent border-border"
-                      )}
-                      onClick={() => updateOpenAICompatibleDraft({ model })}
-                    >
-                      {model}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            {openAIModels.includes('!API_Error') && (
-              <p className="text-xs text-muted-foreground">Could not list models from the API — type the model name manually.</p>
-            )}
-            {allOpenAIModels.length === 0 && !openAIModels.includes('!API_Error') && !isLoadingModels && (
-              <p className="text-xs text-muted-foreground">No models listed by the API — type the model name manually.</p>
-            )}
-          </div>
-
-          {/* Raw Audio Toggle */}
-          <label className="flex items-center gap-2 text-xs cursor-pointer">
-            <input
-              type="checkbox"
-              checked={openAICompatibleDraft.rawAudio}
-              onChange={(e) => updateOpenAICompatibleDraft({ rawAudio: e.target.checked })}
-              className="rounded border-border"
-            />
-            <span>Send raw WAV audio (instead of MP3)</span>
-          </label>
-
-          {/* Custom Headers */}
-          <div className="space-y-1">
-            <label className="text-xs text-muted-foreground">Custom headers (JSON)</label>
-            <Input
-              defaultValue={openAICompatibleDraft.headers ? JSON.stringify(openAICompatibleDraft.headers) : ""}
-              onBlur={(e) => {
-                const val = e.target.value.trim();
-                if (!val) {
-                  updateOpenAICompatibleDraft({ headers: undefined });
-                  return;
-                }
-                try {
-                  const parsed = JSON.parse(val);
-                  if (typeof parsed === "object" && !Array.isArray(parsed)) {
-                    updateOpenAICompatibleDraft({ headers: parsed });
-                  }
-                } catch {
-                  // Invalid JSON — don't save
-                }
-              }}
-              placeholder={"{\"X-Custom-Header\": \"value\"}"}
-              className="h-7 text-xs font-mono"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 border border-border bg-muted/20 p-2">
-            <Button
-              type="button"
-              size="sm"
-              className="h-7 text-xs"
-              onClick={handleTestAndEnableOpenAICompatible}
-              disabled={isTestingOpenAICompatible}
-            >
-              {isTestingOpenAICompatible ? (
-                <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
-              ) : (
-                <Zap className="mr-1.5 h-3 w-3" />
-              )}
-              {isTestingOpenAICompatible ? ui("Testing endpoint...") : ui("Test and enable")}
-            </Button>
-            <span className="text-xs text-muted-foreground">
-              Sends a short silent sample using the configured model and audio format.
-            </span>
-          </div>
-          {openAICompatibleTestError && (
-            <p className="text-xs text-destructive" role="alert">
-              {openAICompatibleTestError}
-            </p>
-          )}
-
-          {settings.audioTranscriptionEngine === "openai-compatible" && (
-            <div className="space-y-1">
-              <label htmlFor="batchMaxDurationSecs" className="text-xs text-muted-foreground">
-                Max batch duration (seconds)
-              </label>
-              <Input
-                id="batchMaxDurationSecs"
-                type="number"
-                min={0}
-                step={1}
-                key={settings.batchMaxDurationSecs ?? 0}
-                defaultValue={settings.batchMaxDurationSecs || ""}
-                placeholder={ui("Auto")}
-                onBlur={(e) => {
-                  const seconds = Number(e.target.value);
-                  if (!e.target.validity.valid || !Number.isSafeInteger(seconds) || seconds < 0) {
-                    e.target.value = String(settings.batchMaxDurationSecs || "");
-                    return;
-                  }
-                  if (seconds !== (settings.batchMaxDurationSecs ?? 0)) {
-                    handleSettingsChange({ batchMaxDurationSecs: seconds }, true);
-                  }
-                }}
-                className="h-7 text-xs"
-              />
-              <p className="text-xs text-muted-foreground">
-                Applies to background batches and meeting retranscription. Lower this if your server or gateway times out. Leave blank or set 0 for automatic sizing.
-              </p>
-            </div>
-          )}
-
-          {/* Connection Test Panel */}
-          <div className="border rounded-lg">
-            <button
-              type="button"
-              className="flex items-center justify-between w-full px-3 py-2 text-xs font-medium text-left hover:bg-accent/50 transition-colors rounded-lg"
-              onClick={() => setTxDiagnosticsOpen(!txDiagnosticsOpen)}
-            >
-              <div className="flex items-center gap-2">
-                <Zap className="h-3.5 w-3.5" />
-                <span>Connection Test</span>
-                {txTestStatus === "done" && (
-                  <span className="text-xs text-muted-foreground">
-                    {txTestResults.transcribe.status === "pass"
-                      ? ui("All checks passed")
-                      : txTestResults.endpoint.status === "fail"
-                      ? ui("Connection failed")
-                      : txTestResults.auth.status === "fail"
-                      ? ui("Auth failed")
-                      : txTestResults.models.status === "fail"
-                      ? ui("Models failed")
-                      : txTestResults.transcribe.status === "fail"
-                      ? ui("Transcription failed")
-                      : ""}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                {txTestStatus === "testing" && (
-                  <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
-                )}
-                {txDiagnosticsOpen ? (
-                  <ChevronUp className="h-3.5 w-3.5 text-muted-foreground" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
-                )}
-              </div>
-            </button>
-
-            {txDiagnosticsOpen && (
-              <div className="px-3 pb-3 space-y-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={runTranscriptionDiagnostics}
-                  disabled={txTestStatus === "testing"}
-                  className="flex items-center gap-2 h-7 text-xs"
-                >
-                  {txTestStatus === "testing" ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Zap className="h-3 w-3" />
-                  )}
-                  {txTestStatus === "testing" ? ui("Testing...") : ui("Run diagnostics")}
-                </Button>
-
-                <div className="space-y-1.5 text-xs">
-                  {(
-                    [
-                      ["endpoint", "1", "Endpoint reachable"],
-                      ["auth", "2", "Auth valid"],
-                      ["models", "3", "Models loaded"],
-                      ["transcribe", "4", "Test transcription"],
-                    ] as const
-                  ).map(([key, num, label]) => {
-                    const result = txTestResults[key];
-                    return (
-                      <div key={key} className="flex items-start gap-2">
-                        <div className="flex items-center gap-1.5 min-w-[150px]">
-                          {result.status === "pass" ? (
-                            <CheckCircle2 className="h-3.5 w-3.5 text-foreground shrink-0" />
-                          ) : result.status === "fail" ? (
-                            <XCircle className="h-3.5 w-3.5 text-destructive shrink-0" />
-                          ) : result.status === "running" ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground shrink-0" />
-                          ) : (
-                            <Circle className="h-3.5 w-3.5 text-muted-foreground/40 shrink-0" />
-                          )}
-                          <span
-                            className={cn(
-                              result.status === "skip" || result.status === "pending"
-                                ? "text-muted-foreground/40"
-                                : result.status === "fail"
-                                ? "text-destructive"
-                                : ""
-                            )}
-                          >
-                            {num}. {label}
-                          </span>
-                        </div>
-                        {result.message && (
-                          <span
-                            className={cn(
-                              "text-xs",
-                              result.status === "fail"
-                                ? "text-destructive"
-                                : "text-muted-foreground"
-                            )}
-                          >
-                            {result.message}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-    </>;
-  }
-
-  function renderLivePicker() {
-    return <>
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center space-x-2.5 min-w-0">
-          <Headphones className="h-4 w-4 text-muted-foreground shrink-0" />
-          <div className="min-w-0">
-            <h3 className="text-sm font-medium text-foreground flex items-center gap-1.5">
-              Live meeting notes
-              <HelpTooltip text={ui("Streams only the active meeting into the live note. This is separate from background 24/7 recording and can use your selected transcription engine, screenpipe cloud, or a direct provider.")} />
-            </h3>
-            <p className="text-xs text-muted-foreground">Live captions can use a different model.</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {(settings.meetingLiveTranscriptionEnabled ?? true) && (
-            <Select
-              value={settings.meetingLiveTranscriptionProvider ?? "selected-engine"}
-              onValueChange={(value) =>
-                handleSettingsChange({
-                  meetingLiveTranscriptionProvider: value as Settings["meetingLiveTranscriptionProvider"],
-                }, true)
-              }
-            >
-              <SelectTrigger aria-label={ui("Live meeting model")} className="h-7 w-[190px] text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="selected-engine">{ui("Use selected model")}</SelectItem>
-                <SelectItem value="screenpipe-cloud">Screenpipe cloud live</SelectItem>
-                <SelectItem value="deepgram-live">Deepgram live (cloud)</SelectItem>
-              </SelectContent>
-            </Select>
-          )}
-          <Switch
-            id="meetingLiveTranscriptionEnabled"
-            aria-label={ui("Live meeting notes")}
-            checked={settings.meetingLiveTranscriptionEnabled ?? true}
-            onCheckedChange={(checked) =>
-              handleSettingsChange({
-                meetingLiveTranscriptionEnabled: checked,
-                meetingLiveTranscriptionProvider: checked
-                  ? ((settings.meetingLiveTranscriptionProvider && settings.meetingLiveTranscriptionProvider !== "disabled")
-                    ? settings.meetingLiveTranscriptionProvider
-                    : "selected-engine")
-                  : "disabled",
-              }, true)
-            }
-          />
-        </div>
-      </div>
-      {(settings.meetingLiveTranscriptionEnabled ?? true) &&
-        (settings.meetingLiveTranscriptionProvider ?? "selected-engine") === "screenpipe-cloud" &&
-        !settings.user?.token && (
-        <p className="mt-2 ml-[26px] text-xs text-muted-foreground">
-          Log in to screenpipe cloud to use the cloud live provider.
-        </p>
-      )}
-      {(settings.meetingLiveTranscriptionEnabled ?? true) &&
-        (settings.meetingLiveTranscriptionProvider ?? "selected-engine") === "selected-engine" &&
-        settings.audioTranscriptionEngine === "disabled" && (
-        <p className="mt-2 ml-[26px] text-xs text-muted-foreground">
-          Pick an audio transcription engine above, or choose a cloud/direct live provider.
-        </p>
-      )}
-    </>;
-  }
-
-  // Keep the summary and its capture pages on the same settings write queue.
-  // The advanced screens below still own per-device tuning and diagnostics.
-  const selectClass = "max-w-[56%] rounded-md border border-border bg-muted px-2 py-1 text-sm text-foreground";
-  const line = "flex min-h-12 w-full items-center justify-between gap-3 border-b border-border/70 text-sm font-medium";
-  if (overview) return <>
-    {!detail ? overview(handleSettingsChange, hasUnsavedChanges) : (
-      <div ref={sectionRootRef} data-testid={`section-settings-${detail}`}>
-        {detail === "screen" && <>
-          <label className={line}>{ui("Screen recording")}
-            <ManagedSwitch settingKey="disableVision" checked={!settings.disableVision}
-              onCheckedChange={enabled => handleSettingsChange({ disableVision: !enabled })}/>
-          </label>
-          <label className={line}>{ui("Record")}
-            <select className={selectClass} value={settings.useAllMonitors ? "all" : settings.monitorIds.length === 1 ? settings.monitorIds[0] : "custom"}
-              onChange={event => {
-                const value = event.target.value;
-                handleSettingsChange(value === "all" ? { useAllMonitors: true } : { useAllMonitors: false, monitorIds: [value] });
-              }}>
-              <option value="all">{ui("All displays")}</option>
-              <option value="default">{ui("Main display")}</option>
-              {settings.monitorIds.length !== 1 && <option disabled value="custom">{ui("Selected displays")}</option>}
-              {availableMonitors.map(m => <option key={m.stableId} value={m.stableId}>{m.name} · {m.width} × {m.height}</option>)}
-            </select>
-          </label>
-          {onDetail && <button className={line} onClick={() => onDetail("exclusions")}>{ui("Exclusions")}<span className="text-muted-foreground">{ui("Apps & websites")} ›</span></button>}
-          <p className="my-4 text-sm text-muted-foreground">{ui("Changes apply to new recordings. Your existing timeline stays available.")}</p>
-        </>}
-        {detail === "audio" && <>
-          <label className={line}>{ui("Audio recording")}
-            <ManagedSwitch settingKey="disableAudio" checked={!settings.disableAudio}
-              onCheckedChange={enabled => handleDisableAudioChange(!enabled)}/>
-          </label>
-          <label className={line}>{ui("System default devices")}
-            <ManagedSwitch settingKey="useSystemDefaultAudio" checked={settings.useSystemDefaultAudio ?? true}
-              onCheckedChange={enabled => handleSettingsChange({ useSystemDefaultAudio: enabled })}/>
-          </label>
-          {!settings.useSystemDefaultAudio && ["input", "output"].map(kind => {
-            const devices = availableAudioDevices.filter(d => getAudioDeviceType(d.name) === kind);
-            return <div key={kind}>
-              <h3 className="mt-4 text-xs text-muted-foreground">{kind === "input" ? ui("Microphone") : ui("System audio")}</h3>
-              {!devices.length && <p className="py-2 text-sm">{ui("No devices available")}</p>}
-              {devices.map(device => <label key={device.name} className={line}>
-                {getAudioDeviceDisplayName(device.name)}
-                <Switch checked={settings.audioDevices.includes(device.name)}
-                  onCheckedChange={() => handleAudioDeviceChange(device.name)}/>
-              </label>)}
-            </div>;
-          })}
-          <button className={line} onClick={() => onDetail?.("languages")}>{ui("Languages")}<span className="text-muted-foreground">{languageTriggerLabel} ›</span></button>
-        </>}
-        {detail === "transcription" && (
-          <LockedSetting settingKey="audio_recording">
-            <div className="border-b border-border/70 py-4">
-              {renderModelPicker()}
-              <p className="mt-2 text-xs text-muted-foreground">
-                {ui("Local models process audio on this device. Cloud models send audio to the provider. Data sync is separate.")}
-              </p>
-            </div>
-            <div className="py-4">{renderLivePicker()}</div>
-          </LockedSetting>
-        )}
-        {detail === "languages" && <>
-          <label className={line}>{ui("Spoken language")}
-            <select className={selectClass} value={settings.languages.length > 1 ? "multiple" : settings.languages[0] ?? ""}
-              onChange={e => handleSettingsChange({ languages: e.target.value ? [e.target.value] : [] })}>
-              <option value="">{ui("Automatic")}</option>
-              {settings.languages.length > 1 && <option disabled value="multiple">{languageTriggerLabel}</option>}
-              {supportedLanguageOptions.map(language => <option key={language.code} value={language.code}>{language.name}</option>)}
-            </select>
-          </label>
-          <p className="mt-4 text-sm text-muted-foreground">{ui("Use Automatic if you switch languages. Choose a language to improve transcription when you usually speak just one.")}</p>
-        </>}
-      </div>
-    )}
-    {hasUnsavedChanges && (
-      <Button className="sticky bottom-2 w-full" disabled={isUpdating || Object.keys(validationErrors).length > 0}
-        onClick={handleUpdate} data-testid="recording-settings-apply-restart">
-        {ui("Apply and restart recording")}
-      </Button>
-    )}
-  </>;
-
   return (
     <div
       className="space-y-5"
@@ -3351,7 +2826,427 @@ Your screen is a pipe. Everything you see, hear, and type flows through it. Scre
         {!settings.disableAudio && (
         <Card className="border-border bg-card">
           <CardContent className="px-3 py-2.5">
-            {renderModelPicker()}
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-2.5">
+                <Mic className="h-4 w-4 text-muted-foreground shrink-0" />
+                <h3 className="text-sm font-medium text-foreground flex items-center gap-1.5">
+                  Transcription engine
+                  <HelpTooltip text={ui("Cloud engines send audio to a server for fast, accurate transcription. Offline engines run on your device — fully private but use more CPU/RAM.")} />
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                {settings.audioTranscriptionEngine !== "disabled" && (
+                  <BackgroundTranscriptionDialog audioPipeline={audioPipeline} />
+                )}
+                <Select
+                  value={settings.audioTranscriptionEngine}
+                  onValueChange={(value) => handleAudioTranscriptionModelChange(value)}
+                >
+                  <SelectTrigger className="w-[200px] h-7 text-xs">
+                    <SelectValue placeholder={ui("Select engine")} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      <SelectLabel className="text-[10px] text-muted-foreground/70 normal-case tracking-wider">Cloud</SelectLabel>
+                      <SelectItem value="screenpipe-cloud">
+                        Screenpipe Cloud{hwCapability?.recommendedEngine === "screenpipe-cloud" && " ★"}
+                      </SelectItem>
+                      <SelectItem value="deepgram">Deepgram</SelectItem>
+                    </SelectGroup>
+                    <SelectGroup>
+                      <SelectLabel className="text-[10px] text-muted-foreground/70 normal-case tracking-wider">Offline</SelectLabel>
+                      <SelectItem value="whisper-large-v3-turbo">Whisper Turbo</SelectItem>
+                      <SelectItem value="whisper-large-v3-turbo-quantized">Whisper Turbo (fast)</SelectItem>
+                      <SelectItem value="whisper-tiny">Whisper Tiny</SelectItem>
+                      <SelectItem value="whisper-tiny-quantized">Whisper Tiny (fast)</SelectItem>
+                      {!isMacOS && <SelectItem value="qwen3-asr">Qwen3-ASR</SelectItem>}
+                      <SelectItem value="parakeet">Parakeet{isMacOS ? ui(" (experimental)") : ""}</SelectItem>
+                    </SelectGroup>
+                    <SelectGroup>
+                      <SelectLabel className="text-[10px] text-muted-foreground/70 normal-case tracking-wider">Other</SelectLabel>
+                      <SelectItem value="openai-compatible">OpenAI Compatible</SelectItem>
+                      <SelectItem value="disabled">Disabled (capture only)</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            {audioEngineResolution.fallbackReason && (
+              <Alert
+                data-testid="audio-engine-fallback-alert"
+                className="mt-2 ml-[26px] border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100"
+              >
+                <AlertCircle className="h-4 w-4" />
+                <AlertTitle className="text-xs font-semibold">
+                  {getTranscriptionEngineLabel(audioEngineResolution.requested)} is not active
+                </AlertTitle>
+                <AlertDescription className="space-y-2 text-xs">
+                  <p>{getAudioFallbackMessage(audioEngineResolution.fallbackReason)}</p>
+                  <div className="grid gap-1">
+                    <div>
+                      Saved choice:{" "}
+                      <span className="font-medium">
+                        {getTranscriptionEngineLabel(audioEngineResolution.requested)}
+                      </span>
+                    </div>
+                    <div>
+                      Active now:{" "}
+                      <span className="font-medium">
+                        {getTranscriptionEngineLabel(audioEngineResolution.active)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {audioEngineResolution.fallbackReason === "notLoggedIn" && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        data-testid="audio-engine-fallback-login"
+                        onClick={() => checkLogin(settings.user)}
+                      >
+                        Log in
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      data-testid="audio-engine-fallback-use-whisper"
+                      onClick={() =>
+                        handleSettingsChange(
+                          { audioTranscriptionEngine: FALLBACK_TRANSCRIPTION_ENGINE },
+                          true
+                        )
+                      }
+                    >
+                      Use Whisper setting
+                    </Button>
+                  </div>
+                </AlertDescription>
+              </Alert>
+            )}
+            {settings.audioTranscriptionEngine === "deepgram" && (
+              <div className="mt-2 ml-[26px] relative">
+                <ValidatedInput
+                  id="deepgramApiKey"
+                  label=""
+                  type={showApiKey ? "text" : "password"}
+                  value={settings.deepgramApiKey || ""}
+                  onChange={handleDeepgramApiKeyChange}
+                  validation={validateDeepgramApiKey}
+                  placeholder={ui("Deepgram API key")}
+                  required={true}
+                  className="pr-8 h-7 text-xs"
+                />
+                <Button type="button" variant="ghost" size="icon" className="absolute right-0 top-0 h-7 w-7" onClick={() => setShowApiKey(!showApiKey)}>
+                  {showApiKey ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                </Button>
+              </div>
+            )}
+            {(settings.audioTranscriptionEngine === "openai-compatible" || isOpenAICompatibleSetupOpen) && (
+              <div className="mt-2 ml-[26px] space-y-2">
+                {isOpenAICompatibleSetupOpen && (
+                  <Alert className="border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100">
+                    <AlertCircle className="h-4 w-4" />
+                    <AlertTitle className="text-xs font-semibold">Endpoint verification required</AlertTitle>
+                    <AlertDescription className="text-xs">
+                      These edits are not saved or applied until this endpoint completes a test transcription. This prevents recordings that cannot be searched.
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {/* API Endpoint Input */}
+                <ValidatedInput
+                  id="openaiCompatibleEndpoint"
+                  label=""
+                  value={openAICompatibleDraft.endpoint}
+                  onChange={(value: string) => updateOpenAICompatibleDraft({ endpoint: value })}
+                  onBlur={() => fetchOpenAIModels(openAICompatibleDraft.endpoint, openAICompatibleDraft.apiKey)}
+                  onKeyDown={(e: React.KeyboardEvent) => {
+                    if (e.key === 'Enter') {
+                      fetchOpenAIModels(openAICompatibleDraft.endpoint, openAICompatibleDraft.apiKey);
+                    }
+                  }}
+                  placeholder={ui("API Endpoint (e.g., http://127.0.0.1:8080)")}
+                  className="h-7 text-xs"
+                />
+
+                {/* API Key Input */}
+                <div className="relative">
+                  <ValidatedInput
+                    id="openaiCompatibleApiKey"
+                    label=""
+                    type={showOpenAIApiKey ? "text" : "password"}
+                    value={openAICompatibleDraft.apiKey}
+                    onChange={(value: string) => updateOpenAICompatibleDraft({ apiKey: value })}
+                    placeholder={ui("API Key (optional)")}
+                    className="pr-8 h-7 text-xs"
+                  />
+                  <Button type="button" variant="ghost" size="icon" className="absolute right-0 top-0 h-7 w-7" onClick={() => setShowOpenAIApiKey(!showOpenAIApiKey)}>
+                    {showOpenAIApiKey ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                  </Button>
+                </div>
+
+                {/* Model Input — editable with dropdown suggestions */}
+                <div className="space-y-1.5">
+                  <div className="relative">
+                    <Input
+                      value={openAICompatibleDraft.model}
+                      onChange={(e) => updateOpenAICompatibleDraft({ model: e.target.value })}
+                      placeholder={isLoadingModels ? ui("Loading models...") : ui("Model name (e.g., whisper-large-v3-turbo)")}
+                      className="h-7 text-xs pr-8"
+                    />
+                    {isLoadingModels && (
+                      <Loader2 className="h-3 w-3 animate-spin absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                    )}
+                  </div>
+                  {openAIModels.length > 0 && !openAIModels.includes('!API_Error') && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs text-muted-foreground">
+                          Available models ({openAIModels.length})
+                        </span>
+                        {allOpenAIModels.length > 0 && (
+                          <button
+                            type="button"
+                            className="text-xs text-muted-foreground hover:text-foreground transition-colors"
+                            onClick={() => setFilterTranscriptionModels(!filterTranscriptionModels)}
+                          >
+                            {filterTranscriptionModels ? ui("Show all") : ui("Filter STT only")}
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {openAIModels.map((model) => (
+                          <button
+                            key={model}
+                            type="button"
+                            className={cn(
+                              "px-2 py-0.5 rounded text-xs border transition-colors",
+                              openAICompatibleDraft.model === model
+                                ? "bg-foreground text-background border-foreground"
+                                : "hover:bg-accent border-border"
+                            )}
+                            onClick={() => updateOpenAICompatibleDraft({ model })}
+                          >
+                            {model}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {openAIModels.includes('!API_Error') && (
+                    <p className="text-xs text-muted-foreground">Could not list models from the API — type the model name manually.</p>
+                  )}
+                  {allOpenAIModels.length === 0 && !openAIModels.includes('!API_Error') && !isLoadingModels && (
+                    <p className="text-xs text-muted-foreground">No models listed by the API — type the model name manually.</p>
+                  )}
+                </div>
+
+                {/* Raw Audio Toggle */}
+                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={openAICompatibleDraft.rawAudio}
+                    onChange={(e) => updateOpenAICompatibleDraft({ rawAudio: e.target.checked })}
+                    className="rounded border-border"
+                  />
+                  <span>Send raw WAV audio (instead of MP3)</span>
+                </label>
+
+                {/* Custom Headers */}
+                <div className="space-y-1">
+                  <label className="text-xs text-muted-foreground">Custom headers (JSON)</label>
+                  <Input
+                    defaultValue={openAICompatibleDraft.headers ? JSON.stringify(openAICompatibleDraft.headers) : ""}
+                    onBlur={(e) => {
+                      const val = e.target.value.trim();
+                      if (!val) {
+                        updateOpenAICompatibleDraft({ headers: undefined });
+                        return;
+                      }
+                      try {
+                        const parsed = JSON.parse(val);
+                        if (typeof parsed === "object" && !Array.isArray(parsed)) {
+                          updateOpenAICompatibleDraft({ headers: parsed });
+                        }
+                      } catch {
+                        // Invalid JSON — don't save
+                      }
+                    }}
+                    placeholder={"{\"X-Custom-Header\": \"value\"}"}
+                    className="h-7 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 border border-border bg-muted/20 p-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-7 text-xs"
+                    onClick={handleTestAndEnableOpenAICompatible}
+                    disabled={isTestingOpenAICompatible}
+                  >
+                    {isTestingOpenAICompatible ? (
+                      <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
+                    ) : (
+                      <Zap className="mr-1.5 h-3 w-3" />
+                    )}
+                    {isTestingOpenAICompatible ? ui("Testing endpoint...") : ui("Test and enable")}
+                  </Button>
+                  <span className="text-xs text-muted-foreground">
+                    Sends a short silent sample using the configured model and audio format.
+                  </span>
+                </div>
+                {openAICompatibleTestError && (
+                  <p className="text-xs text-destructive" role="alert">
+                    {openAICompatibleTestError}
+                  </p>
+                )}
+
+                {settings.audioTranscriptionEngine === "openai-compatible" && (
+                  <div className="space-y-1">
+                    <label htmlFor="batchMaxDurationSecs" className="text-xs text-muted-foreground">
+                      Max batch duration (seconds)
+                    </label>
+                    <Input
+                      id="batchMaxDurationSecs"
+                      type="number"
+                      min={0}
+                      step={1}
+                      key={settings.batchMaxDurationSecs ?? 0}
+                      defaultValue={settings.batchMaxDurationSecs || ""}
+                      placeholder={ui("Auto")}
+                      onBlur={(e) => {
+                        const seconds = Number(e.target.value);
+                        if (!e.target.validity.valid || !Number.isSafeInteger(seconds) || seconds < 0) {
+                          e.target.value = String(settings.batchMaxDurationSecs || "");
+                          return;
+                        }
+                        if (seconds !== (settings.batchMaxDurationSecs ?? 0)) {
+                          handleSettingsChange({ batchMaxDurationSecs: seconds }, true);
+                        }
+                      }}
+                      className="h-7 text-xs"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Applies to background batches and meeting retranscription. Lower this if your server or gateway times out. Leave blank or set 0 for automatic sizing.
+                    </p>
+                  </div>
+                )}
+
+                {/* Connection Test Panel */}
+                <div className="border rounded-lg">
+                  <button
+                    type="button"
+                    className="flex items-center justify-between w-full px-3 py-2 text-xs font-medium text-left hover:bg-accent/50 transition-colors rounded-lg"
+                    onClick={() => setTxDiagnosticsOpen(!txDiagnosticsOpen)}
+                  >
+                    <div className="flex items-center gap-2">
+                      <Zap className="h-3.5 w-3.5" />
+                      <span>Connection Test</span>
+                      {txTestStatus === "done" && (
+                        <span className="text-xs text-muted-foreground">
+                          {txTestResults.transcribe.status === "pass"
+                            ? ui("All checks passed")
+                            : txTestResults.endpoint.status === "fail"
+                            ? ui("Connection failed")
+                            : txTestResults.auth.status === "fail"
+                            ? ui("Auth failed")
+                            : txTestResults.models.status === "fail"
+                            ? ui("Models failed")
+                            : txTestResults.transcribe.status === "fail"
+                            ? ui("Transcription failed")
+                            : ""}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {txTestStatus === "testing" && (
+                        <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
+                      )}
+                      {txDiagnosticsOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5 text-muted-foreground" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                      )}
+                    </div>
+                  </button>
+
+                  {txDiagnosticsOpen && (
+                    <div className="px-3 pb-3 space-y-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={runTranscriptionDiagnostics}
+                        disabled={txTestStatus === "testing"}
+                        className="flex items-center gap-2 h-7 text-xs"
+                      >
+                        {txTestStatus === "testing" ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Zap className="h-3 w-3" />
+                        )}
+                        {txTestStatus === "testing" ? ui("Testing...") : ui("Run diagnostics")}
+                      </Button>
+
+                      <div className="space-y-1.5 text-xs">
+                        {(
+                          [
+                            ["endpoint", "1", "Endpoint reachable"],
+                            ["auth", "2", "Auth valid"],
+                            ["models", "3", "Models loaded"],
+                            ["transcribe", "4", "Test transcription"],
+                          ] as const
+                        ).map(([key, num, label]) => {
+                          const result = txTestResults[key];
+                          return (
+                            <div key={key} className="flex items-start gap-2">
+                              <div className="flex items-center gap-1.5 min-w-[150px]">
+                                {result.status === "pass" ? (
+                                  <CheckCircle2 className="h-3.5 w-3.5 text-foreground shrink-0" />
+                                ) : result.status === "fail" ? (
+                                  <XCircle className="h-3.5 w-3.5 text-destructive shrink-0" />
+                                ) : result.status === "running" ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground shrink-0" />
+                                ) : (
+                                  <Circle className="h-3.5 w-3.5 text-muted-foreground/40 shrink-0" />
+                                )}
+                                <span
+                                  className={cn(
+                                    result.status === "skip" || result.status === "pending"
+                                      ? "text-muted-foreground/40"
+                                      : result.status === "fail"
+                                      ? "text-destructive"
+                                      : ""
+                                  )}
+                                >
+                                  {num}. {label}
+                                </span>
+                              </div>
+                              {result.message && (
+                                <span
+                                  className={cn(
+                                    "text-xs",
+                                    result.status === "fail"
+                                      ? "text-destructive"
+                                      : "text-muted-foreground"
+                                  )}
+                                >
+                                  {result.message}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           {/* Languages — folded into the transcription engine card */}
             {!settings.disableAudio && settings.audioTranscriptionEngine !== "disabled" && (
               <div className="mt-2.5 pt-2.5 border-t border-border/50">
@@ -3420,26 +3315,6 @@ Your screen is a pipe. Everything you see, hear, and type flows through it. Scre
                     preference is preserved.
                   </p>
                 )}
-              </div>
-            )}
-            {isMacOS && (
-              <div className="mt-2.5 pt-2.5 border-t border-border/50 flex items-center justify-between gap-4">
-                <label htmlFor="matchMeetingVoices" className="text-xs">
-                  {ui("Recognize meeting speakers")}
-                  <span className="block text-muted-foreground mt-1">
-                    {settings.user?.email || settings.matchMeetingVoices
-                      ? ui("Match voices from recent one-on-ones to calendar guests on this Mac. Turn off to clear matches.")
-                      : ui("Sign in to match your email to calendar invitations.")}
-                  </span>
-                </label>
-                <Switch
-                  id="matchMeetingVoices"
-                  checked={settings.matchMeetingVoices ?? false}
-                  disabled={!settings.matchMeetingVoices && !settings.user?.email}
-                  onCheckedChange={(checked) =>
-                    handleSettingsChange({ matchMeetingVoices: checked }, false)
-                  }
-                />
               </div>
             )}
           </CardContent>
@@ -3539,7 +3414,67 @@ Your screen is a pipe. Everything you see, hear, and type flows through it. Scre
         {!settings.disableAudio && (
         <Card className="border-border bg-card">
           <CardContent className="px-3 py-2.5">
-            {renderLivePicker()}
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center space-x-2.5 min-w-0">
+                <Headphones className="h-4 w-4 text-muted-foreground shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-medium text-foreground flex items-center gap-1.5">
+                    Live meeting notes
+                    <HelpTooltip text={ui("Streams only the active meeting into the live note. This is separate from background 24/7 recording and can use your selected transcription engine, screenpipe cloud, or a direct provider.")} />
+                  </h3>
+                  <p className="text-xs text-muted-foreground">Meeting-only live captions, separate from background transcription</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {(settings.meetingLiveTranscriptionEnabled ?? true) && (
+                  <Select
+                    value={settings.meetingLiveTranscriptionProvider ?? "selected-engine"}
+                    onValueChange={(value) =>
+                      handleSettingsChange({
+                        meetingLiveTranscriptionProvider: value as Settings["meetingLiveTranscriptionProvider"],
+                      }, true)
+                    }
+                  >
+                    <SelectTrigger className="h-7 w-[190px] text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="selected-engine">Current transcription engine</SelectItem>
+                      <SelectItem value="screenpipe-cloud">Screenpipe cloud live</SelectItem>
+                      <SelectItem value="deepgram-live">Direct Deepgram live</SelectItem>
+                    </SelectContent>
+                  </Select>
+                )}
+                <Switch
+                  id="meetingLiveTranscriptionEnabled"
+                  checked={settings.meetingLiveTranscriptionEnabled ?? true}
+                  onCheckedChange={(checked) =>
+                    handleSettingsChange({
+                      meetingLiveTranscriptionEnabled: checked,
+                      meetingLiveTranscriptionProvider: checked
+                        ? ((settings.meetingLiveTranscriptionProvider && settings.meetingLiveTranscriptionProvider !== "disabled")
+                          ? settings.meetingLiveTranscriptionProvider
+                          : "selected-engine")
+                        : "disabled",
+                    }, true)
+                  }
+                />
+              </div>
+            </div>
+            {(settings.meetingLiveTranscriptionEnabled ?? true) &&
+              (settings.meetingLiveTranscriptionProvider ?? "selected-engine") === "screenpipe-cloud" &&
+              !settings.user?.token && (
+              <p className="mt-2 ml-[26px] text-xs text-muted-foreground">
+                Log in to screenpipe cloud to use the cloud live provider.
+              </p>
+            )}
+            {(settings.meetingLiveTranscriptionEnabled ?? true) &&
+              (settings.meetingLiveTranscriptionProvider ?? "selected-engine") === "selected-engine" &&
+              settings.audioTranscriptionEngine === "disabled" && (
+              <p className="mt-2 ml-[26px] text-xs text-muted-foreground">
+                Pick an audio transcription engine above, or choose a cloud/direct live provider.
+              </p>
+            )}
             <div className="mt-2 pt-2 border-t border-border/50 flex items-center justify-between">
               <span className="text-xs text-muted-foreground flex items-center gap-1.5">
                 Append typed text + edited files to note

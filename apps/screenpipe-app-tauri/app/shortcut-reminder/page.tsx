@@ -15,6 +15,7 @@ import { commands } from "@/lib/utils/tauri";
 import {
   CheckCircle2,
   Loader2,
+  MessageCircle,
   PanelLeft,
   Pin,
   PinOff,
@@ -47,6 +48,7 @@ type ReminderSettings = {
   disabledShortcuts?: string[];
   shortcutOverlaySize?: string;
   shortcutOverlayAnchor?: string;
+  showChatShortcut?: string;
   showScreenpipeShortcut?: string;
   searchShortcut?: string;
   starSessionShortcut?: string;
@@ -66,6 +68,7 @@ type RecordingHealthState =
 // working. Falling back here keeps the label honest about what actually fires.
 const DEFAULT_SHORTCUTS = {
   overlay: { mac: "Super+Ctrl+S", other: "Alt+S" },
+  chat: { mac: "Control+Super+L", other: "Alt+L" },
   search: { mac: "Control+Super+K", other: "Alt+K" },
   star: { mac: "Control+Super+B", other: "Alt+Shift+B" },
 } as const;
@@ -95,6 +98,7 @@ export default function ShortcutReminderPage() {
   // human-readable detail string.
   const [healthAction, setHealthAction] = useState("");
   const [overlayShortcut, setOverlayShortcut] = useState<string | null>(null);
+  const [chatShortcut, setChatShortcut] = useState<string | null>(null);
   const [searchShortcut, setSearchShortcut] = useState<string | null>(null);
   const [starShortcut, setStarShortcut] = useState<string | null>(null);
   const overlayData = useOverlayData();
@@ -157,6 +161,13 @@ export default function ShortcutReminderPage() {
         "showScreenpipeShortcut",
         DEFAULT_SHORTCUTS.overlay,
       )
+    );
+    setChatShortcut(
+      formatForReminder(
+        settings.showChatShortcut,
+        "showChatShortcut",
+        DEFAULT_SHORTCUTS.chat,
+      ),
     );
     setSearchShortcut(
       formatForReminder(
@@ -224,6 +235,7 @@ export default function ShortcutReminderPage() {
       const fallback = (d: { mac: string; other: string }) =>
         formatShortcut(isMac ? d.mac : d.other, shortcutPlatform);
       setOverlayShortcut(prev => prev ?? fallback(DEFAULT_SHORTCUTS.overlay));
+      setChatShortcut(prev => prev ?? fallback(DEFAULT_SHORTCUTS.chat));
       setSearchShortcut(prev => prev ?? fallback(DEFAULT_SHORTCUTS.search));
       setStarShortcut(prev => prev ?? formatShortcut(
         shortcutPlatform === "windows" ? DEFAULT_SHORTCUTS.star.other : DEFAULT_SHORTCUTS.star.mac,
@@ -769,6 +781,8 @@ export default function ShortcutReminderPage() {
     ? ["search", searchShortcut]
     : hoveredControl === "brand"
       ? ["screenpipe", "right-click"]
+    : hoveredControl === "chat"
+      ? ["ask chat", chatShortcut]
       : hoveredControl === "timeline"
         ? ["timeline", overlayShortcut]
         : hoveredControl === "audio"
@@ -879,7 +893,8 @@ export default function ShortcutReminderPage() {
           cursor: "grab",
         }}
       >
-        {!simplifiedUI && <button
+        {!simplifiedUI && <>
+        <button
           title={ui("Open search")}
           className={dockButtonClass}
           style={dockButtonStyle}
@@ -893,7 +908,23 @@ export default function ShortcutReminderPage() {
           }}
         >
           <Search style={{ width: `${12 * overlayScale}px`, height: `${12 * overlayScale}px` }} />
-        </button>}
+        </button>
+        <button
+          title={ui("Open chat")}
+          className={dockButtonClass}
+          style={dockButtonStyle}
+          onMouseEnter={() => setHoveredControl("chat")}
+          onMouseDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            void commands.showWindow("Chat");
+            posthog.capture("shortcut_reminder_chat_clicked");
+          }}
+        >
+          <MessageCircle style={{ width: `${12 * overlayScale}px`, height: `${12 * overlayScale}px` }} />
+        </button>
+        </>}
         <button
           title={starredSessions.active ? ui("{minutes} min left · click to end", { minutes: starredMinutes }) : ui("Starred work sessions")}
           aria-label={starredSessions.active ? ui("{minutes} min left · click to end", { minutes: starredMinutes }) : ui("Starred work sessions")}

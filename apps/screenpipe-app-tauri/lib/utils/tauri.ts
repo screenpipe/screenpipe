@@ -1336,12 +1336,6 @@ async oauthStatus(integrationId: string, instance: string | null) : Promise<Resu
 }
 },
 /**
- * Open a blank assistant window and guide the user through their first question.
- */
-async openDesktopAssistant(assistant: string, prompt: string) : Promise<boolean> {
-    return await TAURI_INVOKE("open_desktop_assistant", { assistant, prompt });
-},
-/**
  * Open Google Calendar OAuth inside an in-app WebView.
  * Same pattern as `open_login_window` — intercepts the screenpipe:// deep-link
  * redirect so we don't rely on Safari custom-scheme support.
@@ -2688,7 +2682,10 @@ async showWindow(window: ShowRewindWindow) : Promise<Result<null, string>> {
  *
  * Without this, clicking "Open" in the notification panel on macOS often
  * appears to do nothing: the non-activating panel style prevents the app
- * from becoming active, leaving the window behind the current app.
+ * from becoming active, and overlay/fullscreen main modes rely on an
+ * activate-aware `show_panel_visible(activate_app=true)` path that only
+ * fires for `overlay_mode == "window"`. The window technically shows but
+ * stays behind whatever app the user was in.
  *
  * Callers that represent explicit user intent (clicking Open on a
  * notification) should use this variant. Passive show-surface callers
@@ -4206,6 +4203,11 @@ remoteLogCollectionEnabled?: boolean;
  * An explicit account binding must match the current user; None uses the device default.
  */
 remoteLogCollectionUserId?: string | null;
+/**
+ * Timeline overlay mode: "fullscreen" (floating panel above everything) or
+ * "window" (normal resizable window with title bar).
+ */
+overlayMode?: string;
 /**
  * Legacy inverse overlay preference, retained only for settings-file compatibility.
  * New capture behavior is controlled by `hide_overlay_in_screen_recording` below.

@@ -317,12 +317,6 @@ export async function startApp(port = WEBDRIVER_PORT): Promise<ReturnType<typeof
     // Cross-platform fake agent homes. The app's e2e-only home override keeps
     // the native background writer away from real ~/.claude.json, ~/.codex,
     // ~/.cursor, ~/.gemini, and ~/.runner.
-    // Exercise background repair for a user who already chose these tools.
-    const consent = resolve(E2E_DATA_DIR, 'ai-tool-auto-connect-opt-outs-v1', 'consented');
-    mkdirSync(consent, { recursive: true });
-    for (const id of ['claude-code', 'codex', 'cursor', 'gemini', 'runner']) {
-      writeFileSync(resolve(consent, id), 'explicitly connected\n');
-    }
     mkdirSync(E2E_AI_TOOLS_HOME, { recursive: true });
     writeFileSync(resolve(E2E_AI_TOOLS_HOME, '.claude.json'), '{}\n');
     mkdirSync(resolve(E2E_AI_TOOLS_HOME, '.codex'), { recursive: true });

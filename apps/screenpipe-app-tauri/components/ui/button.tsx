@@ -9,19 +9,19 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
 
 const buttonVariants = cva(
-  // Use the app typeface for actions. Reserve monospace for data and shortcuts.
-  "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium normal-case ring-offset-background transition-all duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+  // Soft industrial controls: compact radius, monospace, 1px borders, fast transitions
+  "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-mono normal-case tracking-wide ring-offset-background transition-all duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
   {
     variants: {
       variant: {
         // [ action ] - filled, primary
-        default: "bg-primary text-primary-foreground border border-primary hover:bg-primary/90",
+        default: "bg-primary text-primary-foreground border border-primary hover:bg-background hover:text-primary",
         // Inverted destructive
         destructive:
           "bg-foreground text-background border border-foreground hover:bg-background hover:text-foreground",
         // [ action ] - outline, default
         outline:
-          "border border-border bg-surface text-foreground hover:bg-accent hover:text-accent-foreground",
+          "border border-foreground bg-background text-foreground hover:bg-foreground hover:text-background",
         secondary:
           "bg-secondary text-secondary-foreground border border-border hover:bg-accent",
         ghost: "hover:bg-accent hover:text-accent-foreground border border-transparent",

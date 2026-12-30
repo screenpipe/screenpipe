@@ -42,7 +42,7 @@ async fn disable_persisted_cloud_sync(app: &AppHandle, state: &SyncState) {
     }
 }
 
-fn disable_persisted_cloud_archive(app: &AppHandle) {
+async fn disable_persisted_cloud_archive(app: &AppHandle) {
     let retention_days = CloudArchiveSettingsStore::get(app)
         .ok()
         .flatten()
@@ -79,6 +79,13 @@ fn disable_persisted_cloud_archive(app: &AppHandle) {
             warn!("cloud archive: failed to clear legacy enabled flag: {}", e);
         }
     }
+
+    let client = reqwest::Client::new();
+    let api = local_api_context_from_app(app);
+    let _ = apply_local_api_auth(&api, client.post(api.url("/archive/configure")))
+        .json(&serde_json::json!({ "enabled": false }))
+        .send()
+        .await;
 }
 
 /// Sync state managed by Tauri.
@@ -417,7 +424,7 @@ pub async fn auto_start_sync(app: &AppHandle, state: &SyncState) {
 
 /// Disable cloud archive on app launch if old settings previously enabled it.
 pub async fn auto_start_archive(app: &AppHandle) {
-    disable_persisted_cloud_archive(app);
+    disable_persisted_cloud_archive(app).await;
     info!("cloud archive: disabled because the Storage archive backend was removed");
 }
 

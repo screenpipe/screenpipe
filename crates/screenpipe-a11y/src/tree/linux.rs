@@ -403,8 +403,25 @@ fn get_accessible_children(conn: &Connection, aref: &AccessibleRef) -> Vec<Acces
 
 /// Get text content via the AT-SPI2 Text interface.
 fn get_text_content(conn: &Connection, aref: &AccessibleRef) -> Option<String> {
-    // CharacterCount is an AT-SPI property, not a method. GetText(0, -1)
-    // already handles empty fields and avoids a second D-Bus round trip.
+    // First get the character count
+    let char_count: i32 = dbus_call(
+        conn,
+        &aref.bus_name,
+        &aref.path,
+        ATSPI_TEXT,
+        "GetCharacterCount",
+        &(),
+    )
+    .and_then(|reply| {
+        let n: i32 = reply.body().deserialize()?;
+        Ok(n)
+    })
+    .ok()?;
+
+    if char_count <= 0 {
+        return None;
+    }
+
     // Get the text content (start=0, end=-1 means "all text")
     dbus_call(
         conn,
@@ -777,12 +794,7 @@ fn finish_atspi_node(
         let attributes = get_accessible_attributes(conn, aref);
         apply_atspi_attributes(node, &attributes, state.capture_automation_structure);
     }
-    // A DOM id alone cannot address an AT-SPI editable. Preserve it in
-    // semantic_dom_identifier and retain the live object path for focus.
-    if state.capture_automation_structure
-        && (node.automation_id.is_none()
-            || (matches!(role, 61 | 79) && node.is_focused == Some(true)))
-    {
+    if state.capture_automation_structure && node.automation_id.is_none() {
         node.automation_id = Some(aref.path.clone());
     }
 }
@@ -1572,114 +1584,4 @@ mod tests {
         assert!(!is_browser("nautilus"));
         assert!(!is_browser("gnome-terminal"));
     }
-}
-
-pub(super) fn fill_draft(
-    assistant: &str,
-    snapshot: &TreeSnapshot,
-    prompt: &str,
-    guide: &mut dyn FnMut(Option<[f64; 4]>) -> bool,
-) -> Option<()> {
-    let conn = connect_to_atspi_bus().ok()?;
-    let (name, title, window, _) = find_focused_window(&conn)?;
-    if name != snapshot.app_name
-        || title != snapshot.window_name
-        || !is_browser(&name.to_lowercase())
-    {
-        return None;
-    }
-    let url = extract_browser_url(&conn, &window)?;
-    let host = if assistant == "Claude" {
-        "claude.ai"
-    } else {
-        "chatgpt.com"
-    };
-    if snapshot.browser_url.as_deref()? != url || url::Url::parse(&url).ok()?.host_str()? != host {
-        return None;
-    }
-    let node = snapshot
-        .nodes
-        .iter()
-        .find(|n| n.is_focused == Some(true) && n.is_password != Some(true))?;
-    let path = node.automation_id.as_ref()?;
-    if !path.starts_with("/org/a11y/atspi/accessible/") {
-        return None;
-    }
-    let field = AccessibleRef {
-        bus_name: window.bus_name.clone(),
-        path: path.clone(),
-    };
-    if !matches!(get_accessible_role(&conn, &field).ok()?, 61 | 79)
-        || ![
-            Some(get_accessible_name(&conn, &field)),
-            node.placeholder.clone(),
-            node.semantic_dom_identifier.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|v| super::composer_label(assistant, &v))
-    {
-        return None;
-    }
-    let mut written = String::new();
-    for piece in super::draft_steps(prompt) {
-        if !guide(
-            get_component_extents(&conn, &field)
-                .map(|(x, y, w, h)| [x as f64, y as f64, w as f64, h as f64]),
-        ) {
-            return None;
-        }
-
-        if !has_state(&get_accessible_state(&conn, &field), STATE_FOCUSED) {
-            return None;
-        }
-        let old: String = dbus_call(
-            &conn,
-            &field.bus_name,
-            path,
-            ATSPI_TEXT,
-            "GetText",
-            &(0i32, -1i32),
-        )
-        .ok()?
-        .body()
-        .deserialize()
-        .ok()?;
-        if old != written {
-            return None;
-        }
-        written.push_str(piece);
-        let ok: bool = dbus_call(
-            &conn,
-            &field.bus_name,
-            path,
-            "org.a11y.atspi.EditableText",
-            "SetTextContents",
-            &(written.as_str(),),
-        )
-        .ok()?
-        .body()
-        .deserialize()
-        .ok()?;
-        if !ok {
-            return None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(if piece.len() == 1 {
-            32
-        } else {
-            85
-        }));
-    }
-    guide(
-        get_component_extents(&conn, &field)
-            .map(|(x, y, w, h)| [x as f64, y as f64, w as f64, h as f64]),
-    )
-    .then_some(())
-}
-
-pub(super) fn foreground_frame() -> Option<(u32, [f64; 4])> {
-    let conn = connect_to_atspi_bus().ok()?;
-    let (_, _, window, pid) = find_focused_window(&conn)?;
-    let (x, y, w, h) = get_component_extents(&conn, &window)?;
-    (pid != 0 && w > 0 && h > 0).then_some((pid, [x as f64, y as f64, w as f64, h as f64]))
 }

@@ -24,6 +24,11 @@ const mocks = vi.hoisted(() => ({
   requestPermissionWithFlow: vi.fn(async () => undefined),
   windowSetFocus: vi.fn(async () => undefined),
   posthogCapture: vi.fn(),
+  getActiveDataDir: vi.fn(async () => ({
+    status: "ok",
+    data: "/Users/test/.screenpipe",
+  })),
+  revealInDefaultBrowser: vi.fn(async () => ({ status: "ok", data: null })),
 }));
 
 vi.mock("@/lib/hooks/use-settings", () => ({
@@ -44,6 +49,8 @@ vi.mock("@/lib/utils/tauri", () => ({
     restartAfterScreenRecordingPermission:
       mocks.restartAfterScreenRecordingPermission,
     requestPermission: mocks.requestPermission,
+    revealInDefaultBrowser: mocks.revealInDefaultBrowser,
+    getActiveDataDir: mocks.getActiveDataDir,
   },
 }));
 
@@ -80,6 +87,14 @@ describe("onboarding permission wheel", () => {
     mocks.checkAccessibilityPermissionCmd.mockResolvedValue("denied");
     mocks.checkAccessibilityPermissionLiveCmd.mockResolvedValue("denied");
     mocks.checkScreenRecordingPermission.mockResolvedValue("denied");
+    mocks.getActiveDataDir.mockResolvedValue({
+      status: "ok",
+      data: "/Users/test/.screenpipe",
+    });
+    mocks.revealInDefaultBrowser.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
   });
 
   afterEach(() => {
@@ -310,25 +325,6 @@ describe("onboarding permission wheel", () => {
     expect(mocks.requestPermissionWithFlow).toHaveBeenCalledTimes(1);
   });
 
-  it("advances after simulated grants without demanding a restart or recording real grants", async () => {
-    vi.useFakeTimers();
-    const next = vi.fn();
-    render(<PermissionsStep replay handleNextSlide={next} />);
-    fireEvent.click(micRow());
-    fireEvent.click(accessibilityRow());
-    fireEvent.click(screenRow());
-    expect(screen.queryByTestId("screen-recording-restart-prompt")).toBeNull();
-    expect(screen.queryByText(/restart after granting/i)).toBeNull();
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-    expect(next).toHaveBeenCalledTimes(1);
-    expect(mocks.checkScreenRecordingPermission).not.toHaveBeenCalled();
-    expect(mocks.requestPermissionWithFlow).not.toHaveBeenCalled();
-    expect(mocks.restartAfterScreenRecordingPermission).not.toHaveBeenCalled();
-    expect(mocks.posthogCapture).not.toHaveBeenCalledWith(
-      "onboarding_permissions_granted", expect.anything()
-    );
-  });
-
   it("shows an explicit restart action instead of restarting after Later", async () => {
     mocks.checkScreenRecordingPermission.mockResolvedValue("restartRequired");
     const handleNextSlide = vi.fn();
@@ -353,10 +349,104 @@ describe("onboarding permission wheel", () => {
     );
   });
 
-  it.each([false, true])("omits storage controls from permissions (preview %s)", async (replay) => {
-    render(<PermissionsStep replay={replay} handleNextSlide={vi.fn()} />);
-    await screen.findByTestId("permission-wheel");
-    expect(screen.queryByText(/stored on this computer/i)).not.toBeInTheDocument();
-    expect(screen.queryByTestId("onboarding-trust-disclosure")).not.toBeInTheDocument();
+  it("keeps the path collapsed until asked, then opens it", async () => {
+    render(<PermissionsStep handleNextSlide={vi.fn()} />);
+
+    // Collapsed by default: the permissions are the task, the reassurance is
+    // one line until the user wants proof.
+    const summary = await screen.findByTestId("onboarding-trust-summary");
+    expect(summary).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("onboarding-data-dir-path")).toBeNull();
+
+    fireEvent.click(summary);
+
+    const path = await screen.findByTestId("onboarding-data-dir-path");
+    expect(path).toHaveTextContent("/Users/test/.screenpipe");
+    expect(summary).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(screen.getByTestId("onboarding-data-dir-open"));
+
+    await waitFor(() =>
+      expect(mocks.revealInDefaultBrowser).toHaveBeenCalledWith(
+        "/Users/test/.screenpipe"
+      )
+    );
+  });
+
+  // The engine, not the settings helper: getDataDir() reconstructs
+  // ~/.screenpipe when settings.dataDir is unset, so it disagrees with the
+  // engine whenever the directory came from SCREENPIPE_DATA_DIR or a flag.
+  it("shows a relocated data dir rather than a hardcoded ~/.screenpipe", async () => {
+    mocks.getActiveDataDir.mockResolvedValue({
+      status: "ok",
+      data: "/Volumes/Vault/screenpipe-data",
+    });
+
+    render(<PermissionsStep handleNextSlide={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId("onboarding-trust-summary"));
+
+    const path = await screen.findByTestId("onboarding-data-dir-path");
+    expect(path).toHaveTextContent("/Volumes/Vault/screenpipe-data");
+    expect(path.textContent ?? "").not.toContain(".screenpipe/");
+  });
+
+  it("surfaces a failed reveal instead of silently reporting success", async () => {
+    // The generated binding resolves { status: "error" } for a handled Rust
+    // Err rather than throwing, so a plain try/catch would look successful.
+    mocks.revealInDefaultBrowser.mockResolvedValue({
+      status: "error",
+      error: "failed to reveal",
+    });
+
+    render(<PermissionsStep handleNextSlide={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId("onboarding-trust-summary"));
+    await screen.findByTestId("onboarding-data-dir-path");
+
+    fireEvent.click(screen.getByTestId("onboarding-data-dir-open"));
+
+    const details = await screen.findByTestId("onboarding-trust-details");
+    await waitFor(() =>
+      expect(details).toHaveTextContent("Couldn't open the folder")
+    );
+  });
+
+  it("hides the path rather than inventing one when the data dir cannot resolve", async () => {
+    mocks.getActiveDataDir.mockResolvedValue({
+      status: "error",
+      error: "engine not running",
+    });
+
+    render(<PermissionsStep handleNextSlide={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId("onboarding-trust-summary"));
+
+    // The summary still stands — "stored on this computer" is true whether or
+    // not we can name the folder — but no invented path is shown.
+    await screen.findByTestId("onboarding-trust-details");
+    expect(
+      screen.queryByTestId("onboarding-data-dir-path")
+    ).not.toBeInTheDocument();
+  });
+
+  it("advertises the pause control in the collapsed summary", async () => {
+    render(<PermissionsStep handleNextSlide={vi.fn()} />);
+
+    const summary = await screen.findByTestId("onboarding-trust-summary");
+    expect(summary).toHaveTextContent("pause anytime");
+
+    fireEvent.click(summary);
+    expect(
+      await screen.findByTestId("onboarding-pause-detail")
+    ).toHaveTextContent("pause recording anytime from the screenpipe icon");
+  });
+
+  it("keeps the trust disclosure out of the restart-required state", async () => {
+    mocks.checkScreenRecordingPermission.mockResolvedValue("restartRequired");
+
+    render(<PermissionsStep handleNextSlide={vi.fn()} />);
+    await screen.findByTestId("screen-recording-restart-prompt");
+
+    expect(
+      screen.queryByTestId("onboarding-trust-disclosure")
+    ).not.toBeInTheDocument();
   });
 });
