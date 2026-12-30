@@ -1,0 +1,15 @@
+{
+  "name": "@screenpipe/desktop-lab",
+  "private": true,
+  "scripts": {
+    "build": "bun build.mjs",
+    "test": "bun run build && bun check.mjs"
+  },
+  "devDependencies": {
+    "html-to-image": "1.11.13",
+    "lucide-react": "1.92.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "playwright": "1.58.2"
+  }
+}

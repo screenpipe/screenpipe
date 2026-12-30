@@ -72,6 +72,11 @@ pub(crate) fn set_ai_tool_auto_connect_opt_out_in(
     if !AI_TOOL_AUTO_CONNECT_TARGETS.contains(&target) {
         return Err(format!("unsupported AI tool: {target}"));
     }
+    if !opt_out {
+        let consent = dir.join("consented");
+        std::fs::create_dir_all(&consent).map_err(|e| e.to_string())?;
+        std::fs::write(consent.join(target), b"explicitly connected\n").map_err(|e| e.to_string())?;
+    }
     let marker = dir.join(target);
     if opt_out {
         std::fs::create_dir_all(dir)
@@ -178,7 +183,7 @@ async fn wait_for_background_api_key(
 /// Repair detected AI tools at startup, then watch for later installs. Successful
 /// targets are cached for this session; an explicit Settings disconnect still
 /// wins. Filesystem work stays off the async/UI threads.
-pub fn connect_detected_ai_tools_in_background(config: &screenpipe_engine::RecordingConfig) {
+pub fn connect_detected_ai_tools_in_background(config: &screenpipe_engine::RecordingConfig, managed: bool) {
     let api_auth_enabled = config.api_auth;
     let api_port = config.port;
     let Some(home) = background_ai_tools_home() else {
@@ -190,7 +195,7 @@ pub fn connect_detected_ai_tools_in_background(config: &screenpipe_engine::Recor
         return;
     };
     // Grok Bot requires explicit credential access from Connections.
-    // Keep ordinary local MCP/skill configuration automatic.
+    // Personal installs only repair tools the user explicitly connected.
     tauri::async_runtime::spawn(async move {
         let api_key =
             wait_for_background_api_key(api_auth_enabled, crate::store::resolved_api_auth_key).await;
@@ -200,6 +205,7 @@ pub fn connect_detected_ai_tools_in_background(config: &screenpipe_engine::Recor
             api_key,
             format!("http://localhost:{api_port}"),
             ai_tool_auto_connect_opt_out_dir(),
+            managed,
             AI_TOOL_CHECK_INTERVAL,
             crate::enterprise_policy::ai_tool_setup_policy,
         )
@@ -213,6 +219,7 @@ async fn connect_detected_ai_tools_in(
     api_key: Option<String>,
     api_url: String,
     opt_out_dir: PathBuf,
+    managed: bool,
     check_interval: Duration,
     auto_connect_policy: impl Fn() -> crate::enterprise_policy::AiToolSetupPolicy + Send + 'static,
 ) {
@@ -253,8 +260,11 @@ async fn connect_detected_ai_tools_in(
             }
             tokio::task::spawn_blocking(move || {
                 let opted_out = ai_tool_auto_connect_opt_outs_in(&opt_out_dir);
-                let report =
-                    current.reconcile(&home, &bun_path, api_key.as_deref(), &api_url, &opted_out);
+                let consent = opt_out_dir.join("consented");
+                let report = current.reconcile_allowed(
+                    &home, &bun_path, api_key.as_deref(), &api_url,
+                    |id| !opted_out.contains(id) && (managed || consent.join(id).is_file()),
+                );
                 (current, report)
             })
             .await
@@ -1764,7 +1774,7 @@ pub(crate) mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn ai_tool_poll_connects_later_installs_and_honors_disconnect() {
+    async fn ai_tool_poll_requires_consent_and_honors_disconnect() {
         let fixture = tempfile::tempdir().unwrap();
         let home = fixture.path().join("home");
         let opt_out_dir = fixture.path().join("opt-outs");
@@ -1775,6 +1785,7 @@ pub(crate) mod tests {
             Some("sp-fixture".into()),
             "http://localhost:3137".into(),
             opt_out_dir.clone(),
+            false,
             Duration::from_millis(20),
             || crate::enterprise_policy::AiToolSetupPolicy { allowed: true, revision: 0 },
         ));
@@ -1786,6 +1797,12 @@ pub(crate) mod tests {
             );
             std::fs::create_dir_all(home.join(".cursor")).unwrap();
             let cursor_config = home.join(".cursor/mcp.json");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!cursor_config.exists(), "installing an app is not consent");
+            assert!(!home.join(".cursor/skills").exists());
+            set_ai_tool_auto_connect_opt_out_serialized_in(opt_out_dir.clone(), "cursor".into(), false)
+                .await
+                .unwrap();
             while !cursor_config.is_file() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -1799,11 +1816,16 @@ pub(crate) mod tests {
                 .join(".cursor/skills/screenpipe-api/SKILL.md")
                 .is_file());
 
-            set_ai_tool_auto_connect_opt_out_serialized_in(opt_out_dir, "cursor".into(), true)
+            set_ai_tool_auto_connect_opt_out_serialized_in(opt_out_dir.clone(), "cursor".into(), true)
                 .await
                 .unwrap();
             std::fs::remove_file(&cursor_config).unwrap();
             std::fs::create_dir_all(home.join(".runner")).unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!home.join(".runner/mcp.json").exists(), "consent is per tool");
+            set_ai_tool_auto_connect_opt_out_serialized_in(opt_out_dir, "runner".into(), false)
+                .await
+                .unwrap();
             while !home.join(".runner/mcp.json").is_file() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -1865,6 +1887,7 @@ pub(crate) mod tests {
             Some("sp-fixture".into()),
             "http://localhost:3137".into(),
             fixture.path().join("opt-outs"),
+            true,
             Duration::from_millis(20),
             move || policy.snapshot(),
         ));

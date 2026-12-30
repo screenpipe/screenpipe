@@ -104,7 +104,7 @@ export const GLOBAL_SHORTCUTS: readonly {
   id: GlobalShortcutKey;
   label: string;
 }[] = [
-  { id: "showScreenpipeShortcut", label: msg("Toggle screenpipe overlay", {}) },
+  { id: "showScreenpipeShortcut", label: msg("Open screenpipe", {}) },
   { id: "showChatShortcut", label: msg("Toggle AI chat", {}) },
   { id: "starSessionShortcut", label: msg("Star a work session", {}) },
   { id: "searchShortcut", label: msg("Open search", {}) },

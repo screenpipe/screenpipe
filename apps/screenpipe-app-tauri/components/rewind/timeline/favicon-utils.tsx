@@ -63,6 +63,28 @@ export function getRootDomain(domain: string): string {
 	return labels.slice(-rootLabelCount).join(".");
 }
 
+// Keep only small copies of favicons already shown on the rail. Opening
+// Filters must not issue lookups for the user's entire viewport history.
+const recentIcons = new Map<string, HTMLCanvasElement>();
+
+function rememberIcon(domain: string, image: HTMLImageElement) {
+	if (recentIcons.has(domain)) return;
+	const canvas = document.createElement("canvas");
+	canvas.width = canvas.height = 32;
+	const ctx = canvas.getContext("2d");
+	if (!ctx) return;
+	ctx.drawImage(image, 0, 0, 32, 32);
+	if (recentIcons.size >= 256) recentIcons.delete(recentIcons.keys().next().value!);
+	recentIcons.set(domain, canvas);
+}
+
+export function CachedFavicon({ domain, fallback }: { domain: string; fallback: React.ReactNode }) {
+	const icon = recentIcons.get(domain);
+	if (!icon) return <>{fallback}</>;
+	return <canvas width={32} height={32} className="size-4 rounded-sm" aria-hidden
+		ref={node => { node?.getContext("2d")?.drawImage(icon, 0, 0); }} />;
+}
+
 interface FaviconImgProps {
 	domain: string;
 	/** Fallback app name — used to build the app-icon URL on error */
@@ -102,6 +124,7 @@ export function FaviconImg({ domain, fallbackAppName, size = 20, className }: Fa
 		// eslint-disable-next-line @next/next/no-img-element
 		<img
 			src={getFaviconUrl(faviconDomain)}
+			onLoad={event => rememberIcon(domain, event.currentTarget)}
 			width={size}
 			height={size}
 			className={className ?? "rounded-sm object-contain"}

@@ -1558,6 +1558,26 @@
       "notes": "Opt-in packaged-desktop regression: causes real SQLITE_CORRUPT in the isolated E2E database, then proves the engine API and database owners stop while the desktop stays alive and does not respawn across the watchdog window."
     },
     {
+      "spec": "desktop-preferences.spec.ts",
+      "platforms": [
+        "windows",
+        "macos"
+      ],
+      "layers": [
+        "settings",
+        "real-ui-e2e"
+      ],
+      "features": [
+        "settings-ai",
+        "settings-recording"
+      ],
+      "criticality": "medium",
+      "confidence": "strong",
+      "ux": "real-user-flow",
+      "tests": 2,
+      "notes": "Windows also finds a seeded call by speech and filters the transcript. Opt-in desktop walkthrough from General to platform-specific appearance controls, Audio & meetings and the connected apps filter."
+    },
+    {
       "spec": "first-run-agent-handoff.spec.ts",
       "platforms": [
         "windows",
@@ -2172,8 +2192,8 @@
       "criticality": "high",
       "confidence": "strong",
       "ux": "real-user-flow",
-      "tests": 9,
-      "notes": "Fresh-install setup walk: signed-out users restoring a post-login step return to login; after account creation, the acquisition slide is reachable in the shipped order and counted by the progress bar, offers no free-text field, one tap persists through to store.bin via the real settings command, skip records nothing, and existing lifetime owners stay out of mandatory checkout."
+      "tests": 10,
+      "notes": "Checks the sample answer against both sources and returns to setup. Fresh-install setup walk: signed-out users restoring a post-login step return to login; after account creation, the acquisition slide is reachable in the shipped order and counted by the progress bar, offers no free-text field, one tap persists through to store.bin via the real settings command, skip records nothing, and existing lifetime owners stay out of mandatory checkout."
     },
     {
       "spec": "onboarding-redirect.spec.ts",
@@ -2217,7 +2237,7 @@
       "confidence": "strong",
       "ux": "real-user-flow",
       "tests": 4,
-      "notes": "Pre-grant reassurance in setup: the login slide carries the storage-locality line and the pause affordance on one line (the only slide every platform sees, since permissions auto-advances on non-mac); the mac permissions slide keeps that promise collapsed to a single line below the permission wheel and on expand renders the data dir the running app actually resolved rather than a reconstructed ~/.screenpipe, with an open action pointed at that path; collapsed and expanded states are both asserted to fit inside the fixed-size onboarding window; and the screenshot choice slide states the capture bounds (incognito skipped, per-app exclusions) where screenshot capture is chosen independently of sidebar visibility. The mac assertions share one visit because the slide auto-advances 600ms after all grants land."
+      "notes": "Login explains storage and pause controls. The macOS permission wheel fits without a storage dropdown. The screenshot choice explains capture bounds."
     },
     {
       "spec": "permission-recovery.spec.ts",

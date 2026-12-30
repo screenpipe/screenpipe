@@ -1102,12 +1102,18 @@ async fn main() {
                 });
             }
             tauri::WindowEvent::CloseRequested { api, .. } => {
-                // Onboarding is disposable. Let Tauri destroy its webview so
-                // page effects (notably the live-feed search poller) are torn
-                // down as soon as the user closes the window. Other app
-                // windows stay warm for fast reopen and NSPanel safety.
+                // Completion persists before closing the setup webview. Block
+                // user close requests until then, including keyboard shortcuts.
                 if !should_prevent_window_close(window.label()) {
-                    info!("onboarding window close requested — destroying webview");
+                    let completed = store::OnboardingStore::get(window.app_handle())
+                        .ok()
+                        .flatten()
+                        .is_some_and(|state| state.is_completed);
+                    // Hidden deployments also close on a failed completion write
+                    // so permissions can be recovered on the next launch.
+                    if !completed && !enterprise_policy::is_app_ui_hidden() {
+                        api.prevent_close();
+                    }
                     return;
                 }
 
@@ -1823,12 +1829,12 @@ async fn main() {
 
             let app_ui_hidden = crate::enterprise_policy::is_app_ui_hidden();
 
-            // Keep every detected local AI tool connected to screenpipe. The
+            // Keep authorized local AI tools connected to screenpipe. The
             // setup is backgrounded and idempotent: it installs missing MCP +
             // skill entries, refreshes stale screenpipe launchers, and leaves
             // unrelated tool settings alone.
             let local_api_config = store.to_recording_config(data_dir.clone());
-            skills::connect_detected_ai_tools_in_background(&local_api_config);
+            skills::connect_detected_ai_tools_in_background(&local_api_config, crate::app_mode::for_settings(&store));
 
             // Enterprise hidden-UI deployments always run headless with the
             // recorder only, regardless of user settings or onboarding state.
@@ -2866,7 +2872,7 @@ mod window_close_policy_tests {
     use super::should_prevent_window_close;
 
     #[test]
-    fn onboarding_close_destroys_its_webview() {
+    fn onboarding_uses_its_own_close_policy() {
         assert!(!should_prevent_window_close("onboarding"));
     }
 

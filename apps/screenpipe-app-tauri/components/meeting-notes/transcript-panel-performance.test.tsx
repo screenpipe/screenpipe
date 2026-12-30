@@ -293,6 +293,10 @@ describe("SpeakerParagraph render isolation", () => {
     );
 
     expect(first?.speakerKey).toBe(continuation?.speakerKey);
+    expect(isSpeakerContinuation(first ?? undefined, {
+      ...continuation!,
+      speakerName: "guest@example.org",
+    })).toBe(false);
     expect(first?.speakerKey).not.toBe(afterReconnect?.speakerKey);
     expect(isSpeakerContinuation(first ?? undefined, continuation ?? undefined)).toBe(true);
     expect(isSpeakerContinuation(continuation ?? undefined, afterReconnect ?? undefined)).toBe(

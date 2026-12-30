@@ -195,6 +195,11 @@ pub enum TimelineAction {
     OpenDailySummary { date: String },
     OpenChat,
     ToggleSidebar,
+    OpenSection { section: String },
+    ShareMeeting { id: i64 },
+    OpenSettings,
+    OpenShortcuts,
+    TimelineWindow,
     OpenRecordingSettings,
     CopyFrame { frame_id: String },
     CopyText,
@@ -255,7 +260,17 @@ impl TimelineAction {
                 date: date.to_string(),
             },
             ("open_chat", _) => Self::OpenChat,
+            ("share_meeting", Some(id)) => match id.parse::<i64>() {
+                Ok(id) if id > 0 => Self::ShareMeeting { id },
+                _ => Self::Unknown { raw: raw.to_string() },
+            },
+            ("open_section", Some(section)) => Self::OpenSection {
+                section: section.to_string(),
+            },
             ("toggle_sidebar", _) => Self::ToggleSidebar,
+            ("open_settings", _) => Self::OpenSettings,
+            ("open_shortcuts", _) => Self::OpenShortcuts,
+            ("timeline_window", _) => Self::TimelineWindow,
             ("open_recording_settings", _) => Self::OpenRecordingSettings,
             ("copy_frame", Some(id)) => Self::CopyFrame {
                 frame_id: id.to_string(),
@@ -536,6 +551,9 @@ mod tests {
         );
         assert_eq!(TimelineAction::parse("open_search"), TimelineAction::OpenSearch);
         assert_eq!(TimelineAction::parse("open_chat"), TimelineAction::OpenChat);
+        assert_eq!(TimelineAction::parse("open_settings"), TimelineAction::OpenSettings);
+        assert_eq!(TimelineAction::parse("open_shortcuts"), TimelineAction::OpenShortcuts);
+        assert_eq!(TimelineAction::parse("timeline_window"), TimelineAction::TimelineWindow);
         assert_eq!(
             TimelineAction::parse("toggle_sidebar"),
             TimelineAction::ToggleSidebar
@@ -600,6 +618,8 @@ mod tests {
                 }
             }
         );
+        assert_eq!(TimelineAction::parse("share_meeting:42"), TimelineAction::ShareMeeting { id: 42 });
+        assert!(matches!(TimelineAction::parse("share_meeting:-1"), TimelineAction::Unknown { .. }));
         assert_eq!(
             TimelineAction::parse("open_daily_summary:2026-08-16"),
             TimelineAction::OpenDailySummary {

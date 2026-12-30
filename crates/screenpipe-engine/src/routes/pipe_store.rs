@@ -5,7 +5,7 @@
 //! HTTP API handlers for the pipe registry/store.
 //!
 //! These endpoints proxy to the screenpipe.pe Supabase backend, allowing users
-//! to browse, search, publish, install, and review pipes from a central registry.
+//! to browse, search, install, and review pipes from a central registry.
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -31,10 +31,11 @@ fn api_base_url() -> String {
     std::env::var("SCREENPIPE_API_BASE_URL").unwrap_or_else(|_| "https://screenpi.pe".to_string())
 }
 
-/// Extract the Bearer token from the Authorization header.
-fn extract_auth_token(headers: &HeaderMap) -> Option<String> {
+/// Authorization belongs to the local recorder. Only forward an explicit
+/// registry credential to the remote store.
+fn registry_token(headers: &HeaderMap) -> Option<String> {
     headers
-        .get("authorization")
+        .get("x-screenpipe-store-authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(|s| s.to_string())
@@ -56,16 +57,6 @@ pub struct StoreSearchQuery {
 #[derive(Deserialize)]
 pub struct StoreInstallRequest {
     pub slug: String,
-}
-
-#[derive(Deserialize)]
-pub struct StorePublishRequest {
-    pub source_md: String,
-    pub title: String,
-    pub description: String,
-    pub icon: Option<String>,
-    pub category: Option<String>,
-    pub readme_md: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -136,7 +127,7 @@ pub async fn pipe_store_detail(headers: HeaderMap, Path(slug): Path<String>) -> 
 
     let url = format!("{}/api/pipes/store/{}", base, slug);
     let mut req = client.get(&url);
-    if let Some(token) = extract_auth_token(&headers) {
+    if let Some(token) = registry_token(&headers) {
         req = req.bearer_auth(&token);
     }
     match req.send().await {
@@ -153,7 +144,7 @@ pub async fn pipe_store_detail(headers: HeaderMap, Path(slug): Path<String>) -> 
 /// Unpublish a pipe from the registry. Requires auth (Bearer token).
 /// Only the pipe's author can unpublish it.
 pub async fn pipe_store_unpublish(headers: HeaderMap, Path(slug): Path<String>) -> Json<Value> {
-    let token = match extract_auth_token(&headers) {
+    let token = match registry_token(&headers) {
         Some(t) => t,
         None => return Json(json!({ "error": "authorization required" })),
     };
@@ -163,47 +154,6 @@ pub async fn pipe_store_unpublish(headers: HeaderMap, Path(slug): Path<String>) 
 
     let url = format!("{}/api/pipes/store/{}", base, slug);
     match client.delete(&url).bearer_auth(&token).send().await {
-        Ok(resp) => match resp.json::<Value>().await {
-            Ok(resp_body) => Json(resp_body),
-            Err(e) => Json(json!({ "error": format!("failed to parse registry response: {}", e) })),
-        },
-        Err(e) => Json(json!({ "error": format!("failed to reach registry: {}", e) })),
-    }
-}
-
-/// POST /pipes/store/publish
-///
-/// Publish a pipe to the registry. Requires auth (Bearer token).
-/// The request body contains the pipe source markdown, title, description, etc.
-pub async fn pipe_store_publish(
-    headers: HeaderMap,
-    Json(body): Json<StorePublishRequest>,
-) -> Json<Value> {
-    let token = match extract_auth_token(&headers) {
-        Some(t) => t,
-        None => return Json(json!({ "error": "authorization required" })),
-    };
-
-    let base = api_base_url();
-    let client = &*REGISTRY_CLIENT;
-
-    let payload = json!({
-        "source_md": body.source_md,
-        "title": body.title,
-        "description": body.description,
-        "icon": body.icon,
-        "category": body.category,
-        "readme_md": body.readme_md,
-    });
-
-    let url = format!("{}/api/pipes/store/publish", base);
-    match client
-        .post(&url)
-        .bearer_auth(&token)
-        .json(&payload)
-        .send()
-        .await
-    {
         Ok(resp) => match resp.json::<Value>().await {
             Ok(resp_body) => Json(resp_body),
             Err(e) => Json(json!({ "error": format!("failed to parse registry response: {}", e) })),
@@ -562,7 +512,7 @@ pub async fn pipe_store_review(
     Path(slug): Path<String>,
     Json(body): Json<StoreReviewRequest>,
 ) -> Json<Value> {
-    let token = match extract_auth_token(&headers) {
+    let token = match registry_token(&headers) {
         Some(t) => t,
         None => return Json(json!({ "error": "authorization required" })),
     };
@@ -597,6 +547,21 @@ mod tests {
     use axum::body::to_bytes;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn registry_credentials_are_separate_from_local_api_auth() {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer local-test-key".parse().unwrap());
+        assert_eq!(registry_token(&headers), None);
+        headers.insert(
+            "x-screenpipe-store-authorization",
+            "Bearer registry-test-key".parse().unwrap(),
+        );
+        assert_eq!(
+            registry_token(&headers).as_deref(),
+            Some("registry-test-key")
+        );
+    }
 
     #[tokio::test]
     async fn rejected_store_adoption_returns_failure_status_and_safe_cause() {

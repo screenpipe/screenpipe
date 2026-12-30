@@ -133,10 +133,10 @@ const AcquisitionStep: React.FC<AcquisitionStepProps> = ({
         animate={{ opacity: 1 }}
         transition={{ delay: 0.1 }}
       >
-        <h2 className="font-mono text-base font-bold normal-case">
+        <h2 className="text-2xl tracking-tight font-semibold normal-case">
           How did you find screenpipe?
         </h2>
-        <p className="font-mono text-[10px] text-muted-foreground/60 mt-1 max-w-[320px]">
+        <p className="text-xs text-muted-foreground/60 mt-1 max-w-[320px]">
           One tap. It helps us know where to show up.
         </p>
       </motion.div>
@@ -158,7 +158,7 @@ const AcquisitionStep: React.FC<AcquisitionStepProps> = ({
               setSelected(source.value);
               void submit(source.value);
             }}
-            className={`border p-2.5 text-left font-mono text-[10px] normal-case transition-colors disabled:opacity-50 ${
+            className={`rounded-lg border p-2.5 text-left text-xs normal-case transition-colors disabled:opacity-50 ${
               selected === source.value
                 ? "border-foreground bg-foreground/[0.06]"
                 : "border-border/60 hover:border-foreground/40"
@@ -174,7 +174,7 @@ const AcquisitionStep: React.FC<AcquisitionStepProps> = ({
         disabled={saving}
         onClick={() => void submit(null)}
         data-testid="acquisition-skip"
-        className="mt-4 font-mono text-[10px] text-muted-foreground/60 hover:text-foreground/80 transition-colors disabled:opacity-50"
+        className="mt-4 text-xs text-muted-foreground/60 hover:text-foreground/80 transition-colors disabled:opacity-50"
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{ delay: 0.3 }}

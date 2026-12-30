@@ -421,7 +421,7 @@ function groupBySpeaker(chunks: MeetingAudioChunk[]): SpeakerBlock[] {
           ? `session:${c.sessionSpeakerId}`
           : `stream:${c.deviceName || c.deviceType}:${speakerName}`;
     const last = out[out.length - 1];
-    const sameSpeaker = last?.speakerKey === speakerKey;
+    const sameSpeaker = last?.speakerKey === speakerKey && last.speakerName === speakerName;
     // Glue if same speaker AND within 30s of last segment — keeps long pauses
     // as paragraph breaks even when the same person is still talking.
     if (sameSpeaker && c.audioFilePath === last.firstAudioFilePath && ts - last.endMs < 30_000) {
@@ -1450,7 +1450,7 @@ export function isSpeakerContinuation(
   if (!previous || !current) return false;
   const sameSpeaker =
     previous.speakerKey && current.speakerKey
-      ? previous.speakerKey === current.speakerKey
+      ? previous.speakerKey === current.speakerKey && previous.speakerName === current.speakerName
       : previous.speakerId === current.speakerId &&
         previous.speakerName === current.speakerName;
   return (

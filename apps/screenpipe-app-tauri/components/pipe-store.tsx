@@ -618,7 +618,7 @@ function DiscoverView({ onInstalled }: { onInstalled?: () => void }) {
     setReviewComment("");
     try {
       const res = await localFetch(`/pipes/store/${slug}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: token ? { "X-Screenpipe-Store-Authorization": `Bearer ${token}` } : {},
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -724,11 +724,9 @@ function DiscoverView({ onInstalled }: { onInstalled?: () => void }) {
   const handleInstall = async (slug: string) => {
     setInstalling(slug);
     try {
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (token) headers["Authorization"] = `Bearer ${token}`;
       const res = await localFetch("/pipes/store/install", {
         method: "POST",
-        headers,
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ slug }),
       });
       const data = await res.json();
@@ -794,7 +792,7 @@ function DiscoverView({ onInstalled }: { onInstalled?: () => void }) {
     setSubmittingReview(true);
     try {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (token) headers["Authorization"] = `Bearer ${token}`;
+      if (token) headers["X-Screenpipe-Store-Authorization"] = `Bearer ${token}`;
       const res = await localFetch(
         `/pipes/store/${selectedPipe.slug}/review`,
         {
@@ -826,7 +824,7 @@ function DiscoverView({ onInstalled }: { onInstalled?: () => void }) {
     setUnpublishing(true);
     try {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (token) headers["Authorization"] = `Bearer ${token}`;
+      if (token) headers["X-Screenpipe-Store-Authorization"] = `Bearer ${token}`;
       const res = await localFetch(`/pipes/store/${slug}`, {
         method: "DELETE",
         headers,

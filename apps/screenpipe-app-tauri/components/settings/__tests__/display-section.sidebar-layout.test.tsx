@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
+  windows: false,
   settings: {} as any,
   updateSettings: vi.fn(),
   toast: vi.fn(),
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/hooks/use-settings", () => ({
   useSettings: () => ({
     settings: mocks.settings,
+    isSettingsLoaded: true,
     updateSettings: mocks.updateSettings,
   }),
 }));
@@ -26,7 +28,7 @@ vi.mock("@/components/theme-provider", () => ({
 }));
 vi.mock("@/components/ui/use-toast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("@/lib/hooks/use-platform", () => ({
-  usePlatform: () => ({ isMac: true, isWindows: false }),
+  usePlatform: () => ({ isMac: !mocks.windows, isWindows: mocks.windows }),
 }));
 vi.mock("@/lib/utils/tauri", () => ({
   commands: {
@@ -40,6 +42,7 @@ import { DisplaySection, searchIndex } from "../display-section";
 
 describe("DisplaySection sidebar layout", () => {
   beforeEach(() => {
+    mocks.windows = false;
     mocks.settings = { user: {}, disabledShortcuts: [] };
     mocks.updateSettings.mockReset();
     mocks.updateSettings.mockResolvedValue(undefined);
@@ -50,6 +53,23 @@ describe("DisplaySection sidebar layout", () => {
   });
 
   afterEach(() => cleanup());
+
+  it("restores Home through the selected Windows surface and reports save failures", async () => {
+    mocks.windows = true;
+    const { rerender } = render(<DisplaySection />);
+    expect(screen.queryByText("Hide Dock Icon")).toBeNull();
+    const toggle = () => screen.getByRole("switch", { name: "Minimize to System Tray on Close" });
+    fireEvent.click(toggle());
+    await waitFor(() => expect(mocks.updateSettings).toHaveBeenCalledWith({ minimizeToTrayOnClose: true }));
+    mocks.settings = { ...mocks.settings, minimizeToTrayOnClose: true };
+    rerender(<DisplaySection />);
+    expect(screen.getByText(/Click the Screenpipe tray icon/)).toBeVisible();
+    mocks.updateSettings.mockRejectedValueOnce(new Error("unavailable"));
+    fireEvent.click(toggle());
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({ variant: "destructive" })));
+    expect(mocks.updateSettings).toHaveBeenLastCalledWith({ minimizeToTrayOnClose: false });
+    expect(toggle()).toBeChecked();
+  });
 
   it("leaves timeline visibility to the sidebar menu instead of another toggle", () => {
     render(<DisplaySection />);

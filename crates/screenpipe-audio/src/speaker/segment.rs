@@ -525,3 +525,87 @@ mod tests {
         assert_eq!(current_segment.unwrap().samples.len(), 0);
     }
 }
+
+/// Offline matching uses only unambiguous ten-second windows. Mixed windows
+/// cannot safely label a transcript turn from its timestamp alone.
+pub struct VoiceSampler {
+    segmentation: Arc<SegSession>,
+    extractor: super::embedding::EmbeddingExtractor,
+}
+
+impl VoiceSampler {
+    pub fn load(segmentation: &Path, embedding: &Path) -> Result<Self> {
+        Ok(Self {
+            segmentation: cached_seg_session(segmentation)?,
+            extractor: super::embedding::EmbeddingExtractor::new(embedding)?,
+        })
+    }
+
+    /// Return the decoded duration and the index of each usable window.
+    pub fn sample(&mut self, path: &Path) -> Result<(i64, Vec<(i64, Vec<f32>)>)> {
+        let (pcm, rate) = crate::pcm_decode(path)?;
+        let pcm = if rate == 16000 {
+            pcm
+        } else {
+            crate::resample(&pcm, rate, 16000)?
+        };
+        let mut samples = Vec::new();
+        for (index, window) in pcm.chunks_exact(160000).enumerate() {
+            let input = ndarray::ArrayView3::from_shape((1, 1, window.len()), window)?;
+            let classes = {
+                let mut session = self
+                    .segmentation
+                    .session
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("segmentation unavailable"))?;
+                let output =
+                    session.run(ort::inputs![ort::value::TensorRef::from_array_view(input)?])?;
+                let frames = output
+                    .get(&self.segmentation.output_name)
+                    .context("missing segmentation")?
+                    .try_extract_array::<f32>()?;
+                frames
+                    .index_axis(Axis(0), 0)
+                    .outer_iter()
+                    .map(find_max_index)
+                    .collect::<Result<Vec<_>>>()?
+            };
+            if let Some(speech) = isolated_speech(window, &classes) {
+                let vector = self.extractor.compute(&speech)?.collect();
+                samples.push((index as i64, vector));
+            }
+        }
+        Ok((pcm.len() as i64 / 16, samples))
+    }
+}
+
+fn isolated_speech(window: &[f32], classes: &[usize]) -> Option<Vec<f32>> {
+    let speaker = *classes.iter().find(|&&c| c != 0)?;
+    if speaker > 3 || classes.iter().any(|&c| c != 0 && c != speaker) {
+        return None;
+    }
+    let mut speech = Vec::new();
+    for (i, &class) in classes.iter().enumerate() {
+        if class == speaker {
+            speech.extend_from_slice(
+                &window[i * window.len() / classes.len()..(i + 1) * window.len() / classes.len()],
+            );
+        }
+    }
+    (speech.len() >= 41600).then_some(speech)
+}
+
+#[test]
+fn voice_windows_reject_overlap_silence_short_and_mixed_turns() {
+    let pcm = vec![0.; 160000];
+    for classes in [
+        [0, 0, 0, 0],
+        [1, 0, 0, 0],
+        [1, 1, 2, 2],
+        [4, 4, 0, 0],
+        [1, 1, 4, 0],
+    ] {
+        assert!(isolated_speech(&pcm, &classes).is_none());
+    }
+    assert_eq!(isolated_speech(&pcm, &[2, 0, 2, 0]).unwrap().len(), 80000);
+}

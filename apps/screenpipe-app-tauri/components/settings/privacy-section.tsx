@@ -42,7 +42,6 @@ import {
   Monitor,
   Loader2,
   RefreshCw,
-  Tv,
   Lock,
   Copy,
   ClipboardX,
@@ -373,7 +372,7 @@ function RedactionWherePreview({
   );
 }
 
-export function PrivacySection() {
+export function PrivacySection({ exclusionsOnly = false }: { exclusionsOnly?: boolean } = {}) {
 
   const ui = useGT();
   const { settings, updateSettings } = useSettings();
@@ -840,10 +839,6 @@ export function PrivacySection() {
     }
   };
 
-  const handleDrmPauseToggle = (checked: boolean) => {
-    handleSettingsChange({ pauseOnDrmContent: checked }, true);
-  };
-
   const handleClipboardCaptureToggle = (checked: boolean) => {
     // UI is "Capture clipboard" on/off. Settings store inverts to match
     // the CLI flag name (--disable-clipboard-capture).
@@ -911,6 +906,7 @@ export function PrivacySection() {
 
   return (
     <div className="space-y-5">
+      {!exclusionsOnly && <>
       <p className="text-muted-foreground text-sm mb-4">
         Content filtering, PII redaction, and telemetry
       </p>
@@ -1131,12 +1127,8 @@ export function PrivacySection() {
         />
       </div>
 
-      {/* Capture Rules */}
+      </>}
       <div className="space-y-2">
-        <h2 className="text-xs font-semibold text-muted-foreground normal-case tracking-wider px-1">
-          Capture rules
-        </h2>
-
       {/* Incognito Detection */}
       <Card className="border-border bg-card">
         <CardContent className="px-3 py-2.5">
@@ -1183,32 +1175,11 @@ export function PrivacySection() {
         </CardContent>
       </Card>
 
+      </div>
+      {!exclusionsOnly && <>
+      <div className="space-y-2">
+      <h2 className="text-xs font-semibold text-muted-foreground">Capture rules</h2>
       {/* Window Filtering */}
-      {/* Pause for content-protected apps (DRM streaming + remote desktop) */}
-      <Card>
-        <CardContent className="px-3 py-2.5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-2.5">
-              <Tv className="h-4 w-4 text-muted-foreground shrink-0" />
-              <div>
-                <h3 className="text-sm font-medium text-foreground flex items-center gap-1.5">
-                  Pause for DRM & Remote Desktop
-                  <HelpTooltip text={ui("pauses all screen capture when a DRM-protected streaming app (netflix, disney+, hulu, prime video, apple tv, etc.) or a remote-desktop client (Omnissa/VMware Horizon) is focused. these apps blank their windows when any app is recording the screen — pausing capture while they're focused keeps them usable. capture resumes automatically when you switch away.")} />
-                </h3>
-                <p className="text-xs text-muted-foreground">
-                  Avoid DRM black screens (Netflix, Disney+) and gray Horizon windows.
-                </p>
-              </div>
-            </div>
-            <Switch
-              id="pauseOnDrmContent"
-              checked={Boolean(settings.pauseOnDrmContent ?? false)}
-              onCheckedChange={handleDrmPauseToggle}
-            />
-          </div>
-        </CardContent>
-      </Card>
-
       {/* Clipboard capture toggle */}
       <Card>
         <CardContent className="px-3 py-2.5">
@@ -1695,6 +1666,7 @@ export function PrivacySection() {
           </CardContent>
         </Card>
       </div>
+      </>}
 
       <div className="space-y-2">
         <h2 className="text-xs font-semibold text-muted-foreground normal-case tracking-wider px-1">
@@ -1741,6 +1713,7 @@ export function PrivacySection() {
         />
       </div>
 
+      {!exclusionsOnly && <>
       <RemoteSupportLogsCard />
 
       {/* Telemetry */}
@@ -1776,6 +1749,7 @@ export function PrivacySection() {
         </LockedSetting>
       </div>
 
+      </>}
       {/* Floating apply & restart bar */}
       <ApplyRestartBar
         visible={hasUnsavedChanges}

@@ -11,7 +11,7 @@
 // explicit connect, and explicit removal surface.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Check, Loader2, Plus, RotateCw } from "lucide-react";
+import { Bot, Check, ChevronDown, Loader2, Plus, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import posthog from "posthog-js";
 import { CursorLogo } from "./tool-logos";
@@ -320,26 +320,16 @@ export function AiToolsCard({ onChanged }: { onChanged?: () => void }) {
 
 
   return (
-    <div className={`rounded-lg border bg-card p-3 transition-colors ${expanded ? "border-foreground bg-accent" : "border-border"}`}>
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
-        >
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">
-            <Bot className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-medium text-foreground">AI apps</h3>
-              {connectedCount > 0 && <span className="h-2 w-2 rounded-full bg-foreground" />}
-            </div>
-            <p className="text-xs text-muted-foreground">{summary}</p>
-          </div>
+    <div>
+      <div className="flex items-center gap-2">
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-md px-1 py-2 text-left hover:bg-accent">
+          <span className="grid size-6 shrink-0 place-items-center text-muted-foreground"><Bot className="size-5" /></span>
+          <span className="shrink-0 text-sm font-medium">{ui("AI apps")}</span>
+          <span className="ml-auto text-right text-xs text-muted-foreground">{summary}</span>
+          <ChevronDown className={`size-4 shrink-0 text-muted-foreground ${expanded ? "" : "-rotate-90"}`} />
         </button>
-        {/* Adaptive: one-click magic for first-timers, Manage once anything is on. */}
-        {noneConnected && rows.length > 0 ? (
+        {noneConnected && rows.length > 0 && (
           <Button
             type="button"
             size="sm"
@@ -355,22 +345,11 @@ export function AiToolsCard({ onChanged }: { onChanged?: () => void }) {
             )}
             {bulkRunning ? ui("Connecting...") : perplexityDetected ? ui("Connect automatically") : ui("Connect all")}
           </Button>
-        ) : (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => setExpanded((v) => !v)}
-            className="h-8 gap-1.5 text-xs normal-case font-sans tracking-normal"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Manage
-          </Button>
         )}
       </div>
 
-      {detected.includes("grokbot") && (
-        <p className="mt-2 text-xs text-muted-foreground">
+      {(expanded || noneConnected) && detected.includes("grokbot") && (
+        <p className="mb-2 px-1 text-xs text-muted-foreground">
           Connecting Grok Bot reads its saved connection credential and contacts its service.
         </p>
       )}

@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogClose, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Download, ExternalLink, Check, Loader2, Copy, Terminal, LogIn, LogOut, RotateCw, Send, X, HelpCircle, Search, Calendar as CalendarIcon, Eye, EyeOff, FolderOpen, Plus, AlertCircle, MessageSquare, Inbox, ChevronDown } from "lucide-react";
+import { Download, ExternalLink, Check, Loader2, Copy, Terminal, LogIn, LogOut, RotateCw, Send, X, HelpCircle, Calendar as CalendarIcon, Eye, EyeOff, FolderOpen, Plus, AlertCircle, MessageSquare, Inbox, ChevronRight } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { commands } from "@/lib/utils/tauri";
 import { useSettings } from "@/lib/hooks/use-settings";
@@ -27,13 +27,9 @@ import {
   connectionResponseState,
   visibleConnectionCredentials,
 } from "@/lib/utils/connection-credentials";
-import { searchInputBehaviorProps } from "@/lib/search-input-behavior";
 import {
   CONNECTION_CATEGORY_BY_ID,
   CONNECTION_HARDCODED_DESCRIPTIONS,
-  compareConnectionTiles,
-  connectionMatchesSearch,
-  getSuggestedConnectionsForDevice,
   normalizeConnectionCategory,
   type ConnectionSuggestionTile,
 } from "@/lib/constants/connections";
@@ -78,7 +74,7 @@ import {
   type ConnectAllToolId,
   type FriendlyToolError,
 } from "@/lib/ai-tools-mcp";
-import { AiToolsCard } from "./ai-tools-card";
+import { desktopConnectionGroups } from "./desktop-connection-groups";
 import { GrokBotPanel } from "./grokbot-panel";
 import { CloudAiPanel, CLOUD_AI_CONNECTIONS } from "./cloud-ai-panel";
 import { isGrokBotDetected, isGrokBotConnected } from "@/lib/grokbot-connection";
@@ -795,13 +791,7 @@ export function IntegrationIcon({
 
 type ConnectionTile = ConnectionSuggestionTile & { icon: string };
 
-type ConnectionSort = "suggested" | "alphabetical";
-
-const ALL_CONNECTION_CATEGORIES = "All";
 const CLOUD_AI_CONNECTION_IDS = new Set<string>(CLOUD_AI_CONNECTIONS.map(({ id }) => id));
-const SETTINGS_CONNECTION_IDS = new Set(["custom-mcp", "skills", "pi-extensions"]);
-
-
 // Per-connection quickstart prompts shown when "Try in Chat" is clicked.
 export const TRY_IN_CHAT_PROMPTS: Record<string, string> = {
   slack: "Summarize recent Slack discussions",
@@ -836,15 +826,6 @@ export const TRY_IN_CHAT_PROMPTS: Record<string, string> = {
   "voice-memos": "What did I record in Voice Memos recently?",
 };
 
-function tryInChat(tile: ConnectionTile) {
-  const prompt = TRY_IN_CHAT_PROMPTS[tile.id] ?? `What can you tell me about my ${tile.name} data?`;
-  window.dispatchEvent(
-    new CustomEvent("try-in-chat", {
-      detail: { connectionId: tile.id, connectionName: tile.name, prompt },
-    }),
-  );
-}
-
 // Horizontal list row with description — used in the browse section
 export function ListRow({ tile, selected, onClick, onTryInChat }: {
   tile: ConnectionTile;
@@ -864,15 +845,15 @@ export function ListRow({ tile, selected, onClick, onTryInChat }: {
         if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); }
       }}
       className={`
-        group/row flex w-full items-center gap-3 px-3 py-3 rounded-lg border transition-all text-left cursor-pointer select-none
+        group/row flex w-full min-w-0 items-center gap-3 px-1 py-2 rounded-md border transition-all text-left cursor-pointer select-none
         ${selected
           ? "border-foreground bg-accent"
           : "border-transparent hover:bg-accent/50 hover:border-border"
         }
       `}
     >
-      <IntegrationIcon icon={tile.icon} />
-      <div className="flex flex-1 min-w-0 flex-col gap-1.5">
+      <IntegrationIcon icon={tile.icon} className="grid size-6 shrink-0 place-items-center" />
+      <div className="flex flex-1 min-w-0 flex-col gap-0.5">
         <p className="text-sm font-semibold leading-tight text-foreground">{tile.name}</p>
         {tile.description && (
           <p
@@ -920,158 +901,20 @@ export function ListRow({ tile, selected, onClick, onTryInChat }: {
   );
 }
 
-function McpSpotlight({
-  enabledCount,
-  totalCount,
-  selected,
-  onClick,
-}: {
-  enabledCount: number;
-  totalCount: number;
-  selected: boolean;
-  onClick: () => void;
-}) {
-  const ui = useGT();
-  const summary = totalCount === 0
-    ? "None added"
-    : `${enabledCount} active`;
-
-  return (
-    <div
-      className={`
-        rounded-lg border bg-card p-3 transition-colors
-        ${selected ? "border-foreground bg-accent" : "border-border"}
-      `}
-    >
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onClick}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
-        >
-          <IntegrationIcon
-            icon="custom-mcp"
-            className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted"
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-medium text-foreground">Advanced connections</h3>
-              {enabledCount > 0 && (
-                <span className="h-2 w-2 rounded-full bg-foreground" />
-              )}
-            </div>
-            <p className="text-xs text-muted-foreground">{summary}</p>
-          </div>
-        </button>
-        <Button
-          type="button"
-          size="sm"
-          variant={totalCount === 0 ? "default" : "outline"}
-          onClick={onClick}
-          className="h-8 gap-1.5 text-xs normal-case font-sans tracking-normal"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {totalCount === 0 ? ui("Add") : ui("Manage")}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function AiToolsSpotlight({
-  selected,
-  onClick,
-}: {
-  selected: boolean;
+function ConnectionSettingsRow({ icon, title, summary, onClick }: {
+  icon: string;
+  title: string;
+  summary: string;
   onClick: () => void;
 }) {
   return (
-    <div
-      className={`
-        rounded-lg border bg-card p-3 transition-colors
-        ${selected ? "border-foreground bg-accent" : "border-border"}
-      `}
-    >
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onClick}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
-        >
-          <IntegrationIcon
-            icon="pi-extensions"
-            className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted"
-          />
-          <div className="min-w-0">
-            <h3 className="text-sm font-medium text-foreground">AI tools</h3>
-            <p className="text-xs text-muted-foreground">Choose what your AI can use</p>
-          </div>
-        </button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={onClick}
-          className="h-8 text-xs normal-case font-sans tracking-normal"
-        >
-          Manage
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-// Skills spotlight — mirrors McpSpotlight. Opens the skills importer dialog.
-function SkillsSpotlight({
-  count,
-  selected,
-  onClick,
-}: {
-  count: number;
-  selected: boolean;
-  onClick: () => void;
-}) {
-  const ui = useGT();
-  const summary =
-    count === 0 ? "No skills yet" : ui("{value1, plural, one {# skill} other {# skills}} imported", { value1: count });
-
-  return (
-    <div
-      className={`
-        rounded-lg border bg-card p-3 transition-colors
-        ${selected ? "border-foreground bg-accent" : "border-border"}
-      `}
-    >
-      <div className="flex items-center gap-3">
-        <button
-          type="button"
-          onClick={onClick}
-          className="flex min-w-0 flex-1 items-center gap-3 text-left"
-        >
-          <IntegrationIcon
-            icon="skills"
-            className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted"
-          />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-medium text-foreground">Skills</h3>
-              {count > 0 && <span className="h-2 w-2 rounded-full bg-foreground" />}
-            </div>
-            <p className="text-xs text-muted-foreground">{summary}</p>
-          </div>
-        </button>
-        <Button
-          type="button"
-          size="sm"
-          variant={count === 0 ? "default" : "outline"}
-          onClick={onClick}
-          className="h-8 gap-1.5 text-xs normal-case font-sans tracking-normal"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {count === 0 ? ui("Connect skills") : ui("Manage")}
-        </Button>
-      </div>
-    </div>
+    <button type="button" onClick={onClick}
+      className="flex min-h-11 w-full items-center gap-3 rounded-md px-1 py-2 text-left hover:bg-accent">
+      <IntegrationIcon icon={icon} className="grid size-6 shrink-0 place-items-center text-muted-foreground" />
+      <span className="text-sm font-medium">{title}</span>
+      <span className="ml-auto text-right text-xs text-muted-foreground">{summary}</span>
+      <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+    </button>
   );
 }
 
@@ -3782,6 +3625,7 @@ function ApiKeyMcpPanel({
 // ---------------------------------------------------------------------------
 
 interface ConnectionsSectionProps {
+  hideTitle?: boolean;
   focusConnectionId?: string | null;
   focusCategory?: string | null;
   focusScopeVariant?: string | null;
@@ -3793,6 +3637,7 @@ interface ConnectionsSectionProps {
 }
 
 export function ConnectionsSection({
+  hideTitle = false,
   focusConnectionId,
   focusCategory,
   focusScopeVariant,
@@ -3802,9 +3647,6 @@ export function ConnectionsSection({
   onConnectionClose,
 }: ConnectionsSectionProps = {}) {
   const ui = useGT();
-  const [search, setSearch] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState(ALL_CONNECTION_CATEGORIES);
-
   const [selected, setSelected] = useState<string | null>(null);
   const [requestedScopeVariant, setRequestedScopeVariant] = useState<{
     connectionId: string;
@@ -3838,12 +3680,6 @@ export function ConnectionsSection({
         ? { connectionId: focusConnectionId, scopeVariant: focusScopeVariant }
         : null,
     );
-    setCategoryFilter(
-      focusCategory
-        ? normalizeConnectionCategory(focusCategory)
-        : ALL_CONNECTION_CATEGORIES,
-    );
-    setSearch("");
     onFocusRequestConsumed?.();
   }, [focusCategory, focusConnectionId, focusRequestId, focusScopeVariant, onFocusRequestConsumed]);
 
@@ -4160,71 +3996,7 @@ export function ConnectionsSection({
     }));
   }, [os, claudeInstalled, cursorInstalled, codexInstalled, grokInstalled, grokBotConnected, chatgptConnected, browserUrlConnected, browserUrlDetected, integrations, appleCalendarConnected, googleCalendarConnected, googleDocsConnected, customMcpConnected, customMcpServerCount, krispConnected, plaudConnected, mcpProviderConnected, excalidrawConnected, importedSkillsCount, detectedConnectionIds, composioConnected]);
 
-  const isDefaultView = !search.trim() && categoryFilter === ALL_CONNECTION_CATEGORIES;
-
-  const suggested = useMemo(() => {
-    if (!isDefaultView) return [];
-    return getSuggestedConnectionsForDevice(allTiles.filter(({ id }) => !CLOUD_AI_CONNECTION_IDS.has(id)), 6);
-  }, [allTiles, isDefaultView]);
-
-  const connectedTiles = useMemo(() => {
-    if (!isDefaultView) return [];
-    return allTiles
-      .filter((tile) => tile.connected && !SETTINGS_CONNECTION_IDS.has(tile.id))
-      .sort(compareConnectionTiles);
-  }, [allTiles, isDefaultView]);
-
-  // Flat search results (used when search is active or category is programmatically focused)
-  const filtered = useMemo(() => {
-    let tiles = allTiles;
-    if (categoryFilter !== ALL_CONNECTION_CATEGORIES) {
-      tiles = tiles.filter((tile) => normalizeConnectionCategory(tile.category) === categoryFilter);
-    }
-    const q = search.toLowerCase().trim();
-    if (q) {
-      tiles = tiles.filter((tile) => connectionMatchesSearch(tile, q));
-    }
-    return [...tiles].sort(compareConnectionTiles);
-  }, [allTiles, categoryFilter, search]);
-
-  // Category order for grouped view. Keep in sync with the labels in
-  // CONNECTION_CATEGORY_BY_ID (lib/constants/connections.ts). Unknown
-  // categories sort after these, alphabetically.
-  const CATEGORY_ORDER = ["Desktop", "AI", "Agent", "Automation", "Meetings", "Calendar", "Communication", "Notes", "Documents", "Project Management", "CRM", "Support", "Finance", "Developer", "Wearables", "Notifications", "System", "Other"];
-
-  // Grouped tiles by category for the collapsed catalog. Connected, suggested,
-  // and advanced AI setup each have a clearer home above or below this list.
-  const groupedTiles = useMemo(() => {
-    if (!isDefaultView) return null;
-    const suggestedIds = new Set(suggested.map(t => t.id));
-    const connectedIds = new Set(connectedTiles.map(t => t.id));
-    const remaining = allTiles.filter(
-      (tile) =>
-        !suggestedIds.has(tile.id) &&
-        !connectedIds.has(tile.id) &&
-        !SETTINGS_CONNECTION_IDS.has(tile.id) &&
-        !CLOUD_AI_CONNECTION_IDS.has(tile.id),
-    );
-    const groups = new Map<string, ConnectionTile[]>();
-    for (const tile of remaining) {
-      const cat = normalizeConnectionCategory(tile.category);
-      if (!groups.has(cat)) groups.set(cat, []);
-      groups.get(cat)!.push(tile);
-    }
-    for (const tiles of groups.values()) {
-      tiles.sort(compareConnectionTiles);
-    }
-    return [...groups.entries()].sort(([a], [b]) => {
-      const ai = CATEGORY_ORDER.indexOf(a);
-      const bi = CATEGORY_ORDER.indexOf(b);
-      if (ai === -1 && bi === -1) return a.localeCompare(b);
-      if (ai === -1) return 1;
-      if (bi === -1) return -1;
-      return ai - bi;
-    });
-  }, [allTiles, connectedTiles, isDefaultView, suggested]);
-
-  const catalogTileCount = groupedTiles?.reduce((sum, [, tiles]) => sum + tiles.length, 0) ?? 0;
+  const groups = desktopConnectionGroups(allTiles, customMcpServerCount);
 
   const selectedIntegration = integrations.find(i => i.id === selected);
   const selectedScopeVariant =
@@ -4504,157 +4276,41 @@ export function ConnectionsSection({
 
   return (
     <div className="space-y-5">
-      {!panelOnly && <>
-      {/* Header: title + inline search */}
-      <div className="flex items-center gap-3">
-        <p className="flex-1 text-sm text-muted-foreground">Connect your apps</p>
-        <div className="relative w-52 shrink-0">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-          <Input
-            {...searchInputBehaviorProps}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={ui("Find an app")}
-            className="pl-8 h-8 text-xs"
-          />
-        </div>
-      </div>
-
-      {isDefaultView ? (
-        <>
-          <div className="space-y-3">
-            <AiToolsSpotlight
-              selected={selected === "pi-extensions"}
-              onClick={() => setSelected(selected === "pi-extensions" ? null : "pi-extensions")}
-            />
-            <AiToolsCard
-              onChanged={() => {
-                refreshStatus();
-                notifyConnectionsUpdated();
-              }}
-            />
-            <SkillsSpotlight
-              count={importedSkillsCount}
-              selected={selected === "skills"}
-              onClick={() => setSelected(selected === "skills" ? null : "skills")}
-            />
-            <McpSpotlight
-              enabledCount={customMcpEnabledCount}
-              totalCount={customMcpServerCount}
-              selected={selected === "custom-mcp"}
-              onClick={() => setSelected(selected === "custom-mcp" ? null : "custom-mcp")}
-            />
-          </div>
-
-          {suggested.length > 0 && (
-            <div className="space-y-2">
-              <h3 className="text-xs font-medium text-muted-foreground">Suggested</h3>
-              <div className="grid grid-cols-2 gap-2">
-                {suggested.map((tile) => (
-                  <ListRow
-                    key={tile.id}
-                    tile={tile}
-                    selected={selected === tile.id}
-                    onClick={() => setSelected(selected === tile.id ? null : tile.id)}
-                  />
+      {!panelOnly && (
+        <div data-testid="desktop-connections" className="space-y-4">
+          {!hideTitle && <h1 className="text-2xl font-semibold">{ui("Connections")}</h1>}
+          {[
+            { title: ui("AI assistants"), tiles: groups.assistants },
+            { title: ui("Calendars"), tiles: groups.calendars },
+            { title: ui("Export"), tiles: groups.exports },
+            { title: ui("Search synced history"), tiles: groups.cloud },
+          ].map(({ title, tiles }) => tiles.length > 0 && (
+            <section key={title}>
+              <h3 className="px-1 text-xs font-medium text-muted-foreground">{title}</h3>
+              <div className="divide-y divide-border">
+                {tiles.map(tile => (
+                  <ConnectionSettingsRow key={tile.id} icon={tile.icon} title={tile.name}
+                    summary={CLOUD_AI_CONNECTION_IDS.has(tile.id) ? ui("Set up")
+                      : tile.connected ? ui("Connected") : ui("Connect")}
+                    onClick={() => setSelected(tile.id)} />
                 ))}
               </div>
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <h3 className="text-xs font-medium text-muted-foreground">{ui("Cloud AI")}</h3>
-            <div className="grid grid-cols-2 gap-2">
-              {allTiles.filter(({ id }) => CLOUD_AI_CONNECTION_IDS.has(id)).map((tile) => (
-                <ListRow
-                  key={tile.id}
-                  tile={tile}
-                  selected={selected === tile.id}
-                  onClick={() => setSelected(selected === tile.id ? null : tile.id)}
-                />
-              ))}
-            </div>
-          </div>
-
-          {connectedTiles.length > 0 && (
-            <div className="space-y-2">
-              <h3 className="text-xs font-medium text-muted-foreground">Connected</h3>
-              <div className="grid grid-cols-2 gap-2">
-                {connectedTiles.map((tile) => (
-                  <ListRow
-                    key={tile.id}
-                    tile={tile}
-                    selected={selected === tile.id}
-                    onClick={() => setSelected(selected === tile.id ? null : tile.id)}
-                    onTryInChat={() => tryInChat(tile)}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-
-          <details className="group border-t border-border pt-4">
-            <summary className="flex cursor-pointer list-none items-center gap-3 select-none">
-              <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-medium text-foreground">Browse all apps</h3>
-                <p className="text-xs text-muted-foreground">
-                  {integrationsLoaded ? `${catalogTileCount} more` : ui("Loading apps")}
-                </p>
-              </div>
-              <ChevronDown className="h-4 w-4 text-muted-foreground transition-transform group-open:rotate-180" />
-            </summary>
-            <div className="mt-5 space-y-8">
-              {!integrationsLoaded ? (
-                <div className="grid grid-cols-2 gap-2">
-                  {Array.from({ length: 4 }).map((_, i) => (
-                    <div key={i} className="h-16 border border-border bg-muted animate-pulse" />
-                  ))}
-                </div>
-              ) : (
-                groupedTiles?.map(([category, tiles]) => (
-                  <div key={category} className="space-y-3">
-                    <div className="border-b border-border pb-2">
-                      <h3 className="text-sm font-semibold text-foreground">{category}</h3>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1">
-                      {tiles.map((tile) => (
-                        <ListRow
-                          key={tile.id}
-                          tile={tile}
-                          selected={selected === tile.id}
-                          onClick={() => setSelected(selected === tile.id ? null : tile.id)}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </details>
-
-        </>
-      ) : !integrationsLoaded ? (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          Loading connections
-        </div>
-      ) : filtered.length > 0 ? (
-        <div className="grid grid-cols-2 gap-2">
-          {filtered.map((tile) => (
-            <ListRow
-              key={tile.id}
-              tile={tile}
-              selected={selected === tile.id}
-              onClick={() => setSelected(selected === tile.id ? null : tile.id)}
-              onTryInChat={tile.connected ? () => tryInChat(tile) : undefined}
-            />
+            </section>
           ))}
+          {groups.existing.length > 0 && (
+            <details className="border-t pt-3">
+              <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+                {ui("Manage existing connections")}
+              </summary>
+              {groups.existing.map(tile => (
+                <ConnectionSettingsRow key={tile.id} icon={tile.icon} title={tile.name}
+                  summary={ui("Manage")} onClick={() => setSelected(tile.id)} />
+              ))}
+            </details>
+          )}
         </div>
-      ) : (
-        <p className="py-8 text-center text-sm text-muted-foreground">No matching apps</p>
       )}
 
-      </>}
       <Dialog
         open={!!selected && !!selectedTile}
         onOpenChange={(open) => {

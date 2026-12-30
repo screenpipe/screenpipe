@@ -256,6 +256,7 @@ jobs:
             exit 1
           fi
 
+          chmod -R a+rX squashfs-root
           ARCH=x86_64 /tmp/appimagetool squashfs-root "${appimage}"
           rm -rf squashfs-root
           echo "APPIMAGE=${appimage}" >> "$GITHUB_ENV"

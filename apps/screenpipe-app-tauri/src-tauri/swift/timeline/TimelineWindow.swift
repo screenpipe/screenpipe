@@ -6,9 +6,8 @@
 // webview used to do in JavaScript (keyboard, wheel, pinch), and the C ABI Rust
 // calls to open and close it.
 //
-// Input is handled with local `NSEvent` monitors rather than SwiftUI key
-// bindings so the shortcut table matches the webview's exactly, including the
-// modifier combinations SwiftUI has no direct expression for.
+// The timeline uses a local event monitor. Its tools popover has a separate
+// key window, so the buttons there bind the same keys through SwiftUI.
 
 import AppKit
 import SwiftUI
@@ -107,6 +106,57 @@ struct TimelineKeyEvent: Sendable, Equatable {
     }
 }
 
+/// The tools popover has a separate key window. Use the same shortcuts for
+/// its buttons and for the timeline's local event monitor.
+enum TimelineToolKey: CaseIterable {
+    case play, speed, now, captions, zoomOut, zoomIn, range, summary, filters
+    case copyText, copyImage, shortcuts, settings, starred, close
+
+    var key: Character {
+        switch self {
+        case .play: return " "
+        case .speed: return "s"
+        case .now: return "n"
+        case .captions, .copyText, .copyImage: return "c"
+        case .zoomOut: return "-"
+        case .zoomIn: return "="
+        case .range: return "r"
+        case .summary: return "d"
+        case .filters: return "f"
+        case .shortcuts: return "/"
+        case .settings: return ","
+        case .starred: return "b"
+        case .close: return KeyEquivalent.escape.character
+        }
+    }
+
+    var modifiers: EventModifiers {
+        switch self {
+        case .shortcuts, .settings, .copyText, .starred: return .command
+        case .copyImage: return [.shift, .command]
+        default: return []
+        }
+    }
+
+    var hint: String {
+        switch self {
+        case .play: return uiText("Space")
+        case .close: return uiText("Esc")
+        default:
+            return (modifiers.contains(.shift) ? "⇧" : "")
+                + (modifiers.contains(.command) ? "⌘" : "") + String(key).uppercased()
+        }
+    }
+
+    func matches(_ event: TimelineKeyEvent) -> Bool {
+        guard !event.option, !event.control, event.command == modifiers.contains(.command) else { return false }
+        if self == .zoomIn && event.characters == "+" { return true }
+        guard event.shift == modifiers.contains(.shift) else { return false }
+        if self == .play { return event.keyCode == 49 }
+        return event.characters == String(key)
+    }
+}
+
 enum TimelineKeyFocusOwner {
     case timeline
     case attachedHost
@@ -128,12 +178,12 @@ enum TimelineKeyFocusPolicy {
         attachedUnderlay: Bool,
         editingText: Bool
     ) -> Bool {
-        guard !editingText else { return false }
+        guard !editingText, !attachedUnderlay else { return false }
         switch focusOwner {
         case .timeline:
             return true
         case .attachedHost:
-            guard !attachedUnderlay, !event.command, !event.control else { return false }
+            guard !event.command, !event.control else { return false }
             return event.keyCode == TimelineKeyEvent.leftArrow
                 || event.keyCode == TimelineKeyEvent.rightArrow
         case .other:
@@ -151,6 +201,11 @@ struct TimelineKeyHandler {
 
     /// Returns true when the event was consumed.
     func handle(_ event: TimelineKeyEvent) -> Bool {
+        if model.showMeetings {
+            guard event.keyCode == TimelineKeyEvent.escape else { return false }
+            model.showMeetings = false
+            return true
+        }
         let command = event.command
         let shift = event.shift
         let option = event.option
@@ -175,9 +230,6 @@ struct TimelineKeyHandler {
                 model.step(-1)
             }
             return true
-        case 49: // space
-            model.togglePlayback()
-            return true
         case 53: // escape — cascading dismissal
             if model.searchReview != nil {
                 model.exitSearchReview()
@@ -194,7 +246,43 @@ struct TimelineKeyHandler {
             break
         }
 
+        if let tool = TimelineToolKey.allCases.first(where: { $0.matches(event) }) {
+            switch tool {
+            case .play: model.togglePlayback()
+            case .speed:
+                guard model.hasAudioNearby else { return false }
+                model.cycleSpeed()
+            case .now: model.jumpToNow()
+            case .captions: model.showSubtitles.toggle()
+            case .zoomOut: model.zoom.zoomOut()
+            case .zoomIn: model.zoom.zoomIn()
+            case .range:
+                guard model.frames.count > 1 else { return false }
+                model.selectDefaultRange()
+            case .summary: model.openDailySummary()
+            case .filters: model.filterRequest &+= 1
+            case .shortcuts: model.emitAction("open_shortcuts")
+            case .settings: model.emitAction("open_settings")
+            case .copyText:
+                if let text = model.displayFrame?.devices.first?.metadata.text, !text.isEmpty {
+                    model.emitAction("copy_text")
+                }
+            case .copyImage:
+                if let id = model.displayFrame?.devices.first?.frameId {
+                    model.emitAction("copy_frame:\(id)")
+                }
+            case .starred:
+                guard embedded, model.navigationSections.contains("starred") else { return false }
+                model.emitAction("open_section:starred")
+            case .close: return false // Escape has its own dismissal order above.
+            }
+            return true
+        }
+
         switch event.characters {
+        case "k" where command && !control && !option && !shift:
+            model.openRecall()
+            return true
         case "/" where !command:
             model.resetFilters()
             model.emitAction("open_search")
@@ -204,19 +292,6 @@ struct TimelineKeyHandler {
             return true
         case "g" where command:
             model.stepSearchResult(-1)
-            return true
-        case "c" where command && shift:
-            if let id = model.displayFrame?.devices.first?.frameId {
-                model.emitAction("copy_frame:\(id)")
-            }
-            return true
-        case "c" where command:
-            if let text = model.displayFrame?.devices.first?.metadata.text, !text.isEmpty {
-                model.emitAction("copy_text")
-            }
-            return true
-        case "b" where command && !shift && !option && !control && embedded:
-            model.emitAction("toggle_sidebar")
             return true
         case "l" where control && command:
             if let action = model.askAISelectionAction() {
@@ -286,9 +361,31 @@ struct TimelineScrollEvent: Sendable, Equatable {
 final class TimelineScrollHandler {
     private let model: TimelineViewModel
     private var zoomGestureUntil = Date.distantPast
+    private var panelGesture = false
 
     init(model: TimelineViewModel) {
         self.model = model
+    }
+
+    func route(_ event: TimelineScrollEvent, at point: NSPoint,
+               phase: NSEvent.Phase = [], momentum: NSEvent.Phase = []) {
+        // A trackpad can keep sending momentum after the pointer leaves the
+        // panel. Route that tail with its original gesture. A mouse wheel has
+        // no phases, so decide each tick independently.
+        let overTranscript: Bool
+        if model.showAudioTranscript, let region = model.transcriptRegion, region.window != nil {
+            overTranscript = region.bounds.contains(region.convert(point, from: nil))
+        } else {
+            overTranscript = false
+        }
+        let overPanel = model.showMeetings || overTranscript
+        if phase.isEmpty && momentum.isEmpty {
+            panelGesture = false
+        } else if phase.contains(.began) || phase.contains(.mayBegin) {
+            panelGesture = overPanel
+        }
+        guard !overPanel && !panelGesture else { return }
+        if event.isMagnify { handleMagnify(event) } else { handleScroll(event) }
     }
 
     func handleScroll(_ event: TimelineScrollEvent) {
@@ -684,6 +781,33 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
     /// open the native child sits below its transparent host, so the panel can
     /// render above the timeline instead of forcing the timeline to disappear.
     private var attachedUnderlay = false
+
+    // A clear webview alone isn't enough. Home's native background and
+    // behind-window material also sit above a child ordered below the host.
+    private weak var clearHost: NSWindow?
+    private var restoreBackground: (() -> Void)?
+
+    private func setClearHost(_ host: NSWindow?) {
+        guard host !== clearHost else { return }
+        restoreBackground?()
+        restoreBackground = nil
+        clearHost = host
+        guard let host else { return }
+
+        let opaque = host.isOpaque
+        let color = host.backgroundColor
+        let materials = (host.contentView?.subviews ?? []).compactMap { $0 as? NSVisualEffectView }
+            .filter { !$0.isHidden && $0.blendingMode == .behindWindow && $0.material == .menu }
+        host.isOpaque = false
+        host.backgroundColor = .clear
+        materials.forEach { $0.isHidden = true }
+        restoreBackground = { [weak host] in
+            host?.backgroundColor = color
+            host?.isOpaque = opaque
+            materials.forEach { $0.isHidden = false }
+        }
+    }
+
     private var parentObservers: [NSObjectProtocol] = []
     /// Cancels a pending attached-window blur when focus comes back inside the
     /// overlay before the normal 300 ms dismissal debounce expires.
@@ -805,14 +929,18 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
             contentRect: frame,
             styleMask: borderless
                 ? [.borderless, .fullSizeContentView]
-                : [.titled, .closable, .resizable, .fullSizeContentView],
+                : [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = uiText("timeline")
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.backgroundColor = .black
+        // The attached child covers the host's system-rounded corners. Its
+        // backing must be transparent outside the clipped SwiftUI canvas.
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        hosting.wantsLayer = true
         // The canvas is always black, so pin the appearance: under the light
         // system theme SwiftUI's default foreground is near-black and the
         // chrome disappears into the background.
@@ -845,6 +973,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         closeOnEscape: Bool = false,
         showActivityReturn: Bool = false,
         showNavigationLoading: Bool = false,
+        navigationSections: [String] = [],
         underlay: Bool = false
     ) -> Bool {
         self.hostPointer = hostPointer
@@ -870,6 +999,9 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         }
         guard let window, let model else { return false }
         model.start()
+        if model.navigationSections != navigationSections {
+            model.navigationSections = navigationSections
+        }
         model.setActionWindowLabel(hostWindowLabel)
         Self.deliverPendingSearchNavigation(to: model, windowLabel: hostWindowLabel)
         originChrome.setActivityReturnVisible(showActivityReturn)
@@ -890,6 +1022,8 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         self.hostWindowNumber = host.windowNumber
         attachedRect = rect
 
+        setClearHost(underlay && hostWindowLabel == "home" ? host : nil)
+        if underlay && window.isKeyWindow { host.makeKey() }
         if window.parent !== host || attachedUnderlay != underlay {
             window.parent?.removeChildWindow(window)
             host.addChildWindow(window, ordered: underlay ? .below : .above)
@@ -938,17 +1072,58 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         let y = min(max(rect.minY, 0), max(content.height - 1, 0))
         let width = min(max(rect.width, 1), max(content.width - x, 1))
         let height = min(max(rect.height, 1), max(content.height - y, 1))
+        // The borderless child sits above the parent's native traffic lights.
+        // Clip only the overlapping top edge, preserving the scrubber position.
+        var top = content.maxY - y
+        if (hostWindowLabel == "home" || hostWindowLabel == "main-window"),
+           host.styleMask.contains(.titled), !host.styleMask.contains(.fullScreen) {
+            top = min(top, host.convertToScreen(host.contentLayoutRect).maxY)
+        }
+        let bottom = content.maxY - y - height
         return NSRect(
             x: content.minX + x,
-            y: content.maxY - y - height,
+            y: bottom,
             width: width,
-            height: height
+            height: max(1, top - bottom)
         )
     }
 
     private func applyAttachedFrame(host: NSWindow, rect: NSRect) {
-        window?.setFrame(attachedFrame(host: host, rect: rect), display: true)
+        guard let window else { return }
+        let frame = attachedFrame(host: host, rect: rect)
+        window.setFrame(frame, display: false)
+        if let view = window.contentView, let layer = view.layer {
+            let corners = Self.outerCorners(frame: frame, host: host.frame, flipped: view.isFlipped)
+            let fullScreen = host.styleMask.contains(.fullScreen) || host.screen?.frame == host.frame
+            let radius = fullScreen || corners.isEmpty ? 0 : TimelineTheme.windowRadius
+            if layer.cornerRadius != radius || layer.maskedCorners != corners {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                layer.cornerCurve = .continuous
+                layer.maskedCorners = corners
+                layer.cornerRadius = radius
+                layer.masksToBounds = radius > 0
+                CATransaction.commit()
+            }
+        }
+        window.displayIfNeeded()
         updateTopSafeInset()
+    }
+
+    /// Leave interior edges flush when only part of Home hosts the timeline.
+    static func outerCorners(frame: NSRect, host: NSRect, flipped: Bool) -> CACornerMask {
+        var corners: CACornerMask = []
+        let left = abs(frame.minX - host.minX) <= 1
+        let right = abs(frame.maxX - host.maxX) <= 1
+        if abs(frame.maxY - host.maxY) <= 1 {
+            if left { corners.insert(flipped ? .layerMinXMinYCorner : .layerMinXMaxYCorner) }
+            if right { corners.insert(flipped ? .layerMaxXMinYCorner : .layerMaxXMaxYCorner) }
+        }
+        if abs(frame.minY - host.minY) <= 1 {
+            if left { corners.insert(flipped ? .layerMinXMaxYCorner : .layerMinXMinYCorner) }
+            if right { corners.insert(flipped ? .layerMaxXMaxYCorner : .layerMaxXMinYCorner) }
+        }
+        return corners
     }
 
     private func updateTopSafeInset() {
@@ -965,7 +1140,8 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
     private func observeParent(_ host: NSWindow) {
         removeParentObservers()
         let center = NotificationCenter.default
-        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification] {
+        for name in [NSWindow.didResizeNotification, NSWindow.didMoveNotification,
+                     NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
             let token = center.addObserver(forName: name, object: host, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, let rect = self.attachedRect else { return }
@@ -992,6 +1168,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         hostWindowLabel = nil
         attachedRect = nil
         attachedUnderlay = false
+        setClearHost(nil)
         guard let window else { return }
         window.parent?.removeChildWindow(window)
         window.orderOut(nil)
@@ -1013,6 +1190,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         hostWindowLabel = nil
         attachedRect = nil
         attachedUnderlay = false
+        setClearHost(nil)
         removeKeyMonitor()
         model?.stop()
         if let window {
@@ -1024,6 +1202,7 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        setClearHost(nil)
         removeKeyMonitor()
         model?.stop()
         model = nil
@@ -1044,6 +1223,11 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             let key = TimelineKeyEvent(event)
+            if model.showMeetings, key.keyCode == TimelineKeyEvent.escape,
+               self.keyFocusOwner(for: event) != .other, !self.attachedUnderlay {
+                model.showMeetings = false
+                return nil
+            }
             let editingText = event.window?.firstResponder is NSTextView
                 || self.window?.firstResponder is NSTextView
             guard TimelineKeyFocusPolicy.shouldHandle(
@@ -1084,14 +1268,10 @@ final class TimelineWindowController: NSObject, NSWindowDelegate {
         scrollHandler = handler
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) {
             [weak self] event in
-            guard let self, let window = self.window, event.window === window else { return event }
-            let scroll = TimelineScrollEvent(event)
+            guard let self, !self.attachedUnderlay, let window = self.window, event.window === window else { return event }
             MainActor.assumeIsolated {
-                if scroll.isMagnify {
-                    handler.handleMagnify(scroll)
-                } else {
-                    handler.handleScroll(scroll)
-                }
+                handler.route(TimelineScrollEvent(event), at: event.locationInWindow,
+                              phase: event.phase, momentum: event.type == .scrollWheel ? event.momentumPhase : [])
             }
             // Returning the event keeps anything scrollable inside the window —
             // the transcript panel — working normally.
@@ -1151,6 +1331,7 @@ public func timeline_show(_ json: UnsafePointer<CChar>?) -> Int32 {
         if let value = obj["closeOnEscape"] as? Bool { closeOnEscape = value }
         if let value = obj["showActivityReturn"] as? Bool { showActivityReturn = value }
         if let value = obj["showNavigationLoading"] as? Bool { showNavigationLoading = value }
+        let navigationSections = obj["navigationSections"] as? [String] ?? []
         let underlay = (obj["underlay"] as? Bool) ?? false
         if let r = obj["rect"] as? [String: Any] {
             let host = (obj["hostWindow"] as? Int) ?? -1
@@ -1175,6 +1356,7 @@ public func timeline_show(_ json: UnsafePointer<CChar>?) -> Int32 {
                     closeOnEscape: closeOnEscape,
                     showActivityReturn: showActivityReturn,
                     showNavigationLoading: showNavigationLoading,
+                    navigationSections: navigationSections,
                     underlay: underlay
                 ) ? 0 : -1
             }

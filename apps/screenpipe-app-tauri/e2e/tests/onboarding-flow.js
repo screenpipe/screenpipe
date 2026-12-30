@@ -23,7 +23,7 @@ describe('Onboarding Flow', () => {
 
         const bodyText = await browser.execute(() => document.body.innerText.toLowerCase());
         const hasOnboarding = bodyText.includes('skip') ||
-            bodyText.includes('get started') ||
+            bodyText.includes('sign in to screenpipe') ||
             bodyText.includes('welcome') ||
             bodyText.includes('setup') ||
             bodyText.includes('next');
@@ -105,10 +105,7 @@ describe('Onboarding Flow', () => {
 
         const bodyText = await browser.execute(() => document.body.innerText.toLowerCase());
 
-        // If onboarding re-shows, it will have "get started" or prominent "skip"
-        // After completing onboarding, these should not appear prominently
-        const hasOnboardingPrompt = bodyText.includes('get started') &&
-            bodyText.includes('welcome');
+        const hasOnboardingPrompt = bodyText.includes('sign in to screenpipe');
         if (hasOnboardingPrompt) {
             console.log('Warning: onboarding may have re-shown after reload');
         }

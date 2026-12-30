@@ -96,7 +96,7 @@ const ShortcutSection = () => {
 
   const globalShortcutRows = (
     <>
-      <ShortcutRow type="global" shortcut="showScreenpipeShortcut" title={ui("Toggle screenpipe overlay")} description={ui("Show/hide the main interface")} value={settings.showScreenpipeShortcut} />
+      <ShortcutRow type="global" shortcut="showScreenpipeShortcut" title={ui("Open screenpipe")} description={ui("Open the main window")} value={settings.showScreenpipeShortcut} />
       <ShortcutRow type="global" shortcut="showChatShortcut" title={ui("Toggle AI chat")} description={ui("Show/hide the AI chat window")} value={settings.showChatShortcut} />
       <ShortcutRow type="global" shortcut="starSessionShortcut" title={ui("Star a work session")} description={ui("Choose a duration or edit a saved session")} value={settings.starSessionShortcut || ""} />
       <ShortcutRow type="global" shortcut="searchShortcut" title={ui("Open search")} description={ui("Open search when overlay is visible")} value={settings.searchShortcut} />

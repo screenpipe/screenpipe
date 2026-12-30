@@ -225,7 +225,7 @@ export default function NotificationPanelPage() {
         // successfully without actually bringing the target window to the
         // foreground — use `show_window_activated` so explicit user clicks
         // from the notification panel always surface the window above other
-        // apps, regardless of overlay_mode.
+        // apps.
         if (actionStr === "open_timeline") {
           await commands.showWindowActivated("Main");
         } else if (actionStr === "open_chat") {

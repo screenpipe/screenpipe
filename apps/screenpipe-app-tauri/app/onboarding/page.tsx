@@ -10,12 +10,11 @@ import { useLocalizationEnabled } from "@/lib/i18n/provider";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/ui/use-toast";
 import OnboardingLogin from "@/components/onboarding/login-gate";
-import AcquisitionStep from "@/components/onboarding/acquisition-step";
 import PermissionsStep from "@/components/onboarding/permissions-step";
 import TimelineChoice from "@/components/onboarding/timeline-choice";
 import EngineStartup from "@/components/onboarding/engine-startup";
 import PlanSelectionStep from "@/components/onboarding/plan-selection-step";
-import FinalSetupStep from "@/components/onboarding/final-setup-step";
+import FirstQuestion from "@/components/onboarding/first-question";
 import { useOnboarding } from "@/lib/hooks/use-onboarding";
 import { useManagedPolicy } from "@/lib/hooks/use-managed-policy";
 import { useSettings } from "@/lib/hooks/use-settings";
@@ -45,7 +44,6 @@ import { saveProductMode } from "@/lib/workflows/entry-preference";
 
 type SlideKey =
   | "login"
-  | "acquisition"
   | "permissions"
   | "timeline"
   | "engine"
@@ -250,7 +248,6 @@ function TrialActivationFlagAssignment({
 // persisted before the engine spawns and reads it — no restart needed.
 const SLIDE_ORDER: SlideKey[] = [
   "login",
-  "acquisition",
   "permissions",
   "timeline",
   "engine",
@@ -273,7 +270,7 @@ const EndowedProgress = ({
   sub?: { done: number; total: number } | null;
 }) => (
   <div className="w-full max-w-sm mx-auto mb-[22px]">
-    <div className="flex justify-between font-mono text-[9px] tracking-[0.04em] text-muted-foreground mb-[5px]">
+    <div className="flex justify-between text-xs font-medium tabular-nums text-muted-foreground mb-[5px]">
       <span>Setup</span>
       <span>
         {step} of {total}
@@ -282,11 +279,11 @@ const EndowedProgress = ({
     <div className="flex gap-[3px]">
       {Array.from({ length: total }, (_, i) =>
         i + 1 === step && sub && sub.total > 1 ? (
-          <div key={i} className="h-[3px] flex-1 flex gap-[2px]">
+          <div key={i} className="h-1 rounded-full flex-1 flex gap-[2px]">
             {Array.from({ length: sub.total }, (_, j) => (
               <div
                 key={j}
-                className={`h-[3px] flex-1 ${
+                className={`h-1 rounded-full flex-1 ${
                   j < sub.done
                     ? "bg-foreground"
                     : j === sub.done
@@ -299,7 +296,7 @@ const EndowedProgress = ({
         ) : (
           <div
             key={i}
-            className={`h-[3px] flex-1 ${
+            className={`h-1 rounded-full flex-1 ${
               i + 1 < step
                 ? "bg-foreground"
                 : i + 1 === step
@@ -476,12 +473,6 @@ export default function OnboardingPage() {
     () =>
       SLIDE_ORDER.filter(
         (s) =>
-          // Nobody on a managed deployment "heard about" screenpipe: their
-          // administrator pushed it. Asking anyway adds a step to an IT
-          // rollout and files those installs under a marketing channel they
-          // never came from, so the attribution this step exists to collect is
-          // worse for having been asked.
-          (s !== "acquisition" || !isManagedDeployment) &&
           (s !== "timeline" || timelineChoiceVisible) &&
           (s !== "plan" || shouldShowPlanSelection) &&
           // Managed deployments may authenticate with only a license key, so
@@ -536,7 +527,7 @@ export default function OnboardingPage() {
         // Map old and new step names
         const stepMap: Record<string, SlideKey> = {
           login: "login",
-          acquisition: "acquisition",
+          acquisition: "permissions",
           permissions: "permissions",
           timeline: "timeline",
           engine: "engine",
@@ -579,11 +570,6 @@ export default function OnboardingPage() {
               mappedSlide: mapped,
             })
               ? "login"
-              : mapped === "acquisition" && isManagedDeployment
-              ? // A managed install saved mid-acquisition, from a build that
-                // still asked, resumes at the step that follows it rather than
-                // at the engine: permissions still have to be granted.
-                "permissions"
               : (mapped === "timeline" && !timelineChoiceVisibleRef.current) ||
                   (mapped === "plan" && !shouldShowPlanSelection)
                 ? "engine"
@@ -746,11 +732,7 @@ export default function OnboardingPage() {
       });
     }
 
-    // Walk SLIDE_ORDER (never the filtered list) so the index stays valid even
-    // for a slide that policy hides, then land on the next visible slide.
-    // Consumer onboarding ends on recommended setup after the engine is ready
-    // and, when required, checkout has completed. This step must not depend on
-    // the post-onboarding learning window: Gmail and Calendar belong in setup.
+    // Keep native readiness and checkout gates before the assistant handoff.
     const nextSlide = SLIDE_ORDER.slice(currentIdx + 1).find(
       (s) =>
         visibleOrder.includes(s) &&
@@ -881,14 +863,19 @@ export default function OnboardingPage() {
       <div className="w-full bg-background p-3" data-tauri-drag-region />
       {localizationEnabled && <div className="mx-auto w-full max-w-lg px-6 pb-2"><LanguageSelector /></div>}
 
+      <div className="flex min-h-0 flex-1">
+        {currentSlide !== "login" && (
+          <div aria-hidden="true" className="hidden w-[46%] bg-black bg-cover bg-center min-[760px]:block"
+            style={{ backgroundImage: "url('/images/onboarding-prism.jpg')" }} />
+        )}
       {/* Keep short steps centered, but let content taller than the available
           display grow naturally and scroll from its top instead of clipping. */}
       <div
         data-testid="onboarding-scroll-region"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-6"
+        className={`min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain ${currentSlide === "login" ? "" : "p-6"}`}
       >
         <div
-          className={`mx-auto flex min-h-full w-full max-w-lg flex-col justify-center transition-opacity duration-300 ${
+          className={`mx-auto flex min-h-full w-full ${currentSlide === "login" ? "" : "max-w-lg"} flex-col justify-center transition-opacity duration-300 ${
             isVisible ? "opacity-100" : "opacity-0"
           }`}
         >
@@ -904,7 +891,7 @@ export default function OnboardingPage() {
               authenticationState === "license_key" ||
                 authenticationState === "choice" ||
                 authenticationState === "account" ? (
-                <div className="flex flex-col items-center">
+                <div className="flex flex-1 flex-col items-center">
                   {authenticationError && (
                     <p className="mb-3 max-w-[360px] text-center font-mono text-[11px] text-destructive">
                       {authenticationError}
@@ -923,9 +910,6 @@ export default function OnboardingPage() {
             ) : (
               <OnboardingLogin handleNextSlide={handleNextSlide} />
             ))}
-          {currentSlide === "acquisition" && (
-            <AcquisitionStep handleNextSlide={handleNextSlide} />
-          )}
           {currentSlide === "permissions" && (
             <PermissionsStep
               handleNextSlide={handleNextSlide}
@@ -949,12 +933,12 @@ export default function OnboardingPage() {
             await handleNextSlide();
           }} />}
           {currentSlide === "recommended-setup" && (
-            <FinalSetupStep
-              userToken={user?.token}
+            <FirstQuestion
               handleNextSlide={handleNextSlide}
             />
           )}
         </div>
+      </div>
       </div>
     </div>
   );

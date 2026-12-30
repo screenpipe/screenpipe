@@ -36,6 +36,10 @@ static SPOOL: LazyLock<arc_swap::ArcSwapOption<Spool>> =
 
 static APPENDED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
+// Every test that configures the process-wide spool must hold this lock.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub async fn wait_for_append() {
     APPENDED.notified().await;
 }
@@ -513,8 +517,6 @@ mod tests {
         disable();
         Ok(())
     }
-
-    static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn local_package_wakes_uploader_and_snapshot_flush_keeps_new_captures() -> Result<()> {

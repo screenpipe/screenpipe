@@ -717,6 +717,67 @@ impl ServerCore {
         let mut external_memory_sync_handle = None;
         let mut owned_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
 
+        #[cfg(target_os = "macos")]
+        {
+            use tauri::Listener;
+            struct Subscription(tauri::AppHandle, tauri::EventId);
+            impl Drop for Subscription {
+                fn drop(&mut self) {
+                    self.0.unlisten(self.1);
+                }
+            }
+
+            // Re-read the authoritative store outside the change callback
+            // (the emitter may still hold its lock). Coalesce rapid writes.
+            let (dirty, mut changes) = tokio::sync::watch::channel(());
+            #[derive(serde::Deserialize)]
+            struct Change<'a> {
+                key: &'a str,
+            }
+            let listener = app.listen("store://change", move |event| {
+                if serde_json::from_str::<Change<'_>>(event.payload())
+                    .is_ok_and(|change| change.key == "settings")
+                {
+                    dirty.send_replace(());
+                }
+            });
+            let subscription = Subscription(app.clone(), listener);
+            let (preference, receiver) = tokio::sync::watch::channel(None);
+            owned_tasks.push(tokio::spawn(async move {
+                let Ok(store) = crate::store::get_store(&subscription.0, None) else {
+                    return;
+                };
+                loop {
+                    let owner = store.get("settings").and_then(|settings| {
+                        if settings["matchMeetingVoices"] != true {
+                            return None;
+                        }
+                        settings["user"]["email"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_owned)
+                    });
+                    preference.send_if_modified(|old| {
+                        if *old == owner {
+                            return false;
+                        }
+                        *old = owner;
+                        true
+                    });
+                    if changes.changed().await.is_err() {
+                        break;
+                    }
+                }
+            }));
+            owned_tasks.push(tokio::spawn(screenpipe_engine::meeting_voices::run(
+                db.clone(),
+                data_path.clone(),
+                history_access.clone(),
+                server.meeting_voices.clone(),
+                receiver,
+            )));
+        }
+
         if config.audio_transcription_engine == AudioTranscriptionEngine::OpenAICompatible {
             owned_tasks.push(monitor_openai_compatible_transcription_failures(
                 audio_manager.metrics.clone(),
