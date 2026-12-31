@@ -106,7 +106,7 @@ prost = { version = "0.14", optional = true }
 
 sha2 = "0.10"
 hex = "0.4"
-jsonwebtoken = { version = "9", default-features = false, optional = true }
+jsonwebtoken = { version = "10", default-features = false, optional = true }
 aws-lc-rs = { version = "1", optional = true }
 rsa = { version = "0.9.10", features = ["getrandom"], optional = true }
 zeroize = { version = "1", optional = true }
