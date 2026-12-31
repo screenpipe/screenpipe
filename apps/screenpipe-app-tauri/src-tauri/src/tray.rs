@@ -43,6 +43,7 @@ pub use crate::process_exit::QUIT_REQUESTED;
 /// deserialization, and permission checks happen OFF the main thread; only
 /// the lightweight menu-item construction runs on the main thread.
 #[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
 struct TrayMenuData {
     workflows_mode: bool,
     onboarding_completed: bool,
@@ -58,6 +59,8 @@ struct TrayMenuData {
     disable_timeline: bool,
     /// Both audio and vision are disabled in settings — nothing can record.
     all_capture_disabled: bool,
+    #[cfg(any(target_os = "windows", test))]
+    show_diagnostics: bool,
 }
 
 /// Gather all data needed by `create_dynamic_menu` on the current (non-main)
@@ -159,6 +162,8 @@ fn prefetch_tray_menu_data(app: &AppHandle) -> TrayMenuData {
         app_ui_hidden,
         disable_timeline,
         all_capture_disabled,
+        #[cfg(any(target_os = "windows", test))]
+        show_diagnostics: crate::feedback_upload::tray_diagnostics_allowed(app),
     }
 }
 
@@ -839,21 +844,28 @@ fn install_tray_menu(tray: &TrayIcon, menu: tauri::menu::Menu<Wry>) -> Result<()
 }
 
 #[cfg(feature = "e2e")]
-pub(crate) fn installed_recording_status_text() -> Result<Option<String>> {
+fn installed_tray_item(id: &str) -> Option<MenuItem<Wry>> {
     let menu = ACTIVE_TRAY_MENU
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let Some(menu) = menu else {
-        return Ok(None);
-    };
-    let Some(item) = menu.get("recording_status") else {
-        return Ok(None);
-    };
-    let Some(item) = item.as_menuitem() else {
+        .clone()?;
+    menu.get(id)?.as_menuitem().cloned()
+}
+
+#[cfg(feature = "e2e")]
+pub(crate) fn installed_recording_status_text() -> Result<Option<String>> {
+    let Some(item) = installed_tray_item("recording_status") else {
         return Ok(None);
     };
     Ok(Some(item.text()?))
+}
+
+#[cfg(feature = "e2e")]
+pub(crate) fn installed_tray_diagnostics_available() -> Result<bool> {
+    let Some(item) = installed_tray_item(SEND_DIAGNOSTIC_LOGS) else {
+        return Ok(false);
+    };
+    Ok(item.is_enabled()? && item.text()? == ui_text("Send diagnostic logs"))
 }
 
 fn clear_pending_tray_menu() {
@@ -929,6 +941,8 @@ fn snapshot_menu_state(data: &TrayMenuData, effective_status: RecordingStatus) -
         subscription_plan: data.subscription_plan.clone(),
         hd: hd_menu_state(&hd),
         all_capture_disabled: data.all_capture_disabled,
+        #[cfg(any(target_os = "windows", test))]
+        show_diagnostics: data.show_diagnostics,
     }
 }
 
@@ -1089,6 +1103,8 @@ struct MenuState {
     hd: HdMenuState,
     /// Both audio and vision disabled in settings.
     all_capture_disabled: bool,
+    #[cfg(any(target_os = "windows", test))]
+    show_diagnostics: bool,
 }
 
 /// True when enterprise policy forbids the tray icon from existing at all.
@@ -1495,6 +1511,14 @@ fn recording_status_text(
     }
 }
 
+#[cfg(any(target_os = "windows", test, feature = "e2e"))]
+const SEND_DIAGNOSTIC_LOGS: &str = "send_diagnostic_logs";
+
+#[cfg(any(target_os = "windows", test))]
+fn diagnostic_logs_item(app: &AppHandle) -> tauri::Result<MenuItem<Wry>> {
+    MenuItemBuilder::with_id(SEND_DIAGNOSTIC_LOGS, ui_text("Send diagnostic logs")).build(app)
+}
+
 fn create_dynamic_menu(
     app: &AppHandle,
     _state: &MenuState,
@@ -1503,8 +1527,7 @@ fn create_dynamic_menu(
 ) -> Result<tauri::menu::Menu<Wry>> {
     let mut menu_builder = MenuBuilder::new(app);
 
-    // During setup or summary-first activation, expose only the safe return
-    // path, Settings, version, and Quit. Product entry points stay unavailable.
+    // Keep recovery and diagnostics available while setup blocks app entry.
     if (!data.onboarding_completed || data.trial_activation_locked) && !data.app_ui_hidden {
         menu_builder = menu_builder
             .item(
@@ -1525,6 +1548,10 @@ fn create_dynamic_menu(
                 .item(&MenuItemBuilder::with_id("open_app", ui_text("Open first summary")).build(app)?)
                 .item(&MenuItemBuilder::with_id("settings", ui_text("Settings...")).build(app)?)
                 .item(&PredefinedMenuItem::separator(app)?);
+        }
+        #[cfg(any(target_os = "windows", test))]
+        if data.show_diagnostics {
+            menu_builder = menu_builder.item(&diagnostic_logs_item(app)?);
         }
         menu_builder =
             menu_builder.item(&MenuItemBuilder::with_id("quit", ui_text("Quit screenpipe")).build(app)?);
@@ -1803,6 +1830,10 @@ fn create_dynamic_menu(
                 .build(app)?,
         );
     }
+    #[cfg(any(target_os = "windows", test))]
+    if data.show_diagnostics {
+        menu_builder = menu_builder.item(&diagnostic_logs_item(app)?);
+    }
     menu_builder = menu_builder.item(
         &MenuItemBuilder::with_id("quit", ui_text("Quit screenpipe"))
             .accelerator("CmdOrCtrl+Q")
@@ -1861,13 +1892,16 @@ fn create_workflows_menu(app: &AppHandle, data: &TrayMenuData) -> Result<tauri::
                 .build(app)?,
         );
     }
-    menu = menu
-        .item(&MenuItemBuilder::with_id("feedback", ui_text("Help")).build(app)?)
-        .item(
-            &MenuItemBuilder::with_id("quit", ui_text("Quit Screenpipe"))
-                .accelerator("CmdOrCtrl+Q")
-                .build(app)?,
-        );
+    menu = menu.item(&MenuItemBuilder::with_id("feedback", ui_text("Help")).build(app)?);
+    #[cfg(any(target_os = "windows", test))]
+    if data.show_diagnostics {
+        menu = menu.item(&diagnostic_logs_item(app)?);
+    }
+    menu = menu.item(
+        &MenuItemBuilder::with_id("quit", ui_text("Quit Screenpipe"))
+            .accelerator("CmdOrCtrl+Q")
+            .build(app)?,
+    );
     menu.build().map_err(Into::into)
 }
 
@@ -2046,6 +2080,10 @@ fn handle_menu_event(app_handle: &AppHandle, event: tauri::menu::MenuEvent) {
     track_tray_menu_item_clicked(app_handle, event.id().as_ref());
 
     match event.id().as_ref() {
+        #[cfg(any(target_os = "windows", test))]
+        SEND_DIAGNOSTIC_LOGS => {
+            crate::feedback_upload::open_tray_diagnostics(app_handle.clone());
+        }
         "star_session" => {
             if crate::enterprise_policy::is_simplified_ui() {
                 let _ = crate::commands::starred_sessions::toggle(app_handle);
@@ -2656,6 +2694,25 @@ fn to_accelerator(shortcut: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostics_policy_refreshes_a_stopped_or_setup_blocked_tray() {
+        for (onboarding_completed, workflows_mode) in [(false, false), (true, false), (true, true)] {
+            let mut data = TrayMenuData {
+                onboarding_completed,
+                workflows_mode,
+                all_capture_disabled: true,
+                show_diagnostics: true,
+                ..Default::default()
+            };
+            let visible = snapshot_menu_state(&data, RecordingStatus::Stopped);
+            assert!(visible.show_diagnostics);
+            data.show_diagnostics = false;
+            let hidden = snapshot_menu_state(&data, RecordingStatus::Stopped);
+            assert!(!hidden.show_diagnostics);
+            assert!(visible != hidden, "a policy change alone must rebuild the menu");
+        }
+    }
 
     #[test]
     fn stopped_capture_session_toggles_to_start() {

@@ -231,8 +231,10 @@ mod tests {
         check(&fields, true, true); // Unattributed legacy or provisioned configuration.
         fields["sign_in_enrollment"] = enterprise_license_key_sha256("old-key").into();
         check(&fields, true, true);
+        assert!(!super::read_enterprise_config_from_path(&path).unwrap().from_sign_in);
         fields["sign_in_enrollment"] = enterprise_license_key_sha256("test-key").into();
         check(&fields, false, true); // A deployment source was added after sign-out.
+        assert!(super::read_enterprise_config_from_path(&path).unwrap().from_sign_in);
         fields["leave_workspace_on_restart"] = false.into();
         check(&fields, true, true);
         fields["leave_workspace_on_restart"] = true.into();
@@ -374,11 +376,13 @@ mod tests {
         let bundled = EnterpriseFileConfig {
             license_key: Some("bundled-rejected-key".to_string()),
             ingest_url: Some("https://old.example/api/enterprise/ingest".to_string()),
+            from_sign_in: false,
             recovered_device_config: None,
         };
         let user = EnterpriseFileConfig {
             license_key: Some("replacement-key".to_string()),
             ingest_url: Some("https://new.example/api/enterprise/ingest".to_string()),
+            from_sign_in: true,
             recovered_device_config: Some(RecoveredEnterpriseDeviceConfig {
                 replaces_license_key_sha256: enterprise_license_key_sha256("bundled-rejected-key"),
                 license_key: "replacement-key".to_string(),
@@ -387,6 +391,7 @@ mod tests {
         };
 
         let recovered = merge_enterprise_file_configs(Some(bundled.clone()), Some(user.clone()));
+        assert!(!recovered.from_sign_in);
         assert_eq!(recovered.license_key.as_deref(), Some("replacement-key"));
         assert_eq!(
             recovered.ingest_url.as_deref(),
@@ -854,6 +859,7 @@ pub fn set_cloud_media_analysis_skill(enabled: bool) -> Result<(), String> {
 pub struct EnterpriseFileConfig {
     pub license_key: Option<String>,
     pub ingest_url: Option<String>,
+    pub(crate) from_sign_in: bool,
     recovered_device_config: Option<RecoveredEnterpriseDeviceConfig>,
 }
 
@@ -901,6 +907,8 @@ fn merge_enterprise_file_configs(
     let Some(mut bundled) = bundled else {
         return user.unwrap_or_default();
     };
+    // A deployment credential is authoritative even after a sign-in recovery.
+    bundled.from_sign_in = false;
     let Some(bundled_key) = bundled.license_key.as_deref() else {
         return bundled;
     };
@@ -1052,6 +1060,7 @@ fn read_enterprise_config_from_path(path: &std::path::Path) -> Option<Enterprise
     let cfg = EnterpriseFileConfig {
         license_key: string_field("license_key"),
         ingest_url: string_field("ingest_url"),
+        from_sign_in: parsed.as_object().is_some_and(sign_in_enrollment),
         recovered_device_config: parsed
             .get("credential_recovery")
             .and_then(|value| value.as_object())

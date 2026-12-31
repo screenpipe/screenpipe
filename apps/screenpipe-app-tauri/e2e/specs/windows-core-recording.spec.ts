@@ -1144,6 +1144,21 @@ describe("Windows core recording pipeline", function () {
         await invokeOrThrow<boolean>("plugin:e2e|capture_session_running"),
       ).toBe(false);
       expect(await invokeOrThrow<boolean>("is_capture_paused")).toBe(true);
+      // Wait for the menu to replace the recording state. Reading it immediately
+      // could pass against the old menu even if pausing removed diagnostics.
+      await browser.waitUntil(
+        async () => {
+          const status = await invokeOrThrow<string | null>("plugin:e2e|installed_tray_recording_status");
+          if (!status?.includes("Paused")) return false;
+          return invokeOrThrow<boolean>("plugin:e2e|installed_tray_diagnostics_available");
+        },
+        {
+          timeout: t(15_000),
+          interval: 250,
+          timeoutMsg: "Send diagnostic logs unavailable in the paused Windows tray",
+        },
+      );
+      expect(await invokeOrThrow<boolean>("plugin:e2e|capture_session_running")).toBe(false);
 
       await browser.waitUntil(
         async () =>

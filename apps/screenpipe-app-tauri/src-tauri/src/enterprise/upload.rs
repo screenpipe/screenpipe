@@ -246,7 +246,7 @@ impl EnterpriseUploadMode {
         Ok(None)
     }
 
-    pub(super) fn local_support_allowed(ingest_url: &str) -> bool {
+    pub(crate) fn local_support_allowed(ingest_url: &str) -> bool {
         matches!(
             Self::explicit_override(ingest_url, ModeResolution::HostedSupport),
             Ok(None | Some(Self::HostedIngest | Self::DirectReadable(_)))
