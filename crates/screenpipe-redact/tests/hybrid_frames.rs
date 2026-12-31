@@ -329,3 +329,95 @@ async fn hybrid_frame_propagates_ai_and_regex_spans_to_elements_in_single_model_
     assert!(!el_dump.contains("HunterSecretToken99"), "{el_dump}");
     db.close().await;
 }
+
+#[tokio::test]
+async fn unreadable_head_does_not_block_history_and_retries_without_loss() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
+            .await
+            .unwrap(),
+    );
+    let worker = Worker::new_with_writer(
+        db.pool.clone(),
+        db.coordinated_writer(),
+        Arc::new(Pipeline::regex_only_with_policy(
+            TextRedactionPolicy::from_labels(&["email".into()]),
+        )),
+        WorkerConfig::default(),
+    )
+    .with_frame_storage(Arc::clone(&db));
+    db.execute_raw_sql_write("INSERT INTO frames(id,timestamp,full_text) VALUES(1,'2026-09-11','keep this'),(2,'2026-09-12','second'),(3,'2026-09-13','third')").await.unwrap();
+    // Force the real response-budget guard without allocating a huge fixture.
+    let bytes: i64 = sqlx::query_scalar("SELECT bytes FROM frame_payloads WHERE frame_id=1")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    db.execute_raw_sql_write("UPDATE frame_payloads SET bytes=600000000 WHERE frame_id=1")
+        .await
+        .unwrap();
+    assert_eq!(worker.process_hybrid_frames(3).await.unwrap(), 2);
+    let pending:(i64,i64,i64,String) = sqlx::query_as("SELECT completed_surfaces,attempts,retry_at,full_text FROM frame_payloads JOIN frames ON id=frame_id WHERE frame_id=1").fetch_one(&db.pool).await.unwrap();
+    assert_eq!((pending.0, pending.1), (0, 1));
+    assert!(pending.2 > 0);
+    assert_eq!(pending.3, "keep this");
+    assert_eq!(db.seal_frame_payloads().await.unwrap(), 2);
+    assert_eq!(worker.process_hybrid_frames(3).await.unwrap(), 0);
+    // Simulate a readable source and expired backoff. No requeue or restart.
+    db.execute_raw_sql_write(&format!(
+        "UPDATE frame_payloads SET bytes={bytes},retry_at=1 WHERE frame_id=1"
+    ))
+    .await
+    .unwrap();
+    assert_eq!(worker.process_hybrid_frames(3).await.unwrap(), 1);
+    assert_eq!(db.seal_frame_payloads().await.unwrap(), 1);
+    let frames = db
+        .frame_payloads(&[1, 2, 3], Projection::All)
+        .await
+        .unwrap();
+    for (id, text) in [(1, "keep this"), (2, "second"), (3, "third")] {
+        assert_eq!(frames[&id].full_text.as_deref(), Some(text));
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn malformed_text_does_not_starve_old_frames_during_capture() {
+    let root = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        DatabaseManager::new_hybrid(root.path(), Default::default(), Default::default())
+            .await
+            .unwrap(),
+    );
+    let worker = Worker::new_with_writer(
+        db.pool.clone(),
+        db.coordinated_writer(),
+        Arc::new(Pipeline::regex_only_with_policy(
+            TextRedactionPolicy::from_labels(&["email".into()]),
+        )),
+        WorkerConfig::default(),
+    )
+    .with_frame_storage(Arc::clone(&db));
+
+    db.execute_raw_sql_write(
+        "WITH RECURSIVE f(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM f WHERE i<21)
+        INSERT INTO frames(id,timestamp,full_text) SELECT i,'2026-09-11','original' FROM f;
+        UPDATE frames SET full_text=CAST(X'FF' AS TEXT) WHERE id=1;
+        UPDATE frames SET window_name=CAST(X'FF' AS TEXT) WHERE id=2;
+        UPDATE frames SET browser_url=CAST(X'FF' AS TEXT) WHERE id=3;
+        UPDATE frames SET accessibility_text=CAST(X'FF' AS TEXT) WHERE id=4;
+        UPDATE frames SET text_json=CAST(X'FF' AS TEXT) WHERE id=5;
+        UPDATE frames SET accessibility_tree_json=CAST(X'FF' AS TEXT) WHERE id=6;",
+    )
+    .await
+    .unwrap();
+    for _ in 0..14 {
+        db.execute_raw_sql_write("INSERT INTO frames(timestamp,full_text) VALUES('2026-09-12','new'),('2026-09-12','new'),('2026-09-12','new'),('2026-09-12','new')").await.unwrap();
+        worker.process_hybrid_frames(4).await.unwrap();
+    }
+    let deferred:i64=sqlx::query_scalar("SELECT count(*) FROM frame_payloads WHERE frame_id<=6 AND attempts=1 AND retry_at IS NOT NULL AND completed_surfaces=0 AND state='staged'").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(deferred, 6);
+    let ready:i64=sqlx::query_scalar("SELECT count(*) FROM frame_payloads CROSS JOIN storage_metadata WHERE frame_id BETWEEN 7 AND 21 AND (completed_surfaces & required_surfaces)=required_surfaces").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(ready, 15);
+    db.close().await;
+}

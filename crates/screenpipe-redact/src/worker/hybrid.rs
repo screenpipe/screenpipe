@@ -4,8 +4,7 @@
 
 use super::Worker;
 use crate::{RedactError, RedactionOutput, Redactor};
-use screenpipe_db::storage::{PrivacyPolicy, Projection, StorageMode};
-use sqlx::Row;
+use screenpipe_db::storage::{is_invalid_frame_text, PrivacyPolicy, Projection, StorageMode};
 use std::sync::Arc;
 
 struct CompleteRedactor<'a>(&'a dyn Redactor);
@@ -59,24 +58,62 @@ impl Worker {
         } else {
             "DESC"
         };
-        let ids:Vec<i64>=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT p.frame_id FROM frame_payloads p CROSS JOIN storage_metadata m WHERE (p.completed_surfaces & m.required_surfaces)!=m.required_surfaces AND (p.retry_at IS NULL OR p.retry_at<=strftime('%s','now')) ORDER BY p.frame_id {order} LIMIT ?")))
-            .bind(limit).fetch_all(&db.pool).await?;
+        let ids: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT p.frame_id,p.generation FROM frame_payloads p CROSS JOIN storage_metadata m
+             WHERE (p.completed_surfaces & m.required_surfaces)!=m.required_surfaces
+             AND (p.retry_at IS NULL OR p.retry_at<=strftime('%s','now'))
+             ORDER BY p.frame_id {order} LIMIT ?"
+        )))
+        .bind(limit)
+        .fetch_all(&db.pool)
+        .await?;
         let mut count = 0;
-        for id in ids {
+        for (id, generation) in ids {
             // Ordinary captures and archival do not revoke an older payload.
             // Its read pins its own files; deletion/privacy still revoke this token,
             // and replacement below compares both generation and policy.
             let token = db.storage_export_token().await?;
-            let Some(mut payload) = db.frame_payloads(&[id], Projection::All).await?.remove(&id)
-            else {
-                continue;
+            let mut payload = match db.frame_payloads(&[id], Projection::All).await {
+                Ok(mut rows) => match rows.remove(&id) {
+                    Some(payload) => payload,
+                    None => continue,
+                },
+                Err(error) if is_invalid_frame_text(&error) => {
+                    drop(token);
+                    self.defer_hybrid_frame(id, generation, &identity, "invalid frame text")
+                        .await?;
+                    continue;
+                }
+                // Frame storage reports decode and per-response budget errors
+                // as Protocol. Preserve typed SQLite errors for the DB owner.
+                Err(sqlx::Error::Protocol(message))
+                    if message.starts_with("frame storage:")
+                        && !screenpipe_db::storage::is_revision_change_message(&message) =>
+                {
+                    drop(token);
+                    self.defer_hybrid_frame(id, generation, &identity, "frame payload read failed")
+                        .await?;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
             };
-            let row = sqlx::query("SELECT window_name,browser_url FROM frames WHERE id=?")
-                .bind(id)
-                .fetch_one(&db.pool)
-                .await?;
-            let mut window: Option<String> = row.try_get("window_name")?;
-            let mut url: Option<String> = row.try_get("browser_url")?;
+            let metadata = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+                "SELECT window_name,browser_url FROM frames WHERE id=?",
+            )
+            .bind(id)
+            .fetch_optional(&db.pool)
+            .await;
+            let (mut window, mut url) = match metadata {
+                Ok(Some(fields)) => fields,
+                Ok(None) => continue,
+                Err(error) if is_invalid_frame_text(&error) => {
+                    drop(token);
+                    self.defer_hybrid_frame(id, generation, &identity, "invalid frame metadata")
+                        .await?;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             {
                 let _admission = token.admit(&db.pool).await?;
             }
@@ -241,14 +278,13 @@ impl Worker {
                     }
                 }
                 Err(error) => {
-                    // The receipt contains an error class, never captured text
-                    // or detector output. Retry stays scoped to this generation.
-                    let writer = self.writer.lock().await?;
-                    sqlx::query("UPDATE frame_payloads SET attempts=attempts+1,retry_at=strftime('%s','now')+MIN(3600,30*(attempts+1)),last_error='configured surface processing failed' WHERE frame_id=? AND generation=?")
-                        .bind(id).bind(payload.generation).execute(writer.pool()).await?;
-                    let mut status = self.status.lock().await;
-                    status.last_error =
-                        Some("frame surface processing failed; retry scheduled".into());
+                    self.defer_hybrid_frame(
+                        id,
+                        payload.generation,
+                        &identity,
+                        "configured surface processing failed",
+                    )
+                    .await?;
                     tracing::debug!(frame_id=id,error_type=%std::any::type_name_of_val(&error),"frame privacy processing deferred");
                 }
             }
@@ -259,5 +295,37 @@ impl Worker {
             status.last_redacted_at = Some(chrono::Utc::now());
         }
         Ok(count)
+    }
+
+    async fn defer_hybrid_frame(
+        &self,
+        id: i64,
+        generation: i64,
+        policy: &str,
+        reason: &'static str,
+    ) -> Result<(), anyhow::Error> {
+        // Never store detector output or raw errors. A replacement, policy
+        // change or completion racing this read must not inherit the backoff.
+        let result = {
+            let writer = self.writer.lock().await?;
+            sqlx::query(
+                "UPDATE frame_payloads SET attempts=attempts+1,
+                retry_at=strftime('%s','now')+MIN(3600,30*(attempts+1)),last_error=?
+                WHERE frame_id=? AND generation=? AND policy=?
+                AND EXISTS (SELECT 1 FROM storage_metadata m WHERE m.policy=frame_payloads.policy
+                AND (completed_surfaces & m.required_surfaces)!=m.required_surfaces)",
+            )
+            .bind(reason)
+            .bind(id)
+            .bind(generation)
+            .bind(policy)
+            .execute(writer.pool())
+            .await?
+        };
+        if result.rows_affected() != 0 {
+            self.status.lock().await.last_error = Some(format!("{reason}; retry scheduled"));
+            tracing::debug!(frame_id = id, reason, "frame privacy processing deferred");
+        }
+        Ok(())
     }
 }
